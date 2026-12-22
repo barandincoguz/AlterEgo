@@ -9,6 +9,17 @@ from .izin import harici
 from .hafiza import gizli_mi
 
 
+_CJK = re.compile("[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff]")
+
+
+def cjk_temizle(metin: str) -> str:
+    return _CJK.sub("", metin)
+
+
+def cjk_temizle_istege_gore(istek: str, metin: str) -> str:
+    return metin if _CJK.search(istek or "") else cjk_temizle(metin)
+
+
 def _nesne(ciftler):
     d = dict(ciftler)
     if len(d) != len(ciftler):
@@ -225,7 +236,7 @@ class Ajan:
                 self.ui.dusunuyor(profil)
                 try:
                     parca = getattr(self.ui, "taslak", None)
-                    akis = (lambda x: parca(self._kimlik, adim, x) if not iptal.is_set() else None) if parca else None
+                    akis = (lambda x: parca(self._kimlik, adim, cjk_temizle_istege_gore(istek, x)) if not iptal.is_set() else None) if parca else None
                     y = self.llm.sohbet(mesajlar, semalar, profil, iptal=iptal, hassas=hassas, **({"akis": akis} if akis else {}))
                 except LLMHatasi as e:
                     if "oMLX 400" not in str(e) and "oMLX 413" not in str(e):
@@ -327,6 +338,7 @@ class Ajan:
             bitis, yanit = "iptal", "⏹ Durduruldu. Önceden başlayan işlemlerin sonucunu kontrol edin."
         if bitis == "tamam" and not eylemler:
             bitis = "yanit"
+        yanit = cjk_temizle_istege_gore(istek, yanit)
         self.ui.akis(yanit)
         dipnot = self._dipnot(eylemler, yanit)
         if dipnot:

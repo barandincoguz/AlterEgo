@@ -1,5 +1,6 @@
 """Yerel arayüzün başlattığı sürece özel JSON Lines. Port, kalıcı geçmiş veya otomatik onay yok."""
 import json
+import os
 import re
 import sys
 import threading
@@ -107,7 +108,8 @@ class Kopru(Sessiz):
             pass  # İstisnanın içinde hassas veri bulunabilir.
         finally:
             with self.kilit:
-                self.yayin("sonuc", **{k: sonuc.get(k) for k in ("gorev", "durum", "yanit", "kanit", "sure", "ekran_sonucu")})
+                self.yayin("sonuc", **{k: sonuc.get(k) for k in ("gorev", "durum", "yanit", "kanit", "sure", "ekran_sonucu")},
+                           hassas=bool(getattr(self.ajan, "ozel", False)))
                 self.istek = None
 
     def al(self, g):
@@ -162,12 +164,33 @@ class Kopru(Sessiz):
             self.bekle.notify_all()
 
 
+def _fd_ayir(akim, fd, mod, hedef):
+    """Gerçek fd'nin kopyasını protokol akımı yapar; fd'yi alt süreçlerin göreceği hedefe çevirir."""
+    try:
+        gercek = akim.fileno() == fd
+    except (AttributeError, OSError, ValueError):
+        gercek = False
+    if not gercek:
+        return akim
+    kopya = os.dup(fd)
+    os.dup2(hedef, fd)
+    return os.fdopen(kopya, mod, encoding="utf-8", closefd=True)
+
+
 def baslat():
+    # Alt süreçler (Freefall, screencapture) protokol borularını miras almasın: fd 0 /dev/null, fd 1 stderr.
+    sys.stdout.flush()
+    bos = os.open(os.devnull, os.O_RDONLY)
+    try:
+        giris = _fd_ayir(sys.stdin, 0, "r", bos)
+    finally:
+        os.close(bos)
+    cikis = _fd_ayir(sys.stdout, 1, "w", 2)
     # Kütüphanelerin print çıktısı protokole karışmasın.
-    cikis, sys.stdout = sys.stdout, sys.stderr
+    sys.stdin, sys.stdout = giris, sys.stderr
     k = Kopru(cikis)
     try:
-        for satir in sys.stdin:
+        for satir in giris:
             if len(satir) > _MAX_SATIR:
                 k.yayin("hata", kod="cok_uzun")
                 continue
@@ -179,5 +202,5 @@ def baslat():
     finally:
         k.durdur()
         if k.isci:
-            k.isci.join()
+            k.isci.join(timeout=15)
         k.ajan.bekle()

@@ -1204,3 +1204,55 @@ def test_iki_hafiza_birbirini_gorur(tmp_path):
     b = Hafiza(None, kasa=tmp_path / "kasa", arkaplan=False)
     a.kaydet("kahve", "şekersiz", "tercih")
     assert b.ara("kahve")
+
+
+def test_cjk_temizle():
+    from yerelajan.ajan import cjk_temizle
+    assert cjk_temizle("Günde约 +%0,05") == "Günde +%0,05"
+    assert cjk_temizle("İstanbul 15°C") == "İstanbul 15°C"
+
+
+def test_cjk_temizle_istekte_cjk_varsa_dokunulmaz():
+    from yerelajan.ajan import cjk_temizle_istege_gore
+    assert cjk_temizle_istege_gore("merhaba", "Günde约") == "Günde"
+    assert cjk_temizle_istege_gore("你好", "你好 dünya") == "你好 dünya"
+
+
+def test_stdio_sonuc_hassas(monkeypatch):
+    import io
+    from types import SimpleNamespace
+    from yerelajan import stdio
+    sahte = SimpleNamespace(gecmis=[], oturum_gruplar=set(), ozel=False, ozel_gecmis=False, hafiza=None, bekle=lambda: None)
+
+    def calistir(metin, iptal):
+        sahte.ozel = True
+        return {"durum": "tamam", "yanit": "x"}
+    sahte.calistir = calistir
+    monkeypatch.setattr(stdio, "kur_ajan", lambda *a: sahte)
+    cikis = io.StringIO()
+    k = stdio.Kopru(cikis)
+    k.al({"tur": "sohbet", "istek": "h1", "metin": "merhaba"})
+    k.isci.join(5)
+    satirlar = [json.loads(s) for s in cikis.getvalue().splitlines() if s.strip()]
+    sonuc = [s for s in satirlar if s["tur"] == "sonuc"][0]
+    assert sonuc["hassas"] is True
+
+
+def test_stdio_alt_surec_protokol_borusunu_gormez():
+    kod = (
+        "import subprocess\n"
+        "from types import SimpleNamespace\n"
+        "from yerelajan import stdio\n"
+        "def calistir(metin, iptal):\n"
+        "    subprocess.run(['/bin/echo', 'SIZINTI'])\n"
+        "    return {'durum': 'tamam', 'yanit': 'x'}\n"
+        "a = SimpleNamespace(gecmis=[], oturum_gruplar=set(), ozel=False, ozel_gecmis=False, hafiza=None, bekle=lambda: None, calistir=calistir)\n"
+        "stdio.kur_ajan = lambda *x: a\n"
+        "stdio.baslat()\n"
+    )
+    p = subprocess.run([sys.executable, "-c", kod], input='{"tur":"sohbet","istek":"s1","metin":"selam"}\n',
+                       capture_output=True, text=True, cwd=str(Path(__file__).resolve().parent.parent), timeout=60)
+    assert "SIZINTI" not in p.stdout
+    satirlar = [json.loads(s) for s in p.stdout.splitlines() if s.strip()]
+    assert any(s["tur"] == "sonuc" for s in satirlar)
+    assert "SIZINTI" in p.stderr
