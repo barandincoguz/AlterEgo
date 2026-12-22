@@ -34,16 +34,29 @@ public struct ApprovalCountdown {
 public struct ApprovalGate {
     public static let armingDelay: TimeInterval = 1.0
     public let shownAt: Date
-    public let needsScroll: Bool
+    public let needsScroll: Bool?
 
-    public init(shownAt: Date, needsScroll: Bool) {
+    public init(shownAt: Date, needsScroll: Bool?) {
         self.shownAt = shownAt
         self.needsScroll = needsScroll
+    }
+
+    /// Kesinlikle kısa metin (tek satır, en çok 80 karakter) en küçük yüksekliğe sığar; diğerleri ölçülene dek bilinmez (nil).
+    public static func initialNeedsScroll(ayrinti: String) -> Bool? {
+        if ayrinti.isEmpty { return false }
+        if !ayrinti.contains("\n") && ayrinti.count <= 80 { return false }
+        return nil
+    }
+
+    /// Yalnız gerçek ölçüm (iki boyut da > 0) karar verir.
+    public static func needsScroll(content: Double, container: Double) -> Bool? {
+        guard content > 0, container > 0 else { return nil }
+        return content > container + 2
     }
 
     public func canApprove(at now: Date, seenEnd: Bool, expired: Bool) -> Bool {
         if expired { return false }
         if now.timeIntervalSince(shownAt) < Self.armingDelay { return false }
-        return !needsScroll || seenEnd
+        return needsScroll == false || seenEnd
     }
 }

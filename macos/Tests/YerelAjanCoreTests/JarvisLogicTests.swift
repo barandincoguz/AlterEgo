@@ -65,4 +65,27 @@ import Testing
         #expect(long.canApprove(at: t.addingTimeInterval(2), seenEnd: true, expired: false))
         #expect(!fits.canApprove(at: t.addingTimeInterval(2), seenEnd: true, expired: true))
     }
+
+    @Test func approvalGateFailsClosed() {
+        let t = Date(timeIntervalSince1970: 9000)
+        let later = t.addingTimeInterval(1.0)
+        for text in ["", String(repeating: "a", count: 60)] {
+            let g = ApprovalGate(shownAt: t, needsScroll: ApprovalGate.initialNeedsScroll(ayrinti: text))
+            #expect(g.canApprove(at: later, seenEnd: false, expired: false))
+        }
+        for text in [String(repeating: "a", count: 300), "a\nb"] {
+            let n = ApprovalGate.initialNeedsScroll(ayrinti: text)
+            #expect(n == nil)
+            let g = ApprovalGate(shownAt: t, needsScroll: n)
+            #expect(!g.canApprove(at: t.addingTimeInterval(5), seenEnd: false, expired: false))
+            #expect(g.canApprove(at: t.addingTimeInterval(5), seenEnd: true, expired: false))
+        }
+        #expect(ApprovalGate.needsScroll(content: 0, container: 100) == nil)
+        #expect(ApprovalGate.needsScroll(content: 100, container: 0) == nil)
+        #expect(ApprovalGate.needsScroll(content: 50, container: 100) == false)
+        #expect(ApprovalGate.needsScroll(content: 400, container: 100) == true)
+        let measured = ApprovalGate(shownAt: t, needsScroll: ApprovalGate.needsScroll(content: 50, container: 100))
+        #expect(!measured.canApprove(at: t.addingTimeInterval(0.5), seenEnd: false, expired: false))
+        #expect(measured.canApprove(at: later, seenEnd: false, expired: false))
+    }
 }

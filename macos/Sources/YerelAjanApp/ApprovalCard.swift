@@ -8,9 +8,16 @@ struct ApprovalCard: View {
     let onDecision: (Bool) -> Void
     var maxDetailHeight: CGFloat = 240
 
+    init(approval: PendingApproval, onDecision: @escaping (Bool) -> Void, maxDetailHeight: CGFloat = 240) {
+        self.approval = approval
+        self.onDecision = onDecision
+        self.maxDetailHeight = maxDetailHeight
+        _needsScroll = State(initialValue: ApprovalGate.initialNeedsScroll(ayrinti: approval.ayrinti))
+    }
+
     @Environment(\.colorSchemeContrast) private var contrast
     @State private var seenEnd = false
-    @State private var needsScroll = false
+    @State private var needsScroll: Bool?
     @State private var shownAt = Date()
 
     var body: some View {
@@ -59,10 +66,10 @@ struct ApprovalCard: View {
                 } action: { _, atEnd in
                     if atEnd { seenEnd = true }
                 }
-                .onScrollGeometryChange(for: Bool.self) { geo in
-                    geo.contentSize.height > geo.containerSize.height + 2
+                .onScrollGeometryChange(for: Bool?.self) { geo in
+                    ApprovalGate.needsScroll(content: Double(geo.contentSize.height), container: Double(geo.containerSize.height))
                 } action: { _, scrolls in
-                    needsScroll = scrolls
+                    if let scrolls { needsScroll = scrolls }
                 }
                 .frame(minHeight: 56, maxHeight: maxDetailHeight)
                 .background(
@@ -103,7 +110,7 @@ struct ApprovalCard: View {
                 Button(approval.isSubmitting ? "Gönderiliyor…" : "Onayla") { if gate.canApprove(at: Date(), seenEnd: seenEnd, expired: isExpired) { onDecision(true) } }
                     .buttonStyle(.borderedProminent)
                     .disabled(approval.isSubmitting || !canApprove)
-                    .help(needsScroll && !seenEnd ? "Onaylamak için ayrıntıyı sonuna kadar okuyun" : "")
+                    .help(needsScroll != false && !seenEnd ? "Onaylamak için ayrıntıyı sonuna kadar okuyun" : "")
                     .accessibilityIdentifier("approval-approve-button")
             }
         }
