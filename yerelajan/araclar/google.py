@@ -268,6 +268,16 @@ def politika(mcp_adi, args):
     return True, "tanınmayan Google aracı (varsayılan: sor)"
 
 
+def _gonderilmedi_mi(e):
+    """Yazma çağrısının yan etkisiz kaldığı kanıtlı mı? Yalnız bağlantı kurulamadı, kesin HTTP 4xx ret ve istekten önce
+    biten kimlik (AracHatasi) hatası evet. Başka her şey (5xx, bozuk yanıt, kopma) belirsiz sayılır."""
+    import httpx
+    from ..mcp_istemci import MCPHatasi
+    if isinstance(e, (httpx.ConnectError, httpx.ConnectTimeout, AracHatasi)):
+        return True
+    return isinstance(e, MCPHatasi) and bool(re.search(r"HTTP 4\d\d\b", str(e)))
+
+
 def _belirsiz_mi(e):
     """İstek gitmiş olabilir mi? Bağlantı hiç kurulamadıysa (ConnectError) hayır; okuma/yazma sırasında kopma, zaman
     aşımı, ağ geçidi hataları (502/504) ve yanıtsız MCP çağrısı evet."""
@@ -442,7 +452,7 @@ def _canli(b, urun, ad, args):
                 raise
             raise BelirsizSonuc("Kontrol okuması yapılamadı.") from exc
         except Exception as exc:
-            if "sonuc" in locals() or _belirsiz_mi(exc):
+            if "sonuc" in locals() or not _gonderilmedi_mi(exc):
                 raise BelirsizSonuc("İşlem yapılmış olabilir. Önce Google'dan kontrol edin.") from exc
             raise AracHatasi("Google'a ulaşılamadı; işlem yapılmadı.") from exc
 

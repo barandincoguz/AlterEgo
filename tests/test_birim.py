@@ -975,6 +975,31 @@ def test_canli_baglanti_kurulamazsa_tekrar_denenebilir(monkeypatch):
     assert ikinci.get("durum") != "durduruldu" and ikinci.get("dogrulandi")
 
 
+@pytest.mark.parametrize("hata,govde,beklenen", [
+    ("ReadTimeout", "gonderi-okuma-zamani-7", "belirsiz"), ("HTTP500", "gonderi-http500-8", "belirsiz"),
+    ("ValueError", "gonderi-bozuk-json-9", "belirsiz"), ("HTTP400", "gonderi-http400-10", "hata")])
+def test_canli_yazma_hatasi_siniflandirmasi(monkeypatch, hata, govde, beklenen):
+    import httpx
+    from yerelajan.mcp_istemci import MCPHatasi
+    sayac = {"n": 0}
+
+    def at(islem, n):
+        sayac["n"] += 1
+        if sayac["n"] > 1:
+            return
+        raise {"ReadTimeout": httpx.ReadTimeout("x"), "HTTP500": MCPHatasi("Google tools/call HTTP 500"),
+               "ValueError": ValueError("json"), "HTTP400": MCPHatasi("Google tools/call HTTP 400")}[hata]
+    g, _ = _canli_sahte(monkeypatch, at)
+    b = _etkilesimli()
+    args = {"to": ["a@b.co"], "body": govde}
+    assert g._canli(b, "gmail", "send_message", args)["durum"] == beklenen
+    ikinci = g._canli(b, "gmail", "send_message", args)
+    if beklenen == "hata":
+        assert ikinci.get("durum") != "durduruldu" and ikinci.get("dogrulandi")
+    else:
+        assert ikinci["durum"] == "durduruldu"
+
+
 def test_belirsiz_kilit_24_saat_sonra_kalkar():
     iz = Izin(RetSorucu())
     veri = {"kilit": "24-saat-6"}
