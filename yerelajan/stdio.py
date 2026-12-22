@@ -30,7 +30,7 @@ def _omlx_surec():
 
 
 def _model_baslat():
-    subprocess.Popen([str(ayar.V1 / "bin/ajan"), "start"], stdin=subprocess.DEVNULL,
+    subprocess.Popen([str(ayar.ROOT / "bin/ajan"), "model", "baslat"], stdin=subprocess.DEVNULL,
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
 
 

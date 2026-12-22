@@ -5,7 +5,8 @@ import json, os, re
 ROOT = Path(__file__).resolve().parents[1]
 HOME = Path.home()
 EV = Path(os.environ.get("YERELAJAN_EV") or HOME / ".yerelajan")
-V1 = HOME / "YerelAjan-20261221"
+RUNTIME = ROOT / "runtime"  # oMLX, model ağırlıkları, Whisper, ptt ve yerel anahtar (git dışı)
+ARSIV = HOME / "YerelAjan-Arsiv"  # emekli sürümler (V1, V2, denetim); ajan dokunamaz
 def yerel_url(url):
     from urllib.parse import urlsplit
     u = urlsplit(url)
@@ -17,8 +18,9 @@ def yerel_url(url):
 OMLX = yerel_url(os.environ.get("YERELAJAN_OMLX", "http://127.0.0.1:18588/v1"))
 MODEL = "Qwen4-35B-A3B-oQ4h-mtp"
 CALISMA = Path(os.environ.get("YERELAJAN_CALISMA") or HOME)  # terminalin varsayılan dizini
-WHISPER = V1 / "data/build/bin/whisper-cli"
-WHISPER_MODEL = V1 / "data/voice/ggml-large-v3-turbo-q5_0.bin"
+WHISPER = RUNTIME / "whisper/whisper-cli"
+WHISPER_MODEL = RUNTIME / "whisper/ggml-large-v3-turbo-q5_0.bin"
+PTT = RUNTIME / "bin/ptt"
 FREEFALL = ROOT / "vendor/freefall"
 FREEFALL_CLIENT = FREEFALL / "app/.build/arm64-apple-macosx/debug/freefall-client"
 
@@ -31,7 +33,7 @@ SIRLAR = [
     HOME / "Library/Application Support/Firefox/Profiles",
     HOME / "Library/Application Support/Bitwarden", HOME / "Library/Group Containers/2BUA8C4S2C.com.1password",
     HOME / "Library/Containers/com.apple.Safari/Data/Library/Cookies",
-    V1 / "private", HOME / "YerelAjan-V2/private", HOME / "YerelAjan-V2/audit/snapshot", EV / "gizli",
+    RUNTIME / "private", ARSIV, HOME / "YerelAjan-20261221", HOME / "YerelAjan-V2", EV / "gizli",
     EV / "ayar.json", EV / "oturum.json", EV / "eylemler.db", EV / "hafiza.db", EV / "iz", EV / "freefall",
     HOME / ".git-credentials", HOME / ".pypirc", HOME / ".kube", HOME / ".config/gcloud", HOME / ".password-store",
     HOME / ".config/op", HOME / ".zsh_history", HOME / ".bash_history", HOME / ".zsh_sessions",
@@ -60,7 +62,7 @@ KORUNAN = [HOME / d for d in ("Documents", "Desktop", "Downloads", "Pictures", "
 def anahtar() -> str:
     k = os.environ.get("OPENAI_COMPATIBLE_API_KEY")
     if not k:
-        k = (V1 / "private/client").read_text().strip()
+        k = (RUNTIME / "private/client").read_text().strip()
         os.environ["OPENAI_COMPATIBLE_API_KEY"] = k  # Freefall de aynı değişkeni okur; asla yazdırılmaz
     return k
 

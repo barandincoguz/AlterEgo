@@ -52,6 +52,8 @@ ve hareketi azalt ayarlarına uyar. Durumlar renkle birlikte simge ve metinle g�
 
 **Sorun giderme:**
 - *Bağlantı kesildi:* üst şeritte `Yeniden Bağlan` (`⌘R`). `ajan durum` ile oMLX'in `127.0.0.1:18588` üzerinde çalıştığını denetle.
+- *Model:* `ajan model baslat | durdur | durum`. Sunucu sandbox içinde çalışır (ağa yalnız 127.0.0.1), anahtarsız istek reddedilir.
+  Model ağırlıkları, oMLX, Whisper ve bas-konuş kaydedicisi `runtime/` altındadır (git dışı); yerel anahtar `runtime/private/client`.
 - *Hizmet kontrolü:* `ajan durum` otomatik başlatmayı da gösterir. Eksikse `bin/ajan-ui --kur`.
 - *Derleme:* `xcodebuild` gerekmez, Swift 6.3+ ve macOS 26 SDK yeterli. Testler `macos/scripts/test.sh`.
 - Arka planda yalnız iki servis çalışır (model ve uygulama). Günlük: `~/.yerelajan/ui-backend.log`.
@@ -89,7 +91,7 @@ Girdi satırı en çok 64 KB. Geçmiş son 12 mesajı döndürür. Diğer türle
   “Kaydetme” koşulunda otomatik kaydı önlemek için ekran değişikliği başlatılmaz.
   `ayar.json` içindeki `"bilgisayar_arkaplan": true` seçeneği eski arka plan moduna geçirir.
   Hedef uygulamasız genel ekran yakalama ayrı onay ister. Özel Freefall akışı tek uygulama ister.
-- Bas-konuş V1 içindeki yerel kayıt düğmesini ve Terminal mikrofon iznini kullanır. En fazla 60 saniye
+- Bas-konuş `runtime/bin/ptt` kaydedicisini ve Terminal mikrofon iznini kullanır. En fazla 60 saniye
   basılı tut. Kayıt geçici dizinde işlenir. Bu komut ses dosyasının yanına metin yazmaz.
 - **Ctrl-C** çalışan görevi durdurur (ekran kontrolü dahil). Ekran sürülürken **fareye/klavyeye dokunman** kontrolü
   sana geri verir; **Esc×2** her şeyi durdurur.
@@ -196,8 +198,9 @@ Yerel arayüz bağlantısı için Arayüz bölümündeki `ajan stdio` protokolü
 - Arayüz canlı testleri (`LiveMacVerificationTests`) `ajan` ikilisini depo içinden bulur, `YERELAJAN_BIN` ile değiştirilebilir.
 
 ## Geri dönüş
-Arayüzü kaldırmak için `bin/ajan-ui --kaldir`. V1 (`~/YerelAjan-20261221`), V2 (`~/YerelAjan-V2`) ve oMLX ayarlarına
-dokunulmadı. V3'ü kaldırmak için `~/.local/bin/ajan` bağlantısını sil; veriler `~/.yerelajan` altında.
+Arayüzü kaldırmak için `bin/ajan-ui --kaldir`. V3 tek ve bağımsız sürümdür: eski V1, V2 ve denetim klasörleri
+`~/YerelAjan-Arsiv` altına taşındı, hiçbir başlatıcı onlara bağlı değil (ajan da o klasöre dokunamaz).
+V3'ü kaldırmak için `~/.local/bin/ajan` bağlantısını sil; veriler `~/.yerelajan` altında.
 Kod değişikliklerini geri almak için git geçmişini kullan (`git log`, `git revert`). Google yetkisini kaldırmak için
 [hesap bağlantılarından](https://myaccount.google.com/connections) uygulamanın erişimini kaldır.
 Kod geri dönüşü OAuth iznini veya kullanıcı verilerini değiştirmez.

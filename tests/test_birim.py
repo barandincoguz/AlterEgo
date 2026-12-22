@@ -720,6 +720,8 @@ def test_yerel_model_adresi_ve_gizli_yollar():
     with pytest.raises(ValueError):
         LLM("https://example.com/v1")
     assert ayar.sir_mi(ayar.HOME / "YerelAjan-V2/audit/snapshot/v1/private/client")
+    assert ayar.sir_mi(ayar.RUNTIME / "private/client")
+    assert ayar.sir_mi(ayar.ARSIV / "YerelAjan-20261221/private/client")
     assert ayar.sir_mi(ayar.HOME / "Downloads/client_secret_001.json")
 
 
@@ -1332,7 +1334,7 @@ def test_stdio_model_baslat_ve_omlx_surec(monkeypatch):
     yanit = json.loads(cikis.getvalue().splitlines()[0])
     assert yanit == {"tur": "model_baslat", "istek": "req-model"}
     (arglar, kw), = cagrilar
-    assert arglar[0] == [str(ayar.V1 / "bin/ajan"), "start"]
+    assert arglar[0] == [str(ayar.ROOT / "bin/ajan"), "model", "baslat"]
     assert kw["stdin"] == subprocess.DEVNULL and kw["stdout"] == subprocess.DEVNULL
     assert kw["stderr"] == subprocess.DEVNULL and kw["start_new_session"] is True
 
@@ -1571,3 +1573,56 @@ def test_stdio_bugun_yan_kanal(monkeypatch):
     assert {"tur": "bugun", "istek": "b1", "takvim": {"durum": "kapali"}} in ol
     k.al({"tur": "bugun"})
     assert _satirlar(k)[-1]["kod"] == "gecersiz"
+
+
+def test_model_yapilandirma_yerel_anahtarli_ve_sandboxlu(tmp_path, monkeypatch):
+    import json, stat
+    from yerelajan import model
+    monkeypatch.setattr(model, "PR", tmp_path / "private")
+    monkeypatch.setattr(model, "ST", tmp_path / "state")
+    monkeypatch.setattr(model, "MODELLER", tmp_path / "llm")
+    model.yapilandir()
+    ayarlar = tmp_path / "private/omlx/settings.json"
+    conf = json.loads(ayarlar.read_text())
+    istemci = (tmp_path / "private/client").read_text().strip()
+    assert conf["server"]["host"] == "127.0.0.1" and conf["server"]["port"] == 18588
+    assert conf["auth"]["allow_unauthenticated_inference"] is False
+    assert conf["auth"]["skip_api_key_verification"] is False
+    assert conf["auth"]["sub_keys"][0]["key"] == istemci
+    assert conf["model"]["model_dirs"] == [str(tmp_path / "llm")]
+    assert stat.S_IMODE((tmp_path / "private/client").stat().st_mode) == 0o600
+    assert stat.S_IMODE(ayarlar.stat().st_mode) == 0o600
+    sb = (tmp_path / "state/local.sb").read_text()
+    assert "(deny network*)" in sb and str(tmp_path / "private/omlx/cache/vision_features") in sb
+    assert (tmp_path / "private/omlx/cache/vision_features").is_dir()
+    model.yapilandir()
+    conf2 = json.loads(ayarlar.read_text())
+    assert conf2["auth"]["api_key"] != conf["auth"]["api_key"]
+    assert conf2["auth"]["sub_keys"][0]["key"] == istemci
+
+
+def test_model_denetimi_boyut_kod_ve_baglanti(tmp_path, monkeypatch):
+    import hashlib, json
+    from yerelajan import model
+    klasor = tmp_path / "llm" / ayar.MODEL
+    klasor.mkdir(parents=True)
+    (klasor / "model.safetensors").write_bytes(b"x" * 10)
+    (klasor / "kod.py").write_text("print(1)")
+    monkeypatch.setattr(model, "RT", tmp_path)
+    monkeypatch.setattr(model, "MODELLER", tmp_path / "llm")
+    (tmp_path / "model-bildirimi.json").write_text(json.dumps({
+        "boyutlar": {"model.safetensors": 10, "kod.py": 8},
+        "py": {"kod.py": hashlib.sha256(b"print(1)").hexdigest()}}))
+    model.denetle()
+    (klasor / "fazla.py").write_text("x")
+    with pytest.raises(SystemExit):
+        model.denetle()
+    (klasor / "fazla.py").unlink()
+    (klasor / "kod.py").write_text("print(2)")
+    with pytest.raises(SystemExit):
+        model.denetle()
+    (klasor / "kod.py").write_text("print(1)")
+    (klasor / "model.safetensors").unlink()
+    (klasor / "model.safetensors").symlink_to(tmp_path / "model-bildirimi.json")
+    with pytest.raises(SystemExit):
+        model.denetle()

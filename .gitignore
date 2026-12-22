@@ -2,6 +2,7 @@
 .venv/
 models
 models/
+runtime/
 vendor/freefall
 vendor/freefall/
 yerelajan.egg-info/

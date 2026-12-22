@@ -143,7 +143,7 @@ def sesli_istek(dosya, sorucu):
                 ses = Path(dosya).expanduser()
             else:
                 ses = Path(d) / "komut.wav"
-                r = subprocess.run([str(ayar.V1 / "bin/ptt"), str(ses)], timeout=150)
+                r = subprocess.run([str(ayar.PTT), str(ses)], timeout=150)
                 if r.returncode or not ses.exists():
                     return None
             metin = " ".join(transkript(ses).split())
@@ -318,6 +318,13 @@ def main():
         return zamanli(a.zamanli)
     if a.istek[:1] == ["durum"]:
         return durum()
+    if a.istek[:1] == ["model"]:
+        from . import model
+        islem = {"baslat": model.baslat, "durdur": model.durdur, "durum": model.durum}.get(" ".join(a.istek[1:]))
+        if not islem:
+            p.error("kullanım: ajan model baslat | durdur | durum")
+        print(islem())
+        return 0
     if a.istek[:1] == ["kur"]:
         return kur()
     if a.istek[:1] == ["google-bagla"]:
