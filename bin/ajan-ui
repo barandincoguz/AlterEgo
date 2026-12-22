@@ -5,6 +5,7 @@ set -euo pipefail
 DIR="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
 APP="$DIR/macos/build/YerelAjan.app"
 
+KOMUT=""
 REBUILD=0
 PROMPT=""
 APPEARANCE=""
@@ -13,6 +14,14 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --derle|--rebuild)
       REBUILD=1
+      shift
+      ;;
+    --kur)
+      KOMUT=kur
+      shift
+      ;;
+    --kaldir)
+      KOMUT=kaldir
       shift
       ;;
     --sor)
@@ -24,7 +33,7 @@ while [ $# -gt 0 ]; do
       shift 2
       ;;
     -h|--help)
-      echo "Kullanım: bin/ajan-ui [--derle] [--sor \"istek\"] [--appearance light|dark]"
+      echo "Kullanım: bin/ajan-ui [--kur|--kaldir] [--derle] [--sor \"istek\"] [--appearance light|dark]"
       exit 0
       ;;
     *)
@@ -38,6 +47,48 @@ while [ $# -gt 0 ]; do
   esac
 done
 
+UID_NO="$(id -u)"
+KURULU="$HOME/Applications/YerelAjan.app"
+LA="$HOME/Library/LaunchAgents"
+ETIKETLER="tr.yerelajan.model tr.yerelajan.ui"
+
+ajanlari_kaldir() {
+  for e in $ETIKETLER; do
+    launchctl bootout "gui/$UID_NO/$e" 2>/dev/null || true
+  done
+}
+
+if [ "$KOMUT" = kaldir ]; then
+  ajanlari_kaldir
+  for e in $ETIKETLER; do rm -f "$LA/$e.plist"; done
+  echo "Otomatik başlatma kaldırıldı (uygulama $KURULU yerinde)."
+  exit 0
+fi
+
+if [ "$KOMUT" = kur ]; then
+  "$DIR/macos/scripts/build-app.sh"
+  mkdir -p "$HOME/Applications" "$LA"
+  rsync -a --delete "$DIR/macos/build/YerelAjan.app" "$HOME/Applications/"
+  V1="$("$DIR/.venv/bin/python" -c "from yerelajan import ayar; print(ayar.V1)")"
+  "$DIR/.venv/bin/python" - "$V1" "$KURULU" "$LA" <<'PY'
+import plistlib, sys
+v1, app, la = sys.argv[1:4]
+plistler = {
+    "tr.yerelajan.model": [f"{v1}/bin/ajan", "start"],
+    "tr.yerelajan.ui": ["/usr/bin/open", "-g", "-a", app, "--args", "--arkaplan"],
+}
+for etiket, args in plistler.items():
+    with open(f"{la}/{etiket}.plist", "wb") as f:
+        plistlib.dump({"Label": etiket, "ProgramArguments": args, "RunAtLoad": True}, f)
+PY
+  ajanlari_kaldir
+  for e in $ETIKETLER; do
+    launchctl bootstrap "gui/$UID_NO" "$LA/$e.plist"
+  done
+  echo "Otomatik başlatma kuruldu: $ETIKETLER"
+  exit 0
+fi
+
 if [ "$REBUILD" = 1 ] || [ ! -d "$APP" ]; then
   "$DIR/macos/scripts/build-app.sh"
 fi
@@ -49,8 +100,6 @@ fi
 if [ -n "$APPEARANCE" ]; then
   ARGS+=(--appearance "$APPEARANCE")
 fi
-
-export YERELAJAN_BIN="$DIR/bin/ajan"
 
 if [ ${#ARGS[@]} -gt 0 ]; then
   exec open -a "$APP" --args "${ARGS[@]}"

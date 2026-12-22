@@ -1291,3 +1291,18 @@ def test_stdio_model_baslat_ve_omlx_surec(monkeypatch):
     cikis.truncate(0); cikis.seek(0)
     k.al({"tur": "model_baslat", "istek": "req-model2"})
     assert json.loads(cikis.getvalue().splitlines()[0])["tur"] == "hata"
+
+
+def test_durum_otomatik_baslatma(tmp_path, monkeypatch):
+    import plistlib
+    from yerelajan import __main__ as M
+    monkeypatch.setattr(M, "AJAN_PLISTLERI", tmp_path)
+    assert not M.otomatik_baslatma_var()
+    ajan = tmp_path / "ajan"
+    ajan.write_text("#!/bin/sh\n")
+    (tmp_path / "tr.yerelajan.model.plist").write_bytes(plistlib.dumps({"ProgramArguments": [str(ajan), "start"]}))
+    assert not M.otomatik_baslatma_var()
+    (tmp_path / "tr.yerelajan.ui.plist").write_bytes(plistlib.dumps({"ProgramArguments": ["/usr/bin/open"]}))
+    assert M.otomatik_baslatma_var()
+    ajan.unlink()
+    assert not M.otomatik_baslatma_var()
