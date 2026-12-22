@@ -5,7 +5,7 @@ models/
 runtime/
 vendor/freefall
 vendor/freefall/
-yerelajan.egg-info/
+alterego.egg-info/
 __pycache__/
 *.pyc
 bin/ocr

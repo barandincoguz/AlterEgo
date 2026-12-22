@@ -1,4 +1,4 @@
-# Yerel Ajan V3 bağımsız denetimi · 22 Aralık 2026
+# AlterEgo bağımsız denetimi · 22 Aralık 2026
 
 **Karar** — Gözetimli dosya, araştırma ve küçük kod işlerinde kullanılabilir. Tam kişisel ajan MVP’si açık.
 Eylem durumu, onay ve iptali gösterecek dar bir macOS arayüzünün prototipi başlayabilir.
@@ -40,7 +40,7 @@ Gözetimsiz bilgisayar kullanımı veya gerçek hesap işlemlerini desteklediği
   Freefall planlıyor. İki son turda terminal kullanılmadı, gönderme durumu `Not sent` kaldı.
   Bu sonuçlar genel masaüstü başarı oranı vermez.
 - Freefall 0.3.0 yerel kaynak ağacı `0407446` olarak korundu. Önceden eksik 18 görsel değiştirilmedi.
-  V3 gömülü Freefall sunucusu ve kendi Swift istemcisini kullanıyor. Menü çubuğu uygulaması test edilmedi.
+  AlterEgo gömülü Freefall sunucusu ve kendi Swift istemcisini kullanıyor. Menü çubuğu uygulaması test edilmedi.
   Yalnız başlatılan sürecin TCP bağlantısı kabul edildi. Yabancı istemci 1008 ile kapandı.
   Her görevde Swift çıktısı geçici dosyaya gidiyor. Oturum kaydı kapalı. Önek önbelleği için
   `X-oMLX-Cache: off` kullanılıyor. Bu başlık tüm görüntü ve sistem önbelleklerinin silindiğini kanıtlamaz.
@@ -85,22 +85,22 @@ Sunucu, ağırlıklar ve Freefall kaynakları değiştirilmedi.
 - Araç seçimi metin ipuçlarına bağlı. Derlenmiş programlar, onaylı terminal, URL ile veri sızması ve
   harici arama sağlayıcıları risk taşıyor. Tüm yetkili araçların kapalı bir güvenlik alanında olduğu
   varsayılmamalı. Ctrl-C sonrasında başlatılmış dış işlem geri alınmış sayılmaz.
-- `~/.yerelajan` dizini 755'ten 700'e alındı. Ham istekler yeni görev günlüğüne yazılmıyor.
+- `~/.alterego` dizini 755'ten 700'e alındı. Ham istekler yeni görev günlüğüne yazılmıyor.
   Normal oturum dosyası, eski kayıtlar ve kişisel Markdown metinleri yerelde düz metin olabilir.
   Kullanıcı verileri silinmedi. Sesli ve yazılı kullanım için [kılavuza](KULLANIM.md) bakın.
 
 ## Kanıtlar ve geri dönüş
 
-`~/YerelAjanTest/denetim-v3-257a939/` altında `olcum.json`, `son-birim2.log`, `kisisellestirme.log`,
+`~/AlterEgoTest/denetim-v3-257a939/` altında `olcum.json`, `son-birim2.log`, `kisisellestirme.log`,
 `web-son.log`, `kod-son.log`, `ses-son.log`, `uygulama.log` ve `google-okuma.log` bulunur.
-Ham senaryo kayıtları `tests/sonuclar/20261222-<saat>/` ve `~/YerelAjanTest/e2e-20261222-<saat>/ev/iz/` altında.
+Ham senaryo kayıtları `tests/sonuclar/20261222-<saat>/` ve `~/AlterEgoTest/e2e-20261222-<saat>/ev/iz/` altında.
 Ekran sırası `130104`, `130246`, `130402`, `130454`. Ekran kilitliyken atlanan tur `125140`.
 
 Ajanı durdurup temiz çalışma ağacında aşağıdaki komutları kullanın. İlk komut değişiklik gösterirse önce
 kendi işinizi kaydedin. Son komut yerel ana dala döner.
 
 ```sh
-cd ~/YerelAjan-V3
+cd ~/AlterEgo
 git status --short
 git switch --detach 257a939
 # Önceki sürümle iş bittiğinde
@@ -109,5 +109,5 @@ git switch main
 
 Denetim öncesi `v3-once.bundle` ayrı dizine geri açıldı. `257a939` birebir eşleşti, `6199afc` nesnesi mevcut.
 Bu yedek izlenen kaynakları kapsar. Ağırlık, sanal ortam, ayrı Freefall deposu ve kişisel veri yedeği içermez.
-Git değişimi dizin iznini geri almaz. Önceki izin `chmod 755 ~/.yerelajan` ile geri getirilebilir.
+Git değişimi dizin iznini geri almaz. Önceki izin `chmod 755 ~/.alterego` ile geri getirilebilir.
 Kişisel kayıtların korunması için 700 önerilir. Eski kodda Google bağlantısını başlatmak geniş izin ister.

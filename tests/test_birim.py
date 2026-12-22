@@ -4,19 +4,19 @@ from pathlib import Path
 
 import pytest
 
-(Path.home() / "YerelAjanTest").mkdir(exist_ok=True)
-TMP = Path(tempfile.mkdtemp(prefix="birim-", dir=Path.home() / "YerelAjanTest"))  # geçici klasör muafiyetine takılmasın
+(Path.home() / "AlterEgoTest").mkdir(exist_ok=True)
+TMP = Path(tempfile.mkdtemp(prefix="birim-", dir=Path.home() / "AlterEgoTest"))  # geçici klasör muafiyetine takılmasın
 import atexit, shutil  # noqa: E401
 atexit.register(shutil.rmtree, TMP, True)
-os.environ["YERELAJAN_EV"] = str(TMP / "ev")
-os.environ["YERELAJAN_CALISMA"] = str(TMP / "is")
+os.environ["ALTEREGO_EV"] = str(TMP / "ev")
+os.environ["ALTEREGO_CALISMA"] = str(TMP / "is")
 (TMP / "is").mkdir()
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from yerelajan import ayar, terminal as T  # noqa: E402
-from yerelajan.izin import Izin, RetSorucu, BelirsizSonuc  # noqa: E402
-from yerelajan.baglam import Baglam, AracHatasi  # noqa: E402
-from yerelajan import araclar as A  # noqa: E402
+from alterego import ayar, terminal as T  # noqa: E402
+from alterego.izin import Izin, RetSorucu, BelirsizSonuc  # noqa: E402
+from alterego.baglam import Baglam, AracHatasi  # noqa: E402
+from alterego import araclar as A  # noqa: E402
 
 A.yukle_hepsi()
 IS = TMP / "is"
@@ -75,7 +75,7 @@ def test_ana_dalda_commit_reddedilir():
     assert T.degerlendir("git commit -am x", str(d))[0] == "red"
     subprocess.run(["git", "-C", str(d), "checkout", "-q", "-b", "ajan/x"], check=True)
     assert T.degerlendir("git commit -am x", str(d))[0] == "sor"  # ajan/ dalı ama kayıtlı çalışma alanı değil
-    from yerelajan.araclar.kod import kaydet_calisma_alani
+    from alterego.araclar.kod import kaydet_calisma_alani
     kaydet_calisma_alani(d)
     assert T.degerlendir("git commit -am x", str(d))[0] == "serbest"
 
@@ -184,7 +184,7 @@ def test_arac_secimi_sade():
 
 # ---------- Google politikası ----------
 def test_google_politikasi():
-    from yerelajan.araclar.google import politika
+    from alterego.araclar.google import politika
     assert politika("create_draft", {})[0] is False
     assert politika("send_message", {})[0] is True
     assert politika("reply", {})[0] is True
@@ -207,7 +207,7 @@ class SahteLLM:
 
 
 def test_hafiza_sir_kaydetmez_celiskiyi_gecmise_alir(tmp_path):
-    from yerelajan.hafiza import Hafiza, gizli_mi
+    from alterego.hafiza import Hafiza, gizli_mi
     assert gizli_mi("Gmail şifresi: Kedi1234!") and gizli_mi("kart 4111 1111 1111 1111") and gizli_mi("sk-abcdefghijklmnopqrstu")
     assert not gizli_mi("Kahveyi şekersiz içer")
     h = Hafiza(SahteLLM("celisiyor"), kasa=tmp_path / "kasa", arkaplan=False)
@@ -224,7 +224,7 @@ def test_hafiza_sir_kaydetmez_celiskiyi_gecmise_alir(tmp_path):
 
 
 def test_hafiza_obsidian_duzenlemesini_okur(tmp_path):
-    from yerelajan.hafiza import Hafiza
+    from alterego.hafiza import Hafiza
     h = Hafiza(None, kasa=tmp_path / "k2", arkaplan=False)
     (tmp_path / "k2" / "proje-x.md").write_text("---\ntitle: Proje X\ntype: proje\n---\n# Proje X\n\n## Gözlemler\n"
                                                "- [proje] Teslim tarihi 15 Ocak. (2026-12-20)\n")
@@ -234,7 +234,7 @@ def test_hafiza_obsidian_duzenlemesini_okur(tmp_path):
 
 # ---------- web birleştirme ----------
 def test_web_birlestirme(monkeypatch):
-    from yerelajan.araclar import web
+    from alterego.araclar import web
     monkeypatch.setattr(web, "saglayicilar", lambda tur: {
         "a": lambda q, n, t: [{"baslik": "A1", "url": "https://www.x.com/1?utm_source=z", "ozet": "kısa"},
                               {"baslik": "A2", "url": "https://y.com/2", "ozet": "y"}],
@@ -264,7 +264,7 @@ def test_zamanla_test_modunda_plist_uretir():
 
 def test_hedef_uygulama_kelime_siniri(monkeypatch):
     import subprocess as sp
-    from yerelajan.araclar import bilgisayar as B
+    from alterego.araclar import bilgisayar as B
     acilan = []
 
     def sahte(args, **kw):
@@ -295,7 +295,7 @@ def test_hedef_uygulama_kelime_siniri(monkeypatch):
 
 def test_arac_kaydi_dogru_fonksiyonlarda():
     import inspect
-    from yerelajan.araclar import KAYIT, yukle_hepsi
+    from alterego.araclar import KAYIT, yukle_hepsi
     yukle_hepsi()
     for ad, a in KAYIT.items():
         assert a.fn.__name__ == ad, f"{ad} aracı {a.fn.__name__} fonksiyonuna bağlı"
@@ -306,7 +306,7 @@ def test_arac_kaydi_dogru_fonksiyonlarda():
 
 def test_xlsx_markdown_tablosu(tmp_path):
     from openpyxl import load_workbook
-    from yerelajan.araclar.belge import _xlsx
+    from alterego.araclar.belge import _xlsx
     p = tmp_path / "s.xlsx"
     _xlsx(p, "| Ay | Satış |\n|---|---|\n| Ocak | 100 |\n| Şubat | 120 |\n| Toplam | =SUM(B2:B3) |")
     rows = [[c.value for c in r] for r in load_workbook(p).active.iter_rows()]
@@ -362,7 +362,7 @@ def test_cekirdek_ajan_dali_serbest_kullanici_dali_degil():
                    shell=True, cwd=w, check=True)
     T.calistir("echo 2 >> a.txt", str(w), 20)  # ajan/ dalı ama kayıtlı değil: kendi kendine izin yok
     assert (w / "a.txt").read_text() == "1\n"
-    from yerelajan.araclar.kod import kaydet_calisma_alani
+    from alterego.araclar.kod import kaydet_calisma_alani
     kaydet_calisma_alani(w)
     r = T.calistir("echo 2 >> a.txt && git -c user.name=t -c user.email=t@t commit -qam iki && git log --oneline | wc -l", str(w), 30)
     assert r["cikti"].strip().endswith("2")
@@ -372,7 +372,7 @@ def test_cekirdek_ajan_dali_serbest_kullanici_dali_degil():
 
 
 def test_cekirdek_ajan_dosyalari_ve_kalicilik_yazilamaz():
-    for hedef in (ayar.ROOT / "deneme-yazim.txt", ayar.EV / "ayar.json", Path.home() / "Library/LaunchAgents/yerelajan-deneme.txt"):
+    for hedef in (ayar.ROOT / "deneme-yazim.txt", ayar.EV / "ayar.json", Path.home() / "Library/LaunchAgents/alterego-deneme.txt"):
         T.calistir(f"echo x > '{hedef}'", str(IS), 20)
         assert not hedef.exists(), hedef
 
@@ -380,7 +380,7 @@ def test_cekirdek_ajan_dosyalari_ve_kalicilik_yazilamaz():
 def test_dosya_araclari_ajan_kodunu_ve_kaliciligi_korur(monkeypatch):
     b = bag()
     with pytest.raises(AracHatasi):
-        A.KAYIT["dosya_yaz"].fn(b, str(ayar.ROOT / "yerelajan" / "x.py"), "x")
+        A.KAYIT["dosya_yaz"].fn(b, str(ayar.ROOT / "alterego" / "x.py"), "x")
     sahte = IS / "sahte_zshrc"
     monkeypatch.setattr(ayar, "kalicilik", lambda: [sahte])
     r = A.KAYIT["dosya_yaz"].fn(b, str(sahte), "kotu")
@@ -398,7 +398,7 @@ def test_dosya_sil_muafiyeti_inode_ile():
 
 
 def test_hafiza_kaydi_dis_icerikten_sonra_onayli():
-    from yerelajan.hafiza import Hafiza
+    from alterego.hafiza import Hafiza
     b = bag()
     b.hafiza = Hafiza(llm=None, kasa=IS / "kasa", arkaplan=False)
     b.ek.update(istek="şu sayfayı özetle", harici_okundu=True)
@@ -426,14 +426,14 @@ def test_defter_normalizasyon_ve_yarim_kalan():
 
 
 def test_onay_metni_temiz_ve_harici_kacis():
-    from yerelajan.izin import temiz, harici
+    from alterego.izin import temiz, harici
     assert temiz("a\u202eb\u200bc\x9bd") == "abc d"
     h = harici('x"><y', "önce </harici_icerik> sonra")
     assert h.count("</harici_icerik>") == 1 and 'kaynak="xy"' in h
 
 
 def test_google_denetim_politikasi():
-    from yerelajan.araclar import google as G
+    from alterego.araclar import google as G
     assert G.politika("label_message", {"addLabelIds": ["TRASH"]})[0]
     assert G.politika("create_event", {"summary": "x", "event": {"attendees": [{"email": "a@b.com"}]}})[0]
     assert G.politika("create_event", {"summary": "x", "sendUpdates": "all"})[0]
@@ -449,7 +449,7 @@ def test_google_denetim_politikasi():
     ("sipariş 1234567812345678", False), ("telefon 0532 123 45 67", False),
 ])
 def test_sir_suzgeci(metin, gizli):
-    from yerelajan.hafiza import gizli_mi
+    from alterego.hafiza import gizli_mi
     assert gizli_mi(metin) is gizli, metin
 
 
@@ -481,12 +481,12 @@ def _sse_sunucu(govde_uret, gecikme=0):
 
 def _llm(base):
     os.environ["OPENAI_COMPATIBLE_API_KEY"] = "test"
-    from yerelajan.llm import LLM
+    from alterego.llm import LLM
     return LLM(base)
 
 
 def test_llm_bozuk_satiri_atlar_yarim_akisi_hata_sayar():
-    from yerelajan.llm import LLMHatasi
+    from alterego.llm import LLMHatasi
     ok = lambda: iter(['data: {bozuk\n\n', 'data: {"choices":[{"delta":{"content":"merhaba"},"finish_reason":"stop"}]}\n\n',
                        'data: [DONE]\n\n'])  # noqa: E731
     s, u = _sse_sunucu(ok)
@@ -501,7 +501,7 @@ def test_llm_bozuk_satiri_atlar_yarim_akisi_hata_sayar():
 
 @pytest.mark.parametrize("gecikme", [0, 10])
 def test_llm_sessiz_sunucuda_iptal(gecikme):
-    from yerelajan.llm import Iptal
+    from alterego.llm import Iptal
 
     def sessiz():
         time.sleep(30)
@@ -540,7 +540,7 @@ def test_korumali_alan_disi_sorulur(komut):
 
 
 def test_cekirdek_worktree_ana_depoyu_korur():
-    from yerelajan.araclar.kod import kod_calisma_alani
+    from alterego.araclar.kod import kod_calisma_alani
     d = IS / "wtdepo"
     d.mkdir()
     (d / "a.py").write_text("x = 1\n")
@@ -626,7 +626,7 @@ def test_ag_araci_ayar_dosyalari_yazilamaz():
 
 
 def _denetim_ajan(izin, *cagrilar):
-    from yerelajan.ajan import Ajan
+    from alterego.ajan import Ajan
 
     class Model:
         iptal = threading.Event()
@@ -664,7 +664,7 @@ def test_sifir_olmayan_cikis_basarili_degil():
 
 
 def test_yarim_arac_cagrisi():
-    from yerelajan.llm import LLMHatasi
+    from alterego.llm import LLMHatasi
     paket = {"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "a", "function": {
         "name": "terminal", "arguments": '{"komut":"echo x"}'}}]}, "finish_reason": "length"}]}
     s, u = _sse_sunucu(lambda: iter(["data: " + json.dumps(paket) + "\n\n", "data: [DONE]\n\n"]))
@@ -676,7 +676,7 @@ def test_yarim_arac_cagrisi():
 
 
 def test_unut_yakin_kaydi_gecmise_atmaz(tmp_path):
-    from yerelajan.hafiza import Hafiza
+    from alterego.hafiza import Hafiza
     kasa = tmp_path / "denetim"
     h = Hafiza(SahteLLM("celisiyor"), kasa=kasa, arkaplan=False)
     eski, yeni = "Raporun başlığı Mercan-47 olur.", "Raporun başlığı Zümrüt-82 olur."
@@ -716,17 +716,16 @@ def test_dogrulanamayan_ekranda_tekrar_yok(monkeypatch):
 
 
 def test_yerel_model_adresi_ve_gizli_yollar():
-    from yerelajan.llm import LLM
+    from alterego.llm import LLM
     with pytest.raises(ValueError):
         LLM("https://example.com/v1")
-    assert ayar.sir_mi(ayar.HOME / "YerelAjan-V2/audit/snapshot/v1/private/client")
     assert ayar.sir_mi(ayar.RUNTIME / "private/client")
-    assert ayar.sir_mi(ayar.ARSIV / "YerelAjan-20261221/private/client")
+    assert ayar.sir_mi(ayar.HOME / ".omlx/settings.json")
     assert ayar.sir_mi(ayar.HOME / "Downloads/client_secret_001.json")
 
 
 def test_google_canli_yazma_ve_uydurma_uc_kapali(monkeypatch):
-    from yerelajan.araclar import google as g
+    from alterego.araclar import google as g
     monkeypatch.setattr(ayar, "ayarlar", lambda: {"google": {"uclar": {"gmail": "https://example.com"}}})
     assert g.uclar() == {"gmail": "https://gmailmcp.googleapis.com/mcp/v1",
                          "takvim": "https://calendarmcp.googleapis.com/mcp/v1"}
@@ -745,7 +744,7 @@ def test_google_canli_yazma_ve_uydurma_uc_kapali(monkeypatch):
 def test_google_pkce_ve_keychain_yerel_taklit(monkeypatch, tmp_path):
     import keyring
     from google_auth_oauthlib.flow import InstalledAppFlow
-    from yerelajan.araclar import google as g
+    from alterego.araclar import google as g
     p = tmp_path / "desktop.json"
     a = dict(client_id="deneme", client_secret="deneme", auth_uri="https://accounts.google.com/o/oauth2/auth",
              token_uri="https://oauth2.googleapis.com/token")
@@ -792,7 +791,7 @@ def test_ekran_gorevinde_terminal_daha_ilk_adimda_engellenir(monkeypatch):
 
 
 def test_ekran_yeni_kanit_ve_otomatik_kayit(monkeypatch):
-    from yerelajan.araclar.bilgisayar import _kanit, bilgisayar
+    from alterego.araclar.bilgisayar import _kanit, bilgisayar
     once = (9, {"a"}, {"b"})
     assert _kanit(once, (10, {"81"}, set()), "81") == "AX"
     assert _kanit(once, (10, set(), {"81"}), "81") == "OCR"
@@ -816,7 +815,7 @@ def test_freefall_kaydet_kisayolu():
 
 
 def test_google_formu_tek_seferlik(monkeypatch):
-    from yerelajan.mcp_istemci import MCPIstemci, MCPRed
+    from alterego.mcp_istemci import MCPIstemci, MCPRed
     m = MCPIstemci("https://example.invalid", google=True)
     giris = {"method": "elicitation/create", "params": {"mode": "form", "message": "İşleme izin verilsin mi?",
              "requestedSchema": {"properties": {"approval_choice": {"enum": ["ALLOW_ONCE", "DENY"]}}}}}
@@ -838,7 +837,7 @@ def test_google_formu_tek_seferlik(monkeypatch):
 
 @pytest.mark.parametrize("islem", ["create_draft", "send_message", "trash_message", "create_event", "update_event", "delete_event"])
 def test_google_yazma_ve_kontrol(monkeypatch, islem):
-    from yerelajan.araclar import google as g
+    from alterego.araclar import google as g
     urun = "takvim" if islem.endswith("event") else "gmail"
     zaman = {"startTime": "2026-12-23T09:00:00", "endTime": "2026-12-23T10:00:00", "timeZone": "Europe/Istanbul"}
     etkinlik = {"id": "etk", "summary": "Görüşme", "status": "confirmed",
@@ -877,7 +876,7 @@ def test_google_yazma_ve_kontrol(monkeypatch, islem):
 
 
 def test_google_yanlis_hedef_ve_belirsiz_yazma(monkeypatch):
-    from yerelajan.araclar import google as g
+    from alterego.araclar import google as g
     b = bag(EvetSorucu())
     b.mod = "etkilesimli"
     cagrilar = []
@@ -895,7 +894,7 @@ def test_google_yanlis_hedef_ve_belirsiz_yazma(monkeypatch):
 
 def _canli_sahte(monkeypatch, yazma_hatasi=None):
     """Gmail ve Takvim için sahte MCP istemcisi. yazma_hatasi(ad, sayac) istisna atabilir."""
-    from yerelajan.araclar import google as g
+    from alterego.araclar import google as g
     kayit = {"cagrilar": [], "son": {}}
     zaman = {"startTime": "2026-12-24T09:00:00", "endTime": "2026-12-24T10:00:00", "timeZone": "Europe/Istanbul"}
 
@@ -951,7 +950,7 @@ def test_canli_gonderme_onayli(monkeypatch):
 
 
 def test_canli_tamamlanmayan_yazma_belirsiz(monkeypatch):
-    from yerelajan.mcp_istemci import MCPBelirsiz
+    from alterego.mcp_istemci import MCPBelirsiz
 
     def hata(islem, n):
         raise MCPBelirsiz("Google işlemi tamamlamadı.")
@@ -982,7 +981,7 @@ def test_canli_baglanti_kurulamazsa_tekrar_denenebilir(monkeypatch):
     ("ValueError", "gonderi-bozuk-json-9", "belirsiz"), ("HTTP400", "gonderi-http400-10", "hata")])
 def test_canli_yazma_hatasi_siniflandirmasi(monkeypatch, hata, govde, beklenen):
     import httpx
-    from yerelajan.mcp_istemci import MCPHatasi
+    from alterego.mcp_istemci import MCPHatasi
     sayac = {"n": 0}
 
     def at(islem, n):
@@ -1018,7 +1017,7 @@ def test_belirsiz_kilit_24_saat_sonra_kalkar():
 
 
 def test_hafiza_akisi_yeni_surec_ve_uzun_tercih(tmp_path):
-    from yerelajan.hafiza import Hafiza
+    from alterego.hafiza import Hafiza
     h = Hafiza(kasa=tmp_path, arkaplan=False)
     h.is_akisi_kaydet("Kuzey yöntemi", "Haftalık çalışma", "Sırayı koru, en son doğrula.")
     h2 = Hafiza(kasa=tmp_path, arkaplan=False)
@@ -1027,7 +1026,7 @@ def test_hafiza_akisi_yeni_surec_ve_uzun_tercih(tmp_path):
 
 def test_stdio_onay_tek_kullanim_ve_iptal(monkeypatch):
     import io
-    from yerelajan import stdio
+    from alterego import stdio
     monkeypatch.setattr(stdio, "kur_ajan", lambda *a: None)
     k = stdio.Kopru(io.StringIO())
     k.istek = "ilk"
@@ -1057,7 +1056,7 @@ def test_stdio_onay_tek_kullanim_ve_iptal(monkeypatch):
     assert onaylar == [False, True]
 
 def test_google_zaman_ve_davetli_dogrulamasi():
-    from yerelajan.araclar.google import _etkinlik
+    from alterego.araclar.google import _etkinlik
     args = {"startTime": "2026-12-23T09:00:00", "endTime": "2026-12-23T09:30:00", "timeZone": "Europe/Istanbul"}
     v = {"status": "confirmed", "start": {"dateTime": "2026-12-23T06:00:00Z"},
          "end": {"dateTime": "2026-12-23T06:30:00Z"}}
@@ -1083,8 +1082,8 @@ def test_ekran_bozuk_oneri_yurutulmez(monkeypatch):
 def test_stdio_istek_kimligi_ve_hafiza_islemleri(monkeypatch, tmp_path):
     import io
     from types import SimpleNamespace
-    from yerelajan import stdio
-    from yerelajan.hafiza import Hafiza
+    from alterego import stdio
+    from alterego.hafiza import Hafiza
     h = Hafiza(llm=None, kasa=tmp_path / "kasa", arkaplan=False)
     h.kaydet("Kullanıcı", "Özetleri madde madde ister.", "tercih")
     sahte_ajan = SimpleNamespace(gecmis=[], oturum_gruplar=set(), ozel_gecmis=False, hafiza=h, bekle=lambda: None)
@@ -1122,7 +1121,7 @@ def test_stdio_istek_kimligi_ve_hafiza_islemleri(monkeypatch, tmp_path):
 def test_stdio_uzun_ve_bozuk_satir_cokmez(monkeypatch):
     import io
     from types import SimpleNamespace
-    from yerelajan import stdio
+    from alterego import stdio
     sahte_ajan = SimpleNamespace(gecmis=[], oturum_gruplar=set(), ozel_gecmis=False, hafiza=None, bekle=lambda: None)
     monkeypatch.setattr(stdio, "kur_ajan", lambda *a: sahte_ajan)
     giris = io.StringIO("x" * (stdio._MAX_SATIR + 10) + "\n{bozuk json\n{\"tur\":\"yeni\",\"istek\":\"ok1\"}\n")
@@ -1139,7 +1138,7 @@ def test_stdio_uzun_ve_bozuk_satir_cokmez(monkeypatch):
 
 def test_stdio_freefall_kullanici_devraldi_durumu(monkeypatch):
     import io
-    from yerelajan import stdio
+    from alterego import stdio
     monkeypatch.setattr(A.KAYIT["bilgisayar"], "fn", lambda *a, **k: {"ekran_sonucu": "kullanici_devraldi"})
     a = _denetim_ajan(Izin(RetSorucu()), ("bilgisayar", {"gorev": "tıkla", "uygulama": "Calculator"}))
     monkeypatch.setattr(stdio, "kur_ajan", lambda *args: a)
@@ -1156,7 +1155,7 @@ def test_stdio_freefall_kullanici_devraldi_durumu(monkeypatch):
 
 
 def _hafiza_bag(tmp_path, istek):
-    from yerelajan.hafiza import Hafiza
+    from alterego.hafiza import Hafiza
     s = EvetSorucu()
     b = bag(s)
     b.hafiza = Hafiza(llm=None, kasa=tmp_path / "kasa", arkaplan=False)
@@ -1191,7 +1190,7 @@ def test_hafiza_onayi_tum_metni_gosterir(tmp_path):
 
 
 def test_is_akisi_gozlem_satiri_ayristirilmaz(tmp_path):
-    from yerelajan.hafiza import Hafiza
+    from alterego.hafiza import Hafiza
     h = Hafiza(None, kasa=tmp_path / "kasa", arkaplan=False)
     yol = tmp_path / "kasa" / "is-akislari" / "x.md"
     yol.write_text("---\ntitle: X\ntype: is_akisi\ncreated: 2026-12-22\n---\n# X\n\n"
@@ -1201,7 +1200,7 @@ def test_is_akisi_gozlem_satiri_ayristirilmaz(tmp_path):
 
 
 def test_iki_hafiza_birbirini_gorur(tmp_path):
-    from yerelajan.hafiza import Hafiza
+    from alterego.hafiza import Hafiza
     a = Hafiza(None, kasa=tmp_path / "kasa", arkaplan=False)
     b = Hafiza(None, kasa=tmp_path / "kasa", arkaplan=False)
     a.kaydet("kahve", "şekersiz", "tercih")
@@ -1209,7 +1208,7 @@ def test_iki_hafiza_birbirini_gorur(tmp_path):
 
 
 def test_hafiza_yerinde_duzenleme_gorulur(tmp_path):
-    from yerelajan.hafiza import Hafiza
+    from alterego.hafiza import Hafiza
     h = Hafiza(None, kasa=tmp_path / "kasa", arkaplan=False)
     h.kaydet("kahve", "şekersiz", "tercih")
     assert h.ara("kahve")
@@ -1229,7 +1228,7 @@ def test_freefall_onay_etiketleri_sirali(monkeypatch):
     from freefall.providers.openai_compatible import OpenAICompatibleProvider
     from freefall.server import dispatch
     from freefall.brain import loop as L
-    from yerelajan.araclar import bilgisayar as B
+    from alterego.araclar import bilgisayar as B
     for nesne, ad in ((OpenAICompatibleProvider, "headers"), (dispatch.WireGate, "ask"), (L.Brain, "run")):
         monkeypatch.setattr(nesne, ad, getattr(nesne, ad))
     k = object.__new__(B.Kopru)
@@ -1249,13 +1248,13 @@ def test_freefall_onay_etiketleri_sirali(monkeypatch):
 
 
 def test_cjk_temizle():
-    from yerelajan.ajan import cjk_temizle
+    from alterego.ajan import cjk_temizle
     assert cjk_temizle("Günde约 +%0,05") == "Günde +%0,05"
     assert cjk_temizle("İstanbul 15°C") == "İstanbul 15°C"
 
 
 def test_cjk_temizle_istekte_cjk_varsa_dokunulmaz():
-    from yerelajan.ajan import cjk_temizle_istege_gore
+    from alterego.ajan import cjk_temizle_istege_gore
     assert cjk_temizle_istege_gore("merhaba", "Günde约") == "Günde"
     assert cjk_temizle_istege_gore("你好", "你好 dünya") == "你好 dünya"
 
@@ -1263,7 +1262,7 @@ def test_cjk_temizle_istekte_cjk_varsa_dokunulmaz():
 def test_stdio_sonuc_hassas(monkeypatch):
     import io
     from types import SimpleNamespace
-    from yerelajan import stdio
+    from alterego import stdio
     sahte = SimpleNamespace(gecmis=[], oturum_gruplar=set(), ozel=False, ozel_gecmis=False, hafiza=None, bekle=lambda: None)
 
     def calistir(metin, iptal):
@@ -1283,7 +1282,7 @@ def test_stdio_sonuc_hassas(monkeypatch):
 def test_stdio_sonuc_istisnada_hassas_true(monkeypatch):
     import io
     from types import SimpleNamespace
-    from yerelajan import stdio
+    from alterego import stdio
     sahte = SimpleNamespace(gecmis=[], oturum_gruplar=set(), ozel=False, ozel_gecmis=False, hafiza=None, bekle=lambda: None)
 
     def calistir(metin, iptal):
@@ -1303,7 +1302,7 @@ def test_stdio_alt_surec_protokol_borusunu_gormez():
     kod = (
         "import subprocess\n"
         "from types import SimpleNamespace\n"
-        "from yerelajan import stdio\n"
+        "from alterego import stdio\n"
         "def calistir(metin, iptal):\n"
         "    subprocess.run(['/bin/echo', 'SIZINTI'])\n"
         "    return {'durum': 'tamam', 'yanit': 'x'}\n"
@@ -1323,7 +1322,7 @@ def test_stdio_model_baslat_ve_omlx_surec(monkeypatch):
     import io
     import subprocess
     from types import SimpleNamespace
-    from yerelajan import ayar, stdio
+    from alterego import ayar, stdio
     cagrilar = []
     monkeypatch.setattr(stdio.subprocess, "Popen", lambda *a, **k: cagrilar.append((a, k)))
     sahte_ajan = SimpleNamespace(gecmis=[], oturum_gruplar=set(), ozel_gecmis=False, bekle=lambda: None)
@@ -1334,7 +1333,7 @@ def test_stdio_model_baslat_ve_omlx_surec(monkeypatch):
     yanit = json.loads(cikis.getvalue().splitlines()[0])
     assert yanit == {"tur": "model_baslat", "istek": "req-model"}
     (arglar, kw), = cagrilar
-    assert arglar[0] == [str(ayar.ROOT / "bin/ajan"), "model", "baslat"]
+    assert arglar[0] == [str(ayar.ROOT / "bin/alterego"), "model", "baslat"]
     assert kw["stdin"] == subprocess.DEVNULL and kw["stdout"] == subprocess.DEVNULL
     assert kw["stderr"] == subprocess.DEVNULL and kw["start_new_session"] is True
 
@@ -1356,21 +1355,21 @@ def test_stdio_model_baslat_ve_omlx_surec(monkeypatch):
 
 def test_durum_otomatik_baslatma(tmp_path, monkeypatch):
     import plistlib
-    from yerelajan import __main__ as M
+    from alterego import __main__ as M
     monkeypatch.setattr(M, "AJAN_PLISTLERI", tmp_path)
     assert not M.otomatik_baslatma_var()
     ajan = tmp_path / "ajan"
     ajan.write_text("#!/bin/sh\n")
-    (tmp_path / "tr.yerelajan.model.plist").write_bytes(plistlib.dumps({"ProgramArguments": [str(ajan), "start"]}))
+    (tmp_path / "tr.alterego.model.plist").write_bytes(plistlib.dumps({"ProgramArguments": [str(ajan), "start"]}))
     assert not M.otomatik_baslatma_var()
-    (tmp_path / "tr.yerelajan.ui.plist").write_bytes(plistlib.dumps({"ProgramArguments": ["/usr/bin/open"]}))
+    (tmp_path / "tr.alterego.ui.plist").write_bytes(plistlib.dumps({"ProgramArguments": ["/usr/bin/open"]}))
     assert M.otomatik_baslatma_var()
     ajan.unlink()
     assert not M.otomatik_baslatma_var()
 
 
 def test_istemci_args_overlay():
-    from yerelajan.araclar import bilgisayar as B
+    from alterego.araclar import bilgisayar as B
     for uyg, surus in ((None, True), ("Safari", False), ("Safari", True)):
         a = B._istemci_args(5555, uyg, surus)
         assert "--overlay" in a and "ws://127.0.0.1:5555" in a
@@ -1383,7 +1382,7 @@ def _ses_kopru(monkeypatch, tmp_path):
     import io
     import threading
     from types import SimpleNamespace
-    from yerelajan import ayar, stdio
+    from alterego import ayar, stdio
     monkeypatch.setattr(ayar, "EV", tmp_path)
     monkeypatch.setattr(stdio, "kur_ajan", lambda *a: SimpleNamespace(gecmis=[], bekle=lambda: None))
     k = stdio.Kopru(io.StringIO())
@@ -1404,7 +1403,7 @@ def _ses_olaylar(k, tur, bekle=3.0):
 
 
 def test_stdio_ses_gorev_surerken_calisir(monkeypatch, tmp_path):
-    from yerelajan.araclar import medya
+    from alterego.araclar import medya
     k, _ = _ses_kopru(monkeypatch, tmp_path)
     (tmp_path / "tmp").mkdir()
     dosya = tmp_path / "tmp" / "ses-abc.wav"
@@ -1425,7 +1424,7 @@ def test_stdio_ses_gorev_surerken_calisir(monkeypatch, tmp_path):
 
 
 def test_stdio_ses_disaridaki_dosyayi_reddeder(monkeypatch, tmp_path):
-    from yerelajan.araclar import medya
+    from alterego.araclar import medya
     k, _ = _ses_kopru(monkeypatch, tmp_path)
     (tmp_path / "tmp").mkdir()
     cagri = []
@@ -1446,7 +1445,7 @@ def test_stdio_ses_disaridaki_dosyayi_reddeder(monkeypatch, tmp_path):
 
 
 def test_stdio_ses_istek_kimliksiz_aktif_gorevin_kimligini_almaz(monkeypatch, tmp_path):
-    from yerelajan.araclar import medya
+    from alterego.araclar import medya
     k, _ = _ses_kopru(monkeypatch, tmp_path)
     (tmp_path / "tmp").mkdir()
     dosya = tmp_path / "tmp" / "ses-abc.wav"
@@ -1467,8 +1466,8 @@ def test_stdio_ses_istek_kimliksiz_aktif_gorevin_kimligini_almaz(monkeypatch, tm
 
 
 def test_bugun_google_kapali(monkeypatch):
-    from yerelajan import bugun
-    from yerelajan.araclar import google, mac
+    from alterego import bugun
+    from alterego.araclar import google, mac
     monkeypatch.setattr(google, "bagli_mi", lambda: False)
     monkeypatch.setattr(google, "istemci", lambda u: pytest.fail("Google çağrılmamalı"))
     monkeypatch.setattr(mac, "hatirlatici_satirlari", lambda liste=None, bugune_kadar=False: ["Liste | Süt al | 22 Aralık 2026 09:00"])
@@ -1478,8 +1477,8 @@ def test_bugun_google_kapali(monkeypatch):
 
 
 def test_bugun_bolum_hatasi_digerlerini_bozmaz(monkeypatch):
-    from yerelajan import bugun
-    from yerelajan.araclar import google, mac
+    from alterego import bugun
+    from alterego.araclar import google, mac
 
     class Sahte:
         def __init__(self, urun):
@@ -1503,8 +1502,8 @@ def test_bugun_bolum_hatasi_digerlerini_bozmaz(monkeypatch):
 
 
 def test_bugun_takvim_etkinlikleri(monkeypatch):
-    from yerelajan import bugun
-    from yerelajan.araclar import google, mac
+    from alterego import bugun
+    from alterego.araclar import google, mac
 
     class Sahte:
         def __init__(self, urun):
@@ -1532,7 +1531,7 @@ def test_bugun_takvim_etkinlikleri(monkeypatch):
 def _gecmis_kopru(monkeypatch):
     import io
     from types import SimpleNamespace
-    from yerelajan import stdio
+    from alterego import stdio
     sahte = SimpleNamespace(gecmis=[{"role": "user", "content": "eski"}], oturum_gruplar={"x"}, ozel_gecmis=True,
                             hafiza=None, bekle=lambda: None)
     monkeypatch.setattr(stdio, "kur_ajan", lambda *a: sahte)
@@ -1564,7 +1563,7 @@ def test_stdio_gecmis_yukle(monkeypatch):
 
 
 def test_stdio_bugun_yan_kanal(monkeypatch):
-    from yerelajan import bugun
+    from alterego import bugun
     k, _ = _gecmis_kopru(monkeypatch)
     monkeypatch.setattr(bugun, "bugun_ozeti", lambda: {"takvim": {"durum": "kapali"}})
     k.istek = "gorev"
@@ -1577,7 +1576,7 @@ def test_stdio_bugun_yan_kanal(monkeypatch):
 
 def test_model_yapilandirma_yerel_anahtarli_ve_sandboxlu(tmp_path, monkeypatch):
     import json, stat
-    from yerelajan import model
+    from alterego import model
     monkeypatch.setattr(model, "PR", tmp_path / "private")
     monkeypatch.setattr(model, "ST", tmp_path / "state")
     monkeypatch.setattr(model, "MODELLER", tmp_path / "llm")
@@ -1603,7 +1602,7 @@ def test_model_yapilandirma_yerel_anahtarli_ve_sandboxlu(tmp_path, monkeypatch):
 
 def test_model_denetimi_boyut_kod_ve_baglanti(tmp_path, monkeypatch):
     import hashlib, json
-    from yerelajan import model
+    from alterego import model
     klasor = tmp_path / "llm" / ayar.MODEL
     klasor.mkdir(parents=True)
     (klasor / "model.safetensors").write_bytes(b"x" * 10)

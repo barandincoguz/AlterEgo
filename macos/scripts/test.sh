@@ -1,5 +1,5 @@
 #!/bin/sh
-# Run Swift unit tests for YerelAjanCore (Command Line Tools compatible).
+# Run Swift unit tests for AlterEgoCore (Command Line Tools compatible).
 set -eu
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"

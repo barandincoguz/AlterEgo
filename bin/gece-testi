@@ -9,7 +9,7 @@ LOG="$DIR/tests/sonuclar/gece-$(date +%Y%m%d-%H%M%S).log"
 mkdir -p "$DIR/tests/sonuclar"
 {
   echo "== ön kontrol"
-  "$DIR/bin/ajan" durum || true
+  "$DIR/bin/alterego" durum || true
   pmset -g batt | head -2
   echo "== birim testleri"
   perl -e "alarm 600; exec @ARGV" "$DIR/.venv/bin/python" -I -m pytest "$DIR/tests/test_birim.py" -q -p no:cacheprovider 2>&1 | tail -3
@@ -23,6 +23,6 @@ mkdir -p "$DIR/tests/sonuclar"
 } 2>&1 | caffeinate -dimsu tee "$LOG"
 SONUC=${PIPESTATUS[0]}
 OZET=$(grep -h "Sonuç:" "$LOG" | tail -1 | sed 's/\*//g')
-osascript -e "display notification \"$OZET\" with title \"Yerel Ajan · gece testi\"" 2>/dev/null
+osascript -e "display notification \"$OZET\" with title \"AlterEgo · gece testi\"" 2>/dev/null
 echo "Kayıt: $LOG"
 exit "$SONUC"

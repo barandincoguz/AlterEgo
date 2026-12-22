@@ -1,0 +1,956 @@
+import Foundation
+import Observation
+import OSLog
+
+@MainActor
+@Observable
+public final class SessionStore {
+    private static let logger = Logger(subsystem: "tr.alterego.app", category: "session")
+
+    // MARK: - Observable UI State (100% derived from backend events)
+    public var connectionState: ConnectionState = .connecting
+    public var systemHealth: SystemHealthStatus?
+    public var turns: [ConversationTurn] = []
+    public var isPrivateSession: Bool = false
+    public var pendingApproval: PendingApproval?
+    /// Onay süresi ve test için saat.
+    public var clock: @Sendable () -> Date = { Date() }
+    public var freefallState: FreefallIndicatorState = .idle
+    public var statusNotice: String?
+    public private(set) var modelState: ModelState = .hazir
+    /// Görev sürerken ya da model kapalıyken gelen sesli komutun yazıya dökülmüş hali.
+    public var voiceDraft: String?
+
+    // Conversation archive & Today
+    public private(set) var currentConversationID = UUID()
+    public private(set) var conversations: [StoredConversation] = []
+    public var todaySummary: TodaySummary?
+    public private(set) var isLoadingToday = false
+    public private(set) var todayFailed = false
+    private let archive: ConversationArchive?
+    private var storedTurns: [StoredTurn] = []
+    private static let resumeTurnLimit = 12
+    private static let resumeFieldLimit = 4000
+    private static let resumeByteBudget = 28000
+
+    // Memory pane state
+    public var memoryQuery: String = ""
+    public var includeRetiredMemories: Bool = false
+    public var memoryResults: [MemoryRecord] = []
+    public var hasSearchedMemory: Bool = false
+    public var isSearchingMemory: Bool = false
+    public var memoryFeedback: String?
+    public var isMutatingMemory: Bool = false
+
+    // Protocol diagnostics counters (safe metadata only)
+    public var rejectedMalformedCount: Int = 0
+    public var rejectedMissingIDCount: Int = 0
+
+    // MARK: - Concurrency & State Machine Guards
+    private var transportFactory: @Sendable () -> any StdioTransportProtocol
+    private var activeTransport: (any StdioTransportProtocol)?
+    private var listenerTask: Task<Void, Never>?
+
+    private var sessionEpoch: UInt64 = 0
+    private var requestEpochs: [String: UInt64] = [:]
+    private var activeRequestID: String?
+    private var pendingSubmissionRequestID: String?
+    private var pendingSubmissionPrompt: String?
+    private var isCancelingActiveTask: Bool = false
+    private var pendingNewSessionAfterCancel: Bool = false
+
+    private var autoReconnectUsed = false
+    var lastReadyAt: Date?
+    private var modelStartRequestedAt: Date?
+    private var modelPollTask: Task<Void, Never>?
+    private var modelWatchTask: Task<Void, Never>?
+    /// Model hazır değilken pencereden bağımsız `sistem_durumu` yoklaması: ilk `fastWindow` boyunca `fast`, sonra `slow`.
+    var modelWatchTiming = (fast: Duration.seconds(3), fastWindow: Duration.seconds(180), slow: Duration.seconds(30))
+    private static let modelStartGrace: TimeInterval = 60
+
+    private var closedRequestIDs: Set<String> = []
+    private var consumedApprovalIDs: Set<String> = []
+    private var pendingUtilityRequests: [String: String] = [:]
+    private var pendingVoiceRequests: Set<String> = []
+
+    public var isBusy: Bool {
+        activeRequestID != nil || pendingSubmissionRequestID != nil
+    }
+
+    public var isCanceling: Bool {
+        isCancelingActiveTask
+    }
+
+    public var canSendMessage: Bool {
+        connectionState.isReady && modelState == .hazir && !isBusy && pendingApproval == nil
+    }
+
+    public init(
+        transportFactory: @escaping @Sendable () -> any StdioTransportProtocol,
+        archive: ConversationArchive? = nil
+    ) {
+        self.transportFactory = transportFactory
+        self.archive = archive
+        archive?.purge()
+        conversations = archive?.list() ?? []
+    }
+
+    /// Uygulama açıkken günlük çağrılır: 30 günden eski sohbetler silinir.
+    public func purgeArchive() {
+        archive?.purge()
+        conversations = archive?.list() ?? []
+    }
+
+    public static func makeDefault() -> SessionStore {
+        SessionStore(
+            transportFactory: {
+                let url = SubprocessStdioTransport.resolveDefaultAjanURL()
+                    ?? URL(fileURLWithPath: "/nonexistent/ajan")
+                return SubprocessStdioTransport(executableURL: url)
+            },
+            archive: ConversationArchive(directory: ConversationArchive.defaultDirectory)
+        )
+    }
+
+    // MARK: - Lifecycle
+    public func connect() async {
+        await stopCurrentTransport(markDisconnected: false)
+        connectionState = .connecting
+        statusNotice = nil
+        pendingVoiceRequests.removeAll()
+
+        let transport = transportFactory()
+        activeTransport = transport
+
+        do {
+            let stream = try await transport.start()
+            listenerTask = Task { [weak self] in
+                guard let self else { return }
+                for await output in stream {
+                    await self.handleTransportOutput(output)
+                }
+            }
+            // Handshake: fetch in-memory history and component health.
+            // Connection transitions to `.ready` only when backend responds.
+            let historyReq = makeRequestID(prefix: "gecmis")
+            let statusReq = makeRequestID(prefix: "durum")
+            pendingUtilityRequests[historyReq] = "gecmis"
+            pendingUtilityRequests[statusReq] = "sistem_durumu"
+            try await transport.send(.gecmis(istek: historyReq))
+            try await transport.send(.sistemDurumu(istek: statusReq))
+        } catch TransportError.binaryNotFound {
+            connectionState = .disconnected(reason: "alterego yürütülebilir dosyası bulunamadı. bin/alterego yolunu kontrol edin.")
+        } catch {
+            connectionState = .disconnected(reason: "Arka plan süreci başlatılamadı.")
+        }
+    }
+
+    public func reconnect() async {
+        Self.logger.notice("session_reconnect_requested")
+        autoReconnectUsed = false
+        await connect()
+    }
+
+    public func refreshSystemStatus() async {
+        guard connectionState.isReady, !isBusy, let transport = activeTransport else { return }
+        let reqID = makeRequestID(prefix: "durum")
+        pendingUtilityRequests[reqID] = "sistem_durumu"
+        try? await transport.send(.sistemDurumu(istek: reqID))
+    }
+
+    public func startModel() async {
+        guard let transport = activeTransport, modelState != .hazir else { return }
+        let reqID = makeRequestID(prefix: "model")
+        pendingUtilityRequests[reqID] = "model_baslat"
+        modelStartRequestedAt = Date()
+        modelState = .baslatiliyor
+        do {
+            try await transport.send(.modelBaslat(istek: reqID))
+        } catch {
+            pendingUtilityRequests.removeValue(forKey: reqID)
+            modelStartRequestedAt = nil
+            modelState = .kapali
+            statusNotice = "Model başlatma komutu gönderilemedi."
+            return
+        }
+        modelPollTask?.cancel()
+        modelPollTask = Task { [weak self] in
+            for _ in 0..<20 {
+                try? await Task.sleep(for: .seconds(3))
+                guard let self, !Task.isCancelled else { return }
+                if self.modelState != .baslatiliyor { return }
+                await self.refreshSystemStatus()
+            }
+        }
+    }
+
+    private func ensureModelWatch() {
+        guard modelState != .hazir, modelWatchTask == nil else { return }
+        let timing = modelWatchTiming
+        modelWatchTask = Task { [weak self] in
+            let clock = ContinuousClock()
+            let start = clock.now
+            while !Task.isCancelled {
+                let fast = clock.now - start < timing.fastWindow
+                try? await Task.sleep(for: fast ? timing.fast : timing.slow)
+                guard let self, !Task.isCancelled else { return }
+                if self.modelState == .hazir {
+                    self.modelWatchTask = nil
+                    return
+                }
+                await self.refreshSystemStatus()
+            }
+        }
+    }
+
+    private func applyModelHealth(_ status: SystemHealthStatus) {
+        defer {
+            if modelState == .hazir {
+                modelWatchTask?.cancel()
+                modelWatchTask = nil
+            } else {
+                ensureModelWatch()
+            }
+        }
+        if status.omlx {
+            modelStartRequestedAt = nil
+            modelState = .hazir
+        } else if status.omlxSurec {
+            modelState = .baslatiliyor
+        } else if let since = modelStartRequestedAt, Date().timeIntervalSince(since) < Self.modelStartGrace {
+            modelState = .baslatiliyor
+        } else {
+            modelStartRequestedAt = nil
+            modelState = .kapali
+        }
+    }
+
+    public func shutdown() async {
+        await stopCurrentTransport(markDisconnected: false)
+    }
+
+    // MARK: - Chat Actions (Single-task-at-a-time enforced synchronously on MainActor)
+    @discardableResult
+    public func sendMessage(_ rawText: String) async -> Bool {
+        let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        guard canSendMessage, let transport = activeTransport else {
+            return false
+        }
+
+        let reqID = makeRequestID(prefix: "sohbet")
+        // Synchronous lock before any await prevents rapid double-submit races.
+        pendingSubmissionRequestID = reqID
+        pendingSubmissionPrompt = trimmed
+        requestEpochs[reqID] = sessionEpoch
+        isCancelingActiveTask = false
+        statusNotice = nil
+        if freefallState == .userTookControl {
+            freefallState = .idle
+        }
+
+        do {
+            try await transport.send(.sohbet(istek: reqID, metin: trimmed))
+            return true
+        } catch {
+            pendingSubmissionRequestID = nil
+            pendingSubmissionPrompt = nil
+            statusNotice = "İstek arka plana iletilemedi."
+            return false
+        }
+    }
+
+    public func submitVoice(fileURL: URL) async {
+        guard let transport = activeTransport, connectionState.isReady else {
+            try? FileManager.default.removeItem(at: fileURL)
+            statusNotice = "Bağlantı yok"
+            return
+        }
+        let reqID = makeRequestID(prefix: "ses")
+        pendingVoiceRequests.insert(reqID)
+        statusNotice = "Ses yazıya dökülüyor…"
+        do {
+            try await transport.send(.ses(istek: reqID, dosya: fileURL.path))
+        } catch {
+            pendingVoiceRequests.remove(reqID)
+            try? FileManager.default.removeItem(at: fileURL)
+            statusNotice = "Ses arka plana iletilemedi."
+        }
+    }
+
+    // MARK: - Today & Archive
+    public func refreshToday() async {
+        guard connectionState.isReady, let transport = activeTransport, !isLoadingToday else { return }
+        let reqID = makeRequestID(prefix: "bugun")
+        pendingUtilityRequests[reqID] = "bugun"
+        isLoadingToday = true
+        todayFailed = false
+        do {
+            try await transport.send(.bugun(istek: reqID))
+        } catch {
+            pendingUtilityRequests.removeValue(forKey: reqID)
+            isLoadingToday = false
+            todayFailed = true
+        }
+    }
+
+    public func openConversation(id: UUID) async {
+        guard let transport = activeTransport, connectionState.isReady else {
+            statusNotice = "Arka plan bağlantısı hazır değil."
+            return
+        }
+        guard !isBusy else {
+            statusNotice = "Görev sürerken sohbet değiştirilemez."
+            return
+        }
+        guard let conv = archive?.load(id: id) else {
+            statusNotice = "Sohbet açılamadı."
+            return
+        }
+        sessionEpoch &+= 1
+        statusNotice = nil
+        currentConversationID = conv.id
+        storedTurns = conv.turns
+        pendingVoiceRequests.removeAll()
+        voiceDraft = nil
+        pendingApproval = nil
+        freefallState = .idle
+        isPrivateSession = false
+        turns = conv.turns.enumerated().map { index, t in
+            ConversationTurn(
+                requestID: "arsiv-\(index)",
+                userPrompt: t.prompt,
+                finalResponse: t.answer,
+                status: .answered,
+                createdAt: t.date
+            )
+        }
+
+        let yeniID = makeRequestID(prefix: "yeni")
+        pendingUtilityRequests[yeniID] = "yeni_ac"
+        let yukleID = makeRequestID(prefix: "yukle")
+        pendingUtilityRequests[yukleID] = "gecmis_yukle"
+        do {
+            try await transport.send(.yeni(istek: yeniID))
+            try await transport.send(.gecmisYukle(istek: yukleID, turlar: resumePayload(from: conv.turns)))
+        } catch {
+            statusNotice = "Sohbet arka plana yüklenemedi."
+        }
+    }
+
+    public func clearHistory() {
+        archive?.deleteAll()
+        conversations = []
+        currentConversationID = UUID()
+        storedTurns = []
+    }
+
+    private func resumePayload(from stored: [StoredTurn]) -> [HistoryTurn] {
+        var picked: [HistoryTurn] = []
+        var bytes = 0
+        for t in stored.reversed() where !t.hassas {
+            let turn = HistoryTurn(
+                kullanici: String(t.prompt.prefix(Self.resumeFieldLimit)),
+                asistan: String(t.answer.prefix(Self.resumeFieldLimit))
+            )
+            let size = turn.kullanici.utf8.count + turn.asistan.utf8.count
+            if picked.count >= Self.resumeTurnLimit || (bytes + size > Self.resumeByteBudget && !picked.isEmpty) { break }
+            bytes += size
+            picked.append(turn)
+        }
+        return picked.reversed()
+    }
+
+    private func archiveTurn(_ turn: ConversationTurn, answer: String, hassas: Bool) {
+        guard let archive else { return }
+        storedTurns.append(StoredTurn(prompt: turn.userPrompt, answer: answer, hassas: hassas, date: Date()))
+        do {
+            try archive.save(StoredConversation(id: currentConversationID, updatedAt: Date(), turns: storedTurns))
+            conversations = archive.list()
+        } catch {
+            Self.logger.warning("archive_save_failed")
+        }
+    }
+
+    public func recordingFailed(_ error: Error) {
+        if let voice = error as? VoiceError, voice == .permissionPending {
+            statusNotice = "Mikrofon izni isteniyor…"
+        } else if let voice = error as? VoiceError, voice == .permissionDenied {
+            statusNotice = "Mikrofon izni yok"
+        } else {
+            statusNotice = "Ses kaydı başlatılamadı"
+        }
+    }
+
+    private func handleVoiceText(istek: String, metin: String) async {
+        guard pendingVoiceRequests.remove(istek) != nil else { return }
+        let text = metin.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else {
+            statusNotice = "Ses anlaşılamadı"
+            return
+        }
+        if canSendMessage {
+            voiceDraft = nil
+            await sendMessage(text)
+        } else {
+            voiceDraft = text
+            statusNotice = modelState == .hazir ? "Görev sürüyor" : "Model kapalı"
+        }
+    }
+
+    public func cancelActiveTask() async {
+        guard let targetID = activeRequestID ?? pendingSubmissionRequestID,
+              !isCancelingActiveTask,
+              let transport = activeTransport else {
+            return
+        }
+        isCancelingActiveTask = true
+        if let idx = turnIndex(for: targetID) {
+            turns[idx].status = .canceling
+            // Close draft stream immediately so late chunks cannot modify it.
+            turns[idx].draftText = ""
+            turns[idx].draftStep = nil
+        }
+        if let approval = pendingApproval, approval.istek == targetID {
+            consumedApprovalIDs.insert(approval.soru)
+            pendingApproval = nil
+        }
+        Self.logger.notice("session_cancel_sent req=\(targetID, privacy: .public)")
+        do {
+            try await transport.send(.iptal(istek: targetID))
+        } catch {
+            statusNotice = "İptal komutu gönderilemedi."
+        }
+    }
+
+    @discardableResult
+    public func respondToApproval(soru: String, kabul: Bool) async -> Bool {
+        guard let current = pendingApproval,
+              current.soru == soru,
+              current.istek == activeRequestID,
+              !current.isSubmitting,
+              !consumedApprovalIDs.contains(soru),
+              let transport = activeTransport else {
+            return false
+        }
+        if ApprovalCountdown(receivedAt: current.receivedAt).expired(at: clock()) {
+            return false
+        }
+
+        // Single-use approval ID consumed synchronously before awaiting I/O.
+        consumedApprovalIDs.insert(soru)
+        pendingApproval?.isSubmitting = true
+
+        do {
+            try await transport.send(.onay(istek: current.istek, soru: soru, kabul: kabul))
+            pendingApproval = nil
+            if let idx = turnIndex(for: current.istek), !isCancelingActiveTask {
+                turns[idx].status = .running
+            }
+            Self.logger.notice("session_approval_sent decision=\(kabul, privacy: .public)")
+            return true
+        } catch {
+            pendingApproval = nil
+            statusNotice = "Onay yanıtı arka plana iletilemedi."
+            return false
+        }
+    }
+
+    public func startNewSession() async {
+        guard let transport = activeTransport else { return }
+        sessionEpoch &+= 1
+        statusNotice = nil
+
+        if isBusy {
+            pendingNewSessionAfterCancel = true
+            await cancelActiveTask()
+            return
+        }
+
+        let reqID = makeRequestID(prefix: "yeni")
+        pendingUtilityRequests[reqID] = "yeni"
+        do {
+            try await transport.send(.yeni(istek: reqID))
+        } catch {
+            statusNotice = "Yeni sohbet başlatılamadı."
+        }
+    }
+
+    // MARK: - Memory Actions (Read / User-Controlled Retire & Update only)
+    public func searchMemory(query: String? = nil, includeRetired: Bool? = nil) async {
+        let q = (query ?? memoryQuery).trimmingCharacters(in: .whitespacesAndNewlines)
+        if let query { memoryQuery = query }
+        if let includeRetired { includeRetiredMemories = includeRetired }
+
+        guard !q.isEmpty else {
+            memoryResults = []
+            hasSearchedMemory = false
+            memoryFeedback = nil
+            return
+        }
+        guard connectionState.isReady, !isBusy, let transport = activeTransport else {
+            memoryFeedback = isBusy ? "Aktif görev tamamlandıktan sonra hafızada arama yapabilirsiniz." : "Arka plan bağlantısı hazır değil."
+            return
+        }
+
+        isSearchingMemory = true
+        memoryFeedback = nil
+        let reqID = makeRequestID(prefix: "hafiza")
+        pendingUtilityRequests[reqID] = "hafiza"
+        do {
+            try await transport.send(.hafiza(istek: reqID, sorgu: q, gecmis: includeRetiredMemories))
+        } catch {
+            isSearchingMemory = false
+            memoryFeedback = "Hafıza sorgusu gönderilemedi."
+        }
+    }
+
+    public func retireMemory(_ record: MemoryRecord) async {
+        guard connectionState.isReady, !isBusy, !isMutatingMemory, let transport = activeTransport else {
+            memoryFeedback = isBusy ? "Aktif görev çalışırken hafıza değiştirilemez." : "Bağlantı hazır değil."
+            return
+        }
+        isMutatingMemory = true
+        memoryFeedback = nil
+        let reqID = makeRequestID(prefix: "hunut")
+        pendingUtilityRequests[reqID] = "hafiza_unut"
+        do {
+            try await transport.send(.hafizaUnut(istek: reqID, konu: record.konu, bilgi: record.bilgi))
+        } catch {
+            isMutatingMemory = false
+            memoryFeedback = "Kayıt geçmişe alınamadı."
+        }
+    }
+
+    public func updateMemory(_ record: MemoryRecord, newText: String) async {
+        let cleaned = newText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else {
+            memoryFeedback = "Güncel bilgi boş olamaz."
+            return
+        }
+        guard connectionState.isReady, !isBusy, !isMutatingMemory, let transport = activeTransport else {
+            memoryFeedback = isBusy ? "Aktif görev çalışırken hafıza değiştirilemez." : "Bağlantı hazır değil."
+            return
+        }
+        isMutatingMemory = true
+        memoryFeedback = nil
+        let reqID = makeRequestID(prefix: "hgunc")
+        pendingUtilityRequests[reqID] = "hafiza_guncelle"
+        do {
+            try await transport.send(.hafizaGuncelle(
+                istek: reqID,
+                konu: record.konu,
+                kategori: record.kategori,
+                eskiBilgi: record.bilgi,
+                yeniBilgi: cleaned
+            ))
+        } catch {
+            isMutatingMemory = false
+            memoryFeedback = "Kayıt güncellenemedi."
+        }
+    }
+
+    // MARK: - Event Processing
+    private func handleTransportOutput(_ output: TransportOutput) async {
+        switch output {
+        case .diagnostic(let diag):
+            switch diag {
+            case .malformedJSON, .oversizedLine:
+                rejectedMalformedCount += 1
+            case .rejectedMissingRequestID, .rejectedMissingApprovalID:
+                rejectedMissingIDCount += 1
+            case .unknownEvent:
+                break
+            }
+
+        case .terminated(let exitCode):
+            handleUnexpectedTermination(exitCode: exitCode)
+
+        case .event(let event):
+            await handleServerEvent(event)
+        }
+    }
+
+    private func handleServerEvent(_ event: ServerEvent) async {
+        // Any valid protocol response confirms the stdio bridge is alive.
+        if case .connecting = connectionState {
+            connectionState = .ready
+            lastReadyAt = Date()
+        }
+
+        switch event {
+        case .basladi(let istek):
+            // Discard stale basladi if already closed or from a previous session epoch.
+            guard !closedRequestIDs.contains(istek) else { return }
+            if let reqEpoch = requestEpochs[istek], reqEpoch != sessionEpoch {
+                return
+            }
+            if requestEpochs[istek] == nil {
+                requestEpochs[istek] = sessionEpoch
+            }
+            let prompt: String
+            if pendingSubmissionRequestID == istek, let stored = pendingSubmissionPrompt {
+                prompt = stored
+            } else {
+                prompt = pendingSubmissionPrompt ?? ""
+            }
+            pendingSubmissionRequestID = nil
+            pendingSubmissionPrompt = nil
+            activeRequestID = istek
+            isCancelingActiveTask = false
+            turns.append(ConversationTurn(
+                requestID: istek,
+                userPrompt: prompt,
+                status: .running
+            ))
+
+        case .durum(let istek, let olay, let adim, let profil, let ekranSonucu):
+            guard istek == activeRequestID, !closedRequestIDs.contains(istek) else { return }
+            if let idx = turnIndex(for: istek) {
+                if let adim { turns[idx].currentStepNumber = adim }
+                if let profil { turns[idx].activeProfile = profil }
+            }
+            if olay == "arac", ekranSonucu == "kullanici_devraldi" {
+                freefallState = .userTookControl
+            }
+
+        case .adimNotu(let istek, let ekran):
+            guard istek == activeRequestID, !closedRequestIDs.contains(istek) else { return }
+            if ekran, case .idle = freefallState {
+                freefallState = .active(app: nil, readOnly: false, driveMode: true)
+            }
+
+        case .arac(let istek, let ad, let uygulama, let sadeceOku, let surus):
+            guard istek == activeRequestID, !closedRequestIDs.contains(istek), !isCancelingActiveTask else { return }
+            if let idx = turnIndex(for: istek) {
+                // Close any intermediate step draft once the model transitions to tool execution.
+                turns[idx].draftText = ""
+                turns[idx].draftStep = nil
+                turns[idx].toolSteps.append(ToolStepItem(
+                    name: ad,
+                    targetApp: uygulama,
+                    readOnly: sadeceOku,
+                    state: .running
+                ))
+            }
+            if ad == "bilgisayar" || ad == "ekran_oku" {
+                freefallState = .active(app: uygulama, readOnly: sadeceOku || ad == "ekran_oku", driveMode: surus)
+            }
+
+        case .aracSonuc(let istek, let ad, let ok, let dogrulandi, let sure):
+            guard istek == activeRequestID, !closedRequestIDs.contains(istek) else { return }
+            if let idx = turnIndex(for: istek),
+               let stepIdx = turns[idx].toolSteps.lastIndex(where: { $0.name == ad && $0.state == .running }) {
+                let resolvedState: ToolStepState
+                if !ok {
+                    resolvedState = .failed
+                } else if dogrulandi == true {
+                    resolvedState = .verified
+                } else if dogrulandi == false {
+                    resolvedState = .unverified
+                } else {
+                    resolvedState = .completed
+                }
+                turns[idx].toolSteps[stepIdx].state = resolvedState
+                turns[idx].toolSteps[stepIdx].durationSeconds = sure
+            }
+            if (ad == "bilgisayar" || ad == "ekran_oku"), case .active = freefallState {
+                freefallState = .idle
+            }
+
+        case .taslak(let istek, _, let adim, let metin):
+            // Ignore late draft chunks after cancel, completion, or session reset.
+            guard istek == activeRequestID,
+                  !isCancelingActiveTask,
+                  !closedRequestIDs.contains(istek),
+                  requestEpochs[istek] == sessionEpoch else {
+                return
+            }
+            if let idx = turnIndex(for: istek) {
+                if turns[idx].draftStep != adim {
+                    turns[idx].draftStep = adim
+                    turns[idx].draftText = metin
+                } else {
+                    turns[idx].draftText += metin
+                }
+            }
+
+        case .onay(let istek, let soru, let baslik, let ayrinti):
+            // Reject stale, mismatched, duplicate, or already-consumed approval IDs.
+            guard istek == activeRequestID,
+                  !isCancelingActiveTask,
+                  !closedRequestIDs.contains(istek),
+                  !consumedApprovalIDs.contains(soru) else {
+                Self.logger.warning("session_approval_rejected reason=invalid_or_stacked")
+                return
+            }
+            if let old = pendingApproval {
+                // Süresi dolmuş kart hâlâ görünüyorsa aynı görevin yeni onayı onun yerini alır.
+                guard old.istek == istek, !old.isSubmitting,
+                      ApprovalCountdown(receivedAt: old.receivedAt).expired(at: clock()) else {
+                    Self.logger.warning("session_approval_rejected reason=invalid_or_stacked")
+                    return
+                }
+                consumedApprovalIDs.insert(old.soru)
+            }
+            pendingApproval = PendingApproval(istek: istek, soru: soru, baslik: baslik, ayrinti: ayrinti, receivedAt: clock())
+            if let idx = turnIndex(for: istek) {
+                turns[idx].status = .waitingApproval
+            }
+
+        case .sonuc(let istek, _, let durum, let yanit, let kanit, let sure, let ekranSonucu, let hassas):
+            guard !closedRequestIDs.contains(istek) else { return }
+            closedRequestIDs.insert(istek)
+
+            let matchesActive = (istek == activeRequestID || istek == pendingSubmissionRequestID)
+            if matchesActive {
+                activeRequestID = nil
+                pendingSubmissionRequestID = nil
+                pendingSubmissionPrompt = nil
+                isCancelingActiveTask = false
+            }
+
+            if let approval = pendingApproval, approval.istek == istek {
+                consumedApprovalIDs.insert(approval.soru)
+                pendingApproval = nil
+            }
+
+            let resolvedOutcome = TaskOutcomeStatus.fromBackend(
+                durum: durum,
+                kanit: kanit,
+                ekranSonucu: ekranSonucu
+            )
+
+            if ekranSonucu == "kullanici_devraldi" {
+                freefallState = .userTookControl
+            } else if case .active = freefallState {
+                freefallState = .idle
+            }
+
+            let reqEpoch = requestEpochs.removeValue(forKey: istek)
+            if (reqEpoch == nil || reqEpoch == sessionEpoch), let idx = turnIndex(for: istek) {
+                turns[idx].draftText = ""
+                turns[idx].draftStep = nil
+                turns[idx].finalResponse = yanit
+                turns[idx].status = resolvedOutcome
+                turns[idx].rawDurum = durum
+                turns[idx].kanit = kanit
+                turns[idx].durationSeconds = sure
+                // Close any lingering running tool steps cleanly on terminal outcome.
+                for sIdx in turns[idx].toolSteps.indices where turns[idx].toolSteps[sIdx].state == .running {
+                    turns[idx].toolSteps[sIdx].state = (resolvedOutcome == .completed || resolvedOutcome == .completedVerified) ? .completed : .failed
+                }
+                archiveTurn(turns[idx], answer: yanit, hassas: hassas)
+            }
+
+            // If user requested New Session while task was running, now safely send `.yeni`.
+            if pendingNewSessionAfterCancel, let transport = activeTransport {
+                pendingNewSessionAfterCancel = false
+                let reqID = makeRequestID(prefix: "yeni")
+                pendingUtilityRequests[reqID] = "yeni"
+                try? await transport.send(.yeni(istek: reqID))
+            }
+
+        case .gecmis(let istek, let veriler, let ozel):
+            pendingUtilityRequests.removeValue(forKey: istek)
+            isPrivateSession = ozel
+            if turns.isEmpty && !veriler.isEmpty {
+                hydrateTurnsFromHistory(veriler)
+            }
+
+        case .hafiza(let istek, let veriler):
+            pendingUtilityRequests.removeValue(forKey: istek)
+            isSearchingMemory = false
+            hasSearchedMemory = true
+            memoryResults = veriler
+
+        case .hafizaSonuc(let istek, let result):
+            pendingUtilityRequests.removeValue(forKey: istek)
+            isMutatingMemory = false
+            switch result.durum {
+            case "gecmise_alindi":
+                memoryFeedback = "Kayıt geçmişe alındı."
+                await searchMemory()
+            case "guncellendi":
+                memoryFeedback = result.dogrulandi == true ? "Kayıt güncellendi ve doğrulandı." : "Kayıt güncellendi."
+                await searchMemory()
+            case "zaten_gecmiste":
+                memoryFeedback = "Bu kayıt zaten geçmişte."
+                await searchMemory()
+            case "zaten_kayitli":
+                memoryFeedback = "Bilgi zaten güncel."
+            case "reddedildi":
+                memoryFeedback = result.neden ?? "İşlem güvenlik süzgeci tarafından reddedildi."
+            default:
+                memoryFeedback = result.hata ?? "Hafıza işlemi tamamlanamadı (\(result.durum))."
+            }
+
+        case .gecmisYuklendi(let istek, _):
+            pendingUtilityRequests.removeValue(forKey: istek)
+
+        case .bugun(let istek, let ozet):
+            pendingUtilityRequests.removeValue(forKey: istek)
+            todaySummary = ozet
+            isLoadingToday = false
+            todayFailed = false
+
+        case .yeni(let istek):
+            // Sohbet açılırken gönderilen `yeni` durumu zaten yerelde kurulmuştur.
+            if pendingUtilityRequests.removeValue(forKey: istek) == "yeni_ac" { return }
+            currentConversationID = UUID()
+            storedTurns = []
+            pendingVoiceRequests.removeAll()
+            voiceDraft = nil
+            turns.removeAll()
+            isPrivateSession = false
+            pendingApproval = nil
+            freefallState = .idle
+            statusNotice = nil
+
+        case .sistemDurumu(let istek, let status):
+            pendingUtilityRequests.removeValue(forKey: istek)
+            systemHealth = status
+            applyModelHealth(status)
+
+        case .sesMetin(let istek, let metin):
+            await handleVoiceText(istek: istek, metin: metin)
+
+        case .hata(let istek, let kod):
+            pendingVoiceRequests.remove(istek)
+            let utility = pendingUtilityRequests.removeValue(forKey: istek)
+            if utility == "model_baslat" {
+                modelStartRequestedAt = nil
+                modelState = .kapali
+            }
+            if utility == "bugun" {
+                isLoadingToday = false
+                todayFailed = true
+                return
+            }
+            if pendingSubmissionRequestID == istek {
+                pendingSubmissionRequestID = nil
+                pendingSubmissionPrompt = nil
+            }
+            if isSearchingMemory { isSearchingMemory = false }
+            if isMutatingMemory { isMutatingMemory = false }
+            statusNotice = Self.humanErrorTR(for: kod)
+        }
+    }
+
+    private func handleUnexpectedTermination(exitCode: Int32) {
+        if let activeID = activeRequestID ?? pendingSubmissionRequestID {
+            closedRequestIDs.insert(activeID)
+            if let idx = turnIndex(for: activeID) {
+                turns[idx].draftText = ""
+                turns[idx].draftStep = nil
+                turns[idx].status = .error
+                if turns[idx].finalResponse.isEmpty {
+                    turns[idx].finalResponse = "Arka plan süreci beklenmedik biçimde kapandı. Önceden başlayan bir işlem varsa hedef sistemde kontrol edin."
+                }
+            }
+        }
+        if let approval = pendingApproval {
+            consumedApprovalIDs.insert(approval.soru)
+            pendingApproval = nil
+        }
+        activeRequestID = nil
+        pendingSubmissionRequestID = nil
+        pendingSubmissionPrompt = nil
+        isCancelingActiveTask = false
+        pendingNewSessionAfterCancel = false
+        isSearchingMemory = false
+        isMutatingMemory = false
+        freefallState = .idle
+        pendingUtilityRequests.removeAll()
+        isLoadingToday = false
+        modelPollTask?.cancel()
+        modelPollTask = nil
+        modelWatchTask?.cancel()
+        modelWatchTask = nil
+
+        if let ready = lastReadyAt, Date().timeIntervalSince(ready) > 120 {
+            autoReconnectUsed = false
+        }
+        if !autoReconnectUsed {
+            autoReconnectUsed = true
+            Self.logger.notice("session_auto_reconnect")
+            lastReadyAt = nil  // Yeni süreç ilk olayını almadan çökerse bütçe yeniden kazanılmaz.
+            connectionState = .connecting
+            Task { [weak self] in await self?.connect() }
+            return
+        }
+        connectionState = .disconnected(reason: "Arka plan süreci kapandı (kod: \(exitCode)). Yeniden bağlanarak devam edebilirsiniz.")
+    }
+
+    private func stopCurrentTransport(markDisconnected: Bool) async {
+        modelPollTask?.cancel()
+        modelPollTask = nil
+        modelWatchTask?.cancel()
+        modelWatchTask = nil
+        listenerTask?.cancel()
+        listenerTask = nil
+        if let transport = activeTransport {
+            activeTransport = nil
+            await transport.shutdown()
+        }
+        if markDisconnected {
+            connectionState = .disconnected(reason: "Bağlantı kapatıldı.")
+        }
+    }
+
+    private func turnIndex(for requestID: String) -> Int? {
+        turns.lastIndex(where: { $0.requestID == requestID })
+    }
+
+    private func hydrateTurnsFromHistory(_ entries: [HistoryEntry]) {
+        var rebuilt: [ConversationTurn] = []
+        var pendingUser: String?
+        var counter = 0
+        for entry in entries {
+            if entry.role == "user" {
+                if let prev = pendingUser {
+                    counter += 1
+                    rebuilt.append(ConversationTurn(
+                        requestID: "hist-\(counter)",
+                        userPrompt: prev,
+                        finalResponse: "",
+                        status: .answered
+                    ))
+                }
+                pendingUser = entry.content
+            } else if entry.role == "assistant" {
+                counter += 1
+                rebuilt.append(ConversationTurn(
+                    requestID: "hist-\(counter)",
+                    userPrompt: pendingUser ?? "",
+                    finalResponse: entry.content,
+                    status: .answered
+                ))
+                pendingUser = nil
+            }
+        }
+        turns = rebuilt
+    }
+
+    private func makeRequestID(prefix: String) -> String {
+        let short = UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(12).lowercased()
+        return "\(prefix)-\(short)"
+    }
+
+    private static func humanErrorTR(for kod: String) -> String {
+        switch kod {
+        case "mesgul_veya_gecersiz_kimlik":
+            return "Başka bir görev etkin ya da istek kimliği geçersiz."
+        case "cok_uzun":
+            return "Gönderilen ileti boyut sınırını aştı."
+        case "gecersiz_json":
+            return "Protokol satırı ayrıştırılamadı."
+        case "model_baslatilamadi":
+            return "Model başlatılamadı."
+        case "ses_yolu", "ses_hatasi":
+            return "Ses yazıya dökülemedi."
+        default:
+            return "Arka plan hatası: \(kod)"
+        }
+    }
+}

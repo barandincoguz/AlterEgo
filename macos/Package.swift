@@ -33,30 +33,30 @@ let testLinkerSettings: [LinkerSetting] = hasCLTTesting
     : []
 
 let package = Package(
-    name: "YerelAjanUI",
+    name: "AlterEgoUI",
     platforms: [.macOS("26.0")],
     products: [
-        .library(name: "YerelAjanCore", targets: ["YerelAjanCore"]),
-        .executable(name: "YerelAjan", targets: ["YerelAjanApp"]),
+        .library(name: "AlterEgoCore", targets: ["AlterEgoCore"]),
+        .executable(name: "AlterEgo", targets: ["AlterEgoApp"]),
     ],
     targets: [
         .target(
-            name: "YerelAjanCore",
-            path: "Sources/YerelAjanCore"
+            name: "AlterEgoCore",
+            path: "Sources/AlterEgoCore"
         ),
         .executableTarget(
-            name: "YerelAjanApp",
-            dependencies: ["YerelAjanCore"],
-            path: "Sources/YerelAjanApp",
+            name: "AlterEgoApp",
+            dependencies: ["AlterEgoCore"],
+            path: "Sources/AlterEgoApp",
             linkerSettings: [
                 .linkedFramework("SwiftUI"),
                 .linkedFramework("AppKit"),
             ]
         ),
         .testTarget(
-            name: "YerelAjanCoreTests",
-            dependencies: ["YerelAjanCore"],
-            path: "Tests/YerelAjanCoreTests",
+            name: "AlterEgoCoreTests",
+            dependencies: ["AlterEgoCore"],
+            path: "Tests/AlterEgoCoreTests",
             swiftSettings: testSwiftSettings,
             linkerSettings: testLinkerSettings
         ),

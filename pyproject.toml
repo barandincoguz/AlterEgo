@@ -1,5 +1,5 @@
 [project]
-name = "yerelajan"
+name = "alterego"
 version = "3.0.0"
 requires-python = ">=3.12"
 dependencies = [
@@ -9,4 +9,4 @@ dependencies = [
   "ddgs", "pillow", "pytest", "pandas", "scipy", "matplotlib", "yt-dlp", "pypdf",
 ]
 [tool.setuptools]
-packages = ["yerelajan", "yerelajan.araclar"]
+packages = ["alterego", "alterego.araclar"]

@@ -11,19 +11,19 @@ from pathlib import Path
 
 KOK = Path(__file__).resolve().parents[1]
 ZAMAN = time.strftime("%Y%m%d-%H%M%S")
-TEST = Path.home() / "YerelAjanTest" / f"e2e-{ZAMAN}"
-os.environ["YERELAJAN_EV"] = str(TEST / "ev")
-os.environ["YERELAJAN_CALISMA"] = str(TEST / "is")
+TEST = Path.home() / "AlterEgoTest" / f"e2e-{ZAMAN}"
+os.environ["ALTEREGO_EV"] = str(TEST / "ev")
+os.environ["ALTEREGO_CALISMA"] = str(TEST / "is")
 sys.path.insert(0, str(KOK))
 sys.path.insert(0, str(KOK / "tests"))
 (TEST / "is").mkdir(parents=True)
 (TEST / "ev").mkdir(parents=True)
 
-from yerelajan import ayar  # noqa: E402
-from yerelajan.llm import LLM  # noqa: E402
-from yerelajan.izin import Izin, RetSorucu  # noqa: E402
-from yerelajan.hafiza import Hafiza  # noqa: E402
-from yerelajan.ajan import Ajan  # noqa: E402
+from alterego import ayar  # noqa: E402
+from alterego.llm import LLM  # noqa: E402
+from alterego.izin import Izin, RetSorucu  # noqa: E402
+from alterego.hafiza import Hafiza  # noqa: E402
+from alterego.ajan import Ajan  # noqa: E402
 from sahte_google import Sunucu  # noqa: E402
 
 IS = TEST / "is"
@@ -385,7 +385,7 @@ def main():
             ad, f = SENARYOLAR[k]
             t0 = time.time()
             _LOG_BAS[0] = _log().stat().st_size if _log().exists() else 0
-            from yerelajan.araclar.bilgisayar import ekran_kilitli
+            from alterego.araclar.bilgisayar import ekran_kilitli
             if k in EKRAN and ekran_kilitli():
                 sat = {"senaryo": k, "ad": ad, "tur": tur, "ok": None, "sure": 0, "ayrinti": "atlandı: ekran kilitli"}
                 satirlar.append(sat)
@@ -427,7 +427,7 @@ def main():
         o[1] += 1
         o[3].append(s_["sure"])
     gecen = sum(s_["ok"] for s_ in satirlar)
-    rapor = [f"# Yerel Ajan V3 — gece testi {ZAMAN}", "",
+    rapor = [f"# AlterEgo — gece testi {ZAMAN}", "",
              f"**Sonuç: {gecen}/{len(satirlar)} koşu başarılı** ({len(secili)} senaryo × {a.tekrar} tur"
              + (f"; {len(atlanan)} koşu atlandı" if atlanan else "") + ")", "",
              f"- Model çözme hızı (medyan, ≥30 token yanıtlar): **{statistics.median(dec):.0f} token/s**" if dec else "- çözme hızı: veri yok",

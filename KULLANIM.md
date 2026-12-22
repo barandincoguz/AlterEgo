@@ -1,4 +1,4 @@
-# Yerel Ajan V3 — kullanım
+# AlterEgo — kullanım
 
 Çıkarım Qwen4 ve oMLX üzerinde, konuşma tanıma yerel Whisper ile çalışır. Web araştırması
 dış sitelere ve seçilen arama sağlayıcılarına sorgu gönderir. Google araçları ayrı OAuth izni gerektirir.
@@ -6,14 +6,14 @@ dış sitelere ve seçilen arama sağlayıcılarına sorgu gönderir. Google ara
 
 ## Arayüz
 
-Menü çubuğunda **YerelAjan** uygulaması çalışır (macOS 26+, yalnız Command Line Tools ile derlenir).
-Aynı `ajan stdio` oturumunu kullanır, ikinci bir model veya servis başlatmaz.
+Menü çubuğunda **AlterEgo** uygulaması çalışır (macOS 26+, yalnız Command Line Tools ile derlenir).
+Aynı `alterego stdio` oturumunu kullanır, ikinci bir model veya servis başlatmaz.
 
-**Kurulum:** `bin/ajan-ui --kur` uygulamayı derler, `~/Applications/YerelAjan.app` olarak kurar ve iki LaunchAgent
-ekler: `tr.yerelajan.model` (modeli oturum açılışında başlatır) ve `tr.yerelajan.ui` (uygulamayı arka planda başlatır).
-`bin/ajan-ui --kaldir` ikisini kaldırır, çalışan uygulamayı kapatır ve `~/Applications/YerelAjan.app`'i Finder ile Çöp Sepeti'ne taşır
-(`rm` kullanmaz). `~/.yerelajan` verisine dokunmaz. Tek kopya çalışır: `ajan-ui` kuruluysa kurulu kopyayı açar.
-Yalnız derlemek için `bin/ajan-ui --derle`, ana pencereyi açmak için `ajan-ui`.
+**Kurulum:** `bin/alterego-ui --kur` uygulamayı derler, `~/Applications/AlterEgo.app` olarak kurar ve iki LaunchAgent
+ekler: `tr.alterego.model` (modeli oturum açılışında başlatır) ve `tr.alterego.ui` (uygulamayı arka planda başlatır).
+`bin/alterego-ui --kaldir` ikisini kaldırır, çalışan uygulamayı kapatır ve `~/Applications/AlterEgo.app`'i Finder ile Çöp Sepeti'ne taşır
+(`rm` kullanmaz). `~/.alterego` verisine dokunmaz. Tek kopya çalışır: `alterego-ui` kuruluysa kurulu kopyayı açar.
+Yalnız derlemek için `bin/alterego-ui --derle`, ana pencereyi açmak için `alterego-ui`.
 
 **Komut çubuğu (⌃Space):**
 - Kısa bas: çubuk açılır. `Esc` kapatır, `⌘O` konuşmayı ana pencerede açar.
@@ -29,13 +29,13 @@ Yalnız derlemek için `bin/ajan-ui --derle`, ana pencereyi açmak için `ajan-u
   komut çubuğu açıksa orada, değilse ana pencere önde ise sayfada, hiçbiri değilse kapsülde.
 - `Onayla` kart göründükten 1 sn sonra ve ayrıntı sonuna kadar okunduktan sonra etkinleşir (kısa metinde kaydırma gerekmez).
   Return'e bağlı değildir. `Vazgeç` her zaman çalışır, `Esc` de vazgeçer. Süre dolarsa istek reddedilir.
-- Uygulama önde değilse macOS bildirimi gönderilir (içeriği genel: "Yerel Ajan onay bekliyor"; ayrıntı bildirime yazılmaz).
+- Uygulama önde değilse macOS bildirimi gönderilir (içeriği genel: "AlterEgo onay bekliyor"; ayrıntı bildirime yazılmaz).
 - Kapsül Freefall'ın ekran görüntüsünden gizlenir. Ekran sürülürken Freefall kendi göstergesini çıkarır, `Esc×2` durdurur.
 
 **Kenar çubuğu:**
 - **Bugün** (açılışta): bugünkü takvim, son 2 günün önemli okunmamış 3 postası, vakti gelen/geçen anımsatıcılar.
   Model çağırmaz. Görünürken 10 dk'da bir yenilenir.
-- **Sohbetler:** geçmiş konuşmalar `~/.yerelajan/sohbetler` altında tutulur. Hassas turlar kaydedilmez,
+- **Sohbetler:** geçmiş konuşmalar `~/.alterego/sohbetler` altında tutulur. Hassas turlar kaydedilmez,
   30 günden eski dosyalar silinir, **Geçmişi temizle** hepsini siler. Eski bir sohbeti açınca son 12 tur bağlam olarak sürer.
 - **Hafıza:** hafıza kayıtlarını arar, günceller, geçmişe alır. Yeni kayıt yalnız sohbetten yazılır.
 
@@ -51,14 +51,14 @@ Görünüm: yoğun okuma yüzeyleri opak, cam efekti yalnız sistem katmanların
 ve hareketi azalt ayarlarına uyar. Durumlar renkle birlikte simge ve metinle gösterilir.
 
 **Sorun giderme:**
-- *Bağlantı kesildi:* üst şeritte `Yeniden Bağlan` (`⌘R`). `ajan durum` ile oMLX'in `127.0.0.1:18588` üzerinde çalıştığını denetle.
-- *Model:* `ajan model baslat | durdur | durum`. Sunucu sandbox içinde çalışır (ağa yalnız 127.0.0.1), anahtarsız istek reddedilir.
+- *Bağlantı kesildi:* üst şeritte `Yeniden Bağlan` (`⌘R`). `alterego durum` ile oMLX'in `127.0.0.1:18588` üzerinde çalıştığını denetle.
+- *Model:* `alterego model baslat | durdur | durum`. Sunucu sandbox içinde çalışır (ağa yalnız 127.0.0.1), anahtarsız istek reddedilir.
   Model ağırlıkları, oMLX, Whisper ve bas-konuş kaydedicisi `runtime/` altındadır (git dışı); yerel anahtar `runtime/private/client`.
-- *Hizmet kontrolü:* `ajan durum` otomatik başlatmayı da gösterir. Eksikse `bin/ajan-ui --kur`.
+- *Hizmet kontrolü:* `alterego durum` otomatik başlatmayı da gösterir. Eksikse `bin/alterego-ui --kur`.
 - *Derleme:* `xcodebuild` gerekmez, Swift 6.3+ ve macOS 26 SDK yeterli. Testler `macos/scripts/test.sh`.
-- Arka planda yalnız iki servis çalışır (model ve uygulama). Günlük: `~/.yerelajan/ui-backend.log`.
+- Arka planda yalnız iki servis çalışır (model ve uygulama). Günlük: `~/.alterego/ui-backend.log`.
 
-**`ajan stdio` protokolü (kendi arayüzünü yazmak için):** UTF-8, satır başına bir JSON, port açılmaz, aynı anda tek etkin iş.
+**`alterego stdio` protokolü (kendi arayüzünü yazmak için):** UTF-8, satır başına bir JSON, port açılmaz, aynı anda tek etkin iş.
 ```json
 {"tur":"sohbet","istek":"kimlik","metin":"Haftalık notu hazırla"}
 {"tur":"iptal","istek":"kimlik"}
@@ -74,12 +74,12 @@ Girdi satırı en çok 64 KB. Geçmiş son 12 mesajı döndürür. Diğer türle
 
 | Yol | Nasıl | Onaylar |
 |---|---|---|
-| Menü çubuğu uygulaması | ⌃Space komut çubuğu veya `ajan-ui` (ayrıntı: Arayüz) | Uygulama içi onay kartı (`Vazgeç` / `Onayla`, 120 sn) |
-| Bas-konuş | `ajan --ses` veya sohbette `/ses` | Önce duyulan metni, sonra gerekiyorsa eylemi onayla |
-| Ses dosyası | `ajan --ses-dosya ~/komut.wav` | Metni onaylamadan komut çalışmaz |
-| Terminal sohbeti | `ajan` | terminalde `e/H` |
-| Tek istek | `ajan "İndirilenler'deki PDF'leri Faturalar klasörüne taşı"` | terminalde |
-| Raycast (isteğe bağlı) | Raycast → Script Commands → Add Directory → `~/YerelAjan-V3/raycast`; "Ajan" komutu terminal penceresi, "Ajan Arayüzü" (`raycast/ajan-arayuz.sh`) uygulamayı açar. ⌃Space'i uygulama kullanıyorsa Raycast'e başka tuş ata | macOS penceresi |
+| Menü çubuğu uygulaması | ⌃Space komut çubuğu veya `alterego-ui` (ayrıntı: Arayüz) | Uygulama içi onay kartı (`Vazgeç` / `Onayla`, 120 sn) |
+| Bas-konuş | `alterego --ses` veya sohbette `/ses` | Önce duyulan metni, sonra gerekiyorsa eylemi onayla |
+| Ses dosyası | `alterego --ses-dosya ~/komut.wav` | Metni onaylamadan komut çalışmaz |
+| Terminal sohbeti | `alterego` | terminalde `e/H` |
+| Tek istek | `alterego "İndirilenler'deki PDF'leri Faturalar klasörüne taşı"` | terminalde |
+| Raycast (isteğe bağlı) | Raycast → Script Commands → Add Directory → `~/AlterEgo/raycast`; "Ajan" komutu terminal penceresi, "Ajan Arayüzü" (`raycast/alterego-arayuz.sh`) uygulamayı açar. ⌃Space'i uygulama kullanıyorsa Raycast'e başka tuş ata | macOS penceresi |
 | Planlı | "her sabah 08:30'da gelen kutumu özetle" de | macOS penceresi (2 dk yanıt yoksa yapılmaz) |
 
 - **Ekran kontrolü** için “Bilgisayarımı kullan” diye başlayabilirsin. Qwen4 uygun uygulamayı seçer.
@@ -97,7 +97,7 @@ Girdi satırı en çok 64 KB. Geçmiş son 12 mesajı döndürür. Diğer türle
   sana geri verir; **Esc×2** her şeyi durdurur.
 - Normal sohbetin son 12 mesajı yerel oturum dosyasında kalabilir. 15 dakika yeniden kullanma
   sınırıdır. Hassas sayılan görevlerde dosya kaldırılır ve açık sohbet yalnız bellekte kalır (`--yeni` ile sıfırla, sohbette `/yeni`).
-- Durum kontrolü: `ajan durum`.
+- Durum kontrolü: `alterego durum`.
 
 ## Örnekler
 - "Masaüstündeki ekran görüntülerini Resimler/Ekran altında aya göre klasörle"
@@ -112,7 +112,7 @@ Girdi satırı en çok 64 KB. Geçmiş son 12 mesajı döndürür. Diğer türle
 - "Bundan sonra özetleri madde madde ver, hatırla"
 
 ## Ne serbest, ne sorulur
-Serbest: okuma, arama, dosya oluşturma/düzenleme (üzerine yazmadan önce otomatik yedek `~/.yerelajan/yedek`),
+Serbest: okuma, arama, dosya oluşturma/düzenleme (üzerine yazmadan önce otomatik yedek `~/.alterego/yedek`),
 taşıma, bağlı Gmail ve Takvimde okuma, belge/hesap/kod (ayrı dalda), uygulama/sekme açma, ekran
 kullanımı, indirme (https'ten git clone, curl/wget GET, pip install, `npm install --ignore-scripts`, yt-dlp).
 
@@ -160,19 +160,19 @@ Terminal çekirdek (sandbox) kuralları, komut nasıl yazılırsa yazılsın (`b
 
 ## Kurulum adımları (bir kez)
 1. **Google** için [kişisel masaüstü istemcisi oluştur](https://console.cloud.google.com/auth/overview/personal?apis=ws%2Cwsmcp%2Ctasksmcp&clientType=desktop&isAgent=true).
-   JSON dosyasını yerel olarak indir. `ajan google-bagla "/dosyanın/tam/yolu.json"` komutunu çalıştır.
+   JSON dosyasını yerel olarak indir. `alterego google-bagla "/dosyanın/tam/yolu.json"` komutunu çalıştır.
    Bu komut `gmail.readonly` ve `calendar.events.readonly` ister. Kontrollü yazma için
-   `ajan --yazma google-bagla "/dosyanın/tam/yolu.json"` ile `gmail.modify` ve `calendar.events` istenir.
+   `alterego --yazma google-bagla "/dosyanın/tam/yolu.json"` ile `gmail.modify` ve `calendar.events` istenir.
    Bunlar Google düzeyinde geniş kapsamlardır. Yerel izin listesi eylemleri sınırlar.
    Salt okumaya dönmek için Google hesabındaki uygulama erişimini kaldırıp ilk komutla tekrar bağlan.
-   PKCE ile yerel dönüş adresi kullanılır. Belirteç macOS Anahtar Zinciri'nde YerelAjan.V3 altında kalır.
-   `ajan durum` kaydı denetler. Fiilî erişimi sınamak için bir okuma isteği gerekir.
+   PKCE ile yerel dönüş adresi kullanılır. Belirteç macOS Anahtar Zinciri'nde AlterEgo altında kalır.
+   `alterego durum` kaydı denetler. Fiilî erişimi sınamak için bir okuma isteği gerekir.
    [Google kurulum kılavuzu](https://developers.google.com/workspace/guides/configure-mcp-servers)
    gerekli servisleri ve kişisel hesap adımlarını açıklar.
 2. **Ekran görevleri için izin**: Sistem Ayarları → Gizlilik ve Güvenlik → **Erişilebilirlik** ve **Ekran ve Sistem Ses Kaydı**
    listelerinde ajanı başlatan uygulamayı aç (Raycast kullanıyorsan Raycast, terminalden kullanıyorsan terminal uygulaması, ör. Ghostty).
    Menü çubuğu uygulamasının kendisi bu izinleri istemez.
-3. İsteğe bağlı `~/.yerelajan/ayar.json`:
+3. İsteğe bağlı `~/.alterego/ayar.json`:
    ```json
    {"hafiza_kasasi": "~/Obsidian/Kasa/Ajan",
     "bilgisayar_arkaplan": false,
@@ -183,24 +183,24 @@ Terminal çekirdek (sandbox) kuralları, komut nasıl yazılırsa yazılsın (`b
    Ücretli/anahtarlı arama sağlayıcıları yalnız buraya anahtar yazarsan devreye girer.
 
 ## Hafıza
-`~/.yerelajan/hafiza/` Obsidian kasası olarak açılabilir (ya da `hafiza_kasasi` ile kendi kasanın içine al).
+`~/.alterego/hafiza/` Obsidian kasası olarak açılabilir (ya da `hafiza_kasasi` ile kendi kasanın içine al).
 Her konu bir not; gözlemler `- [kategori] olgu (tarih)`. Değişen bilginin eskisi silinmez, üstü çizilip tarihlenir.
 `is-akislari/` otomatik oluşturulabilen yöntemleri, `gorevler/` araç adları ile görev durumunu içerir.
 Hassas bilgi filtresi kusursuz değildir. Parolaları ve anahtarları komuta yazma.
 Oturum geçmişi, görev kaydı ve kalıcı tercihler ayrıdır. Yeni oturumda yöntem adını kullanabilir
 veya önceki işi tarif edebilirsin. Öğrenme her görevde yapılmaz. Yöntem ve tercihler eylem izni vermez.
-Yerel arayüz bağlantısı için Arayüz bölümündeki `ajan stdio` protokolüne bak.
+Yerel arayüz bağlantısı için Arayüz bölümündeki `alterego stdio` protokolüne bak.
 
 ## Testler
 - `bin/gece-testi [tur]`: birim testleri + 43 uçtan uca senaryo (gerçek yerel model, sentetik veri, tüm onaylar
   reddedilir, Google sahte sunucu, ekran yalnız FixtureApp içinde). Testler atlanırsa çıkış kodu 2 olur. Rapor: `tests/sonuclar/<zaman>/rapor.md`.
 - Hızlı: `.venv/bin/python -I -m pytest tests/test_birim.py -q`. Swift: `macos/scripts/test.sh`.
-- Arayüz canlı testleri (`LiveMacVerificationTests`) `ajan` ikilisini depo içinden bulur, `YERELAJAN_BIN` ile değiştirilebilir.
+- Arayüz canlı testleri (`LiveMacVerificationTests`) `alterego` ikilisini depo içinden bulur, `ALTEREGO_BIN` ile değiştirilebilir.
 
 ## Geri dönüş
-Arayüzü kaldırmak için `bin/ajan-ui --kaldir`. V3 tek ve bağımsız sürümdür: eski V1, V2 ve denetim klasörleri
-`~/YerelAjan-Arsiv` altına taşındı, hiçbir başlatıcı onlara bağlı değil (ajan da o klasöre dokunamaz).
-V3'ü kaldırmak için `~/.local/bin/ajan` bağlantısını sil; veriler `~/.yerelajan` altında.
+Arayüzü kaldırmak için `bin/alterego-ui --kaldir`. AlterEgo tek ve bağımsız sürümdür; eski sürümler kaldırıldı.
+Tek oMLX kurulumu `~/Applications/oMLX.app` (0.8.8); AlterEgo onu kendi ayarlarıyla (`runtime/private/omlx`, port 18588) çalıştırır.
+AlterEgo'yu kaldırmak için `~/.local/bin/alterego` bağlantısını sil; veriler `~/.alterego` altında.
 Kod değişikliklerini geri almak için git geçmişini kullan (`git log`, `git revert`). Google yetkisini kaldırmak için
 [hesap bağlantılarından](https://myaccount.google.com/connections) uygulamanın erişimini kaldır.
 Kod geri dönüşü OAuth iznini veya kullanıcı verilerini değiştirmez.

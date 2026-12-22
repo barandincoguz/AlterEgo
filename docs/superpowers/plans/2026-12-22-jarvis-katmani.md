@@ -1,14 +1,16 @@
 # Jarvis Katmanı Uygulama Planı
 
+> Tarihsel belge (22 Aralık 2026). Buradaki "V1" o zamanki eski kurulum klasörüdür; bugün AlterEgo bağımsız çalışır, model sunucusu ve Whisper `runtime/` altındadır (bkz. KULLANIM.md).
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Yerel Ajan'ı her an hazır, ⌃Space ile çağrılan, sesli, onayları kaçırmayan ve sohbeti hatırlayan bir masaüstü asistanına çevirmek. Önce denetimde bulunan backend hataları kapatılır.
+**Goal:** AlterEgo'yu her an hazır, ⌃Space ile çağrılan, sesli, onayları kaçırmayan ve sohbeti hatırlayan bir masaüstü asistanına çevirmek. Önce denetimde bulunan backend hataları kapatılır.
 
-**Architecture:** Mevcut Python backend (`yerelajan/`, stdio JSONL köprüsü `yerelajan/stdio.py`) ve SwiftUI uygulaması (`macos/`: `YerelAjanCore` mantık, `YerelAjanApp` görünüm) korunur. Yeni yetenekler şöyle gelir:
+**Architecture:** Mevcut Python backend (`alterego/`, stdio JSONL köprüsü `alterego/stdio.py`) ve SwiftUI uygulaması (`macos/`: `AlterEgoCore` mantık, `AlterEgoApp` görünüm) korunur. Yeni yetenekler şöyle gelir:
 - stdio protokolüne yeni mesajlar: `ses`, `bugun`, `gecmis_yukle`, `model_baslat`;
 - uygulamaya iki AppKit paneli: komut çubuğu ve kapsül.
 
-Saf mantık `YerelAjanCore` içinde test edilir. Freefall'a tek küçük yama yapılır (`vendor/freefall`, kendi git deposu).
+Saf mantık `AlterEgoCore` içinde test edilir. Freefall'a tek küçük yama yapılır (`vendor/freefall`, kendi git deposu).
 
 **Tech Stack:** Python 3 (.venv, pytest), Swift 6.3 / SwiftUI / AppKit / Carbon HotKey / AVFoundation / UserNotifications, swift-testing, launchd.
 
@@ -16,30 +18,30 @@ Saf mantık `YerelAjanCore` içinde test edilir. Freefall'a tek küçük yama ya
 
 ## Global Constraints
 
-- **Dal:** iş V3'te `jarvis-katmani` dalında yapılır (`git switch -c jarvis-katmani`). Freefall yaması `vendor/freefall` içinde `yerelajan-yamalari` dalına commit'lenir. Push yok.
+- **Dal:** iş V3'te `jarvis-katmani` dalında yapılır (`git switch -c jarvis-katmani`). Freefall yaması `vendor/freefall` içinde `alterego-yamalari` dalına commit'lenir. Push yok.
 - **Platform:** macOS 26.7, yalnız Command Line Tools.
   - Swift derleme: `macos/scripts/build-app.sh`.
   - Swift test: `macos/scripts/test.sh`.
   - Üçüncü parti Swift paketi eklenmez.
 - **Python testleri:**
-  - Görev içi: `cd ~/YerelAjan-V3 && .venv/bin/python -m pytest -q tests/test_birim.py -k <ad>`.
+  - Görev içi: `cd ~/AlterEgo && .venv/bin/python -m pytest -q tests/test_birim.py -k <ad>`.
   - Görev sonu: `tests/test_birim.py` tamamı.
   - Gece testi (`bin/gece-testi`) yalnız Task 11'de koşar.
 - **Dil:** arayüz metinleri Türkçe.
 - **Hız:** "Bugün", durum yenileme ve ses yazıya dökme LLM çağırmaz. Model hızı ~150 tok/s korunur.
-- **Arka plan servisleri:** yalnız ikisi var, model sunucusu (`tr.yerelajan.model`) ve uygulama (`tr.yerelajan.ui`).
+- **Arka plan servisleri:** yalnız ikisi var, model sunucusu (`tr.alterego.model`) ve uygulama (`tr.alterego.ui`).
 - **Dokunulmayacaklar:**
-  - `~/.yerelajan` içindeki kullanıcı verisi;
+  - `~/.alterego` içindeki kullanıcı verisi;
   - `private/` klasörleri;
   - Keychain;
   - OAuth dosyaları.
-  - Testler geçici dizin kullanır (`YERELAJAN_EV` ortam değişkeni veya `tmp_path`).
+  - Testler geçici dizin kullanır (`ALTEREGO_EV` ortam değişkeni veya `tmp_path`).
 - **Onay süresi** 120 sn, backend'deki `Kopru.sor` ile aynı.
 - **Sohbet arşivi:**
-  - `~/.yerelajan/sohbetler/<uuid>.json`, izin 0600, ömür 30 gün.
+  - `~/.alterego/sohbetler/<uuid>.json`, izin 0600, ömür 30 gün.
   - Hassas tur metni diske yazılmaz, yerine `"(hassas tur saklanmadı)"` yazılır.
-- **Ses dosyaları:** `~/.yerelajan/tmp/ses-<uuid>.wav`, 16 kHz mono 16 bit. Backend yalnız bu dizindeki dosyayı kabul eder ve işledikten sonra siler.
-- **Bundle id:** uygulama `tr.yerelajan.v3.ui`, kurulu yol `~/Applications/YerelAjan.app`.
+- **Ses dosyaları:** `~/.alterego/tmp/ses-<uuid>.wav`, 16 kHz mono 16 bit. Backend yalnız bu dizindeki dosyayı kabul eder ve işledikten sonra siler.
+- **Bundle id:** uygulama `tr.alterego.app`, kurulu yol `~/Applications/AlterEgo.app`.
 
 ## Review Focus
 
@@ -60,11 +62,11 @@ Saf mantık `YerelAjanCore` içinde test edilir. Freefall'a tek küçük yama ya
 **Interfaces:** yok, davranış değişikliği. Karar modeli hata verince kapı Freefall'un özgün sözcük listesine düşer. Bu liste bizim Türkçe sözcüklerimizi zaten içeriyor (`src/freefall/decide/local.py`).
 
 - [ ] **Step 1:** Mevcut testleri koşun ve düştüğünü görün.
-  - Komut: `cd vendor/freefall && ~/YerelAjan-V3/.venv/bin/python -m pytest -q tests/test_gate_focus_holds.py`
+  - Komut: `cd vendor/freefall && ~/AlterEgo/.venv/bin/python -m pytest -q tests/test_gate_focus_holds.py`
   - Beklenen: 2 FAILED (`test_return_in_a_compose_box_asks_in_a_send_task_when_the_decider_fails`, `test_return_in_a_search_field_runs_in_a_neutral_task_when_the_decider_fails`).
 - [ ] **Step 2:** Fail-closed `return` bloğunu ve yorumunu silin.
 - [ ] **Step 3:** Aynı komutu, ardından `tests/` altındaki `test_gate*` dosyalarının tamamını koşun.
-  - Komut: `ls tests | grep '^test_gate' | sed 's|^|tests/|' | xargs ~/YerelAjan-V3/.venv/bin/python -m pytest -q`
+  - Komut: `ls tests | grep '^test_gate' | sed 's|^|tests/|' | xargs ~/AlterEgo/.venv/bin/python -m pytest -q`
   - Beklenen: hepsi PASS.
 - [ ] **Step 4:** Türkçe gönderme sözcüğüyle sorma davranışını sabitleyen bir test ekleyin.
   - Test adı: `test_turkce_gonder_dugmesi_karar_modeli_dusunce_sorar`, dosyası `tests/test_gate_focus_holds.py`.
@@ -76,12 +78,12 @@ Saf mantık `YerelAjanCore` içinde test edilir. Freefall'a tek küçük yama ya
 ### Task 2: Google sonuç sınıflandırması ve tek politika
 
 **Files:**
-- Modify: `yerelajan/mcp_istemci.py`. `"Google işlemi tamamlamadı"` satırında yeni `MCPBelirsiz(MCPRed)` atın; sınıfı `MCPRed`'in yanında tanımlayın.
-- Modify: `yerelajan/araclar/google.py`. Bu değişiklikler `_canli` içinde yapılır:
+- Modify: `alterego/mcp_istemci.py`. `"Google işlemi tamamlamadı"` satırında yeni `MCPBelirsiz(MCPRed)` atın; sınıfı `MCPRed`'in yanında tanımlayın.
+- Modify: `alterego/araclar/google.py`. Bu değişiklikler `_canli` içinde yapılır:
   - `b.izin.kritik(...)` çağrısı `onay_gerekli=politika(ad, args)[0]` alır.
   - `yap()` içinde `except MCPBelirsiz` → `BelirsizSonuc`.
   - Genel `except Exception` → `_belirsiz_mi(exc)` doğruysa `BelirsizSonuc`, değilse `AracHatasi("Google'a ulaşılamadı; işlem yapılmadı.")`.
-- Modify: `yerelajan/izin.py`, `kritik`. `belirsiz` ve `basladi` kilitleri yalnız `time.time() - son[1] < 86400` iken engeller.
+- Modify: `alterego/izin.py`, `kritik`. `belirsiz` ve `basladi` kilitleri yalnız `time.time() - son[1] < 86400` iken engeller.
 - Test: `tests/test_birim.py`.
 
 **Interfaces:**
@@ -103,14 +105,14 @@ Saf mantık `YerelAjanCore` içinde test edilir. Freefall'a tek küçük yama ya
 ### Task 3: Hafıza düzeltmeleri
 
 **Files:**
-- Modify: `yerelajan/araclar/cekirdek.py`.
+- Modify: `alterego/araclar/cekirdek.py`.
   - `HATIRLA`'dan `bundan sonra|artık|her zaman` ve çıplak `remember` çıkar; `remember this` kalır.
   - `hafiza_kaydet` onayında başlık `f"Hafızaya kaydedilsin mi? [{kategori}] {konu}"`, ayrıntı `bilgi`nin tamamı ve ardından mevcut açıklama.
-- Modify: `yerelajan/hafiza.py`.
+- Modify: `alterego/hafiza.py`.
   - `_ayristir`: `type: is_akisi` ise yalnız `is_akisi` gözlemini döndürür, `GOZLEM` satırlarını ayrıştırmaz.
   - Yazmalar (`kaydet`, `unut`, `guncelle`, `is_akisi_kaydet`) `kasa/.kilit` üzerinde `fcntl.flock(LOCK_EX)` içinde çalışır.
   - `ara()` ve `baglam()` başında `self._degistiyse_esitle()` çağrılır.
-- Modify: `yerelajan/ajan.py`, `_is_akisi_ogren`. Kaydedilen `adimlar`, araç adlarının numaralı listesidir (`adimlar` değişkeni zaten bu). LLM'den yalnız `genel` ve `baslik` alınır.
+- Modify: `alterego/ajan.py`, `_is_akisi_ogren`. Kaydedilen `adimlar`, araç adlarının numaralı listesidir (`adimlar` değişkeni zaten bu). LLM'den yalnız `genel` ve `baslik` alınır.
 - Test: `tests/test_birim.py`.
 
 **Interfaces:** Produces `Hafiza._degistiyse_esitle() -> None`. Kasa dizinlerinin `st_mtime_ns` en büyüğü son eşitlemeden yeniyse `esitle()` çağırır.
@@ -129,12 +131,12 @@ Saf mantık `YerelAjanCore` içinde test edilir. Freefall'a tek küçük yama ya
 ### Task 4: stdio sağlamlığı, hassas bayrağı, Çince sızıntı
 
 **Files:**
-- Modify: `yerelajan/stdio.py`.
+- Modify: `alterego/stdio.py`.
   - `baslat()` protokol için fd 0 ve 1'in kopyasını alır (`os.dup`), ardından `os.dup2(devnull, 0)` ve `os.dup2(2, 1)` yapar. Böylece alt süreçler protokol borularını miras almaz.
   - İşçi beklemesi `k.isci.join(timeout=15)`; ardından `k.ajan.bekle()`.
   - `_calis` `sonuc` olayına `hassas=bool(getattr(self.ajan, "ozel", False))` ekler.
   - `taslak` metni `cjk_temizle`'den geçer (koşul aşağıda).
-- Modify: `yerelajan/ajan.py`.
+- Modify: `alterego/ajan.py`.
   - Yeni fonksiyon `cjk_temizle(metin: str) -> str`.
   - `_calistir` istekte CJK yoksa son `yanit`ı ve akış parçalarını bu fonksiyondan geçirir.
 - Test: `tests/test_birim.py`.
@@ -146,7 +148,7 @@ Saf mantık `YerelAjanCore` içinde test edilir. Freefall'a tek küçük yama ya
 - [ ] **Step 1:** Testler.
   - `test_cjk_temizle`: `cjk_temizle("Günde约 +%0,05") == "Günde +%0,05"`, ayrıca `cjk_temizle("İstanbul 15°C") == "İstanbul 15°C"`.
   - `test_stdio_sonuc_hassas`: `Kopru`, `kur_ajan` yerine sahte bir ajanla kurulur (`monkeypatch.setattr(stdio, "kur_ajan", …)`). Sahte ajanın `calistir`'i `{"durum":"tamam","yanit":"x"}` döndürür ve `ozel=True` ayarlar. Bir `sohbet` gönderilir, işçi beklenir. Çıktıdaki `sonuc` satırında `"hassas": true` var.
-  - `test_stdio_alt_surec_protokol_borusunu_gormez`: alt süreçte `bin/ajan stdio` yerine `python -c "from yerelajan import stdio; …"` çalışır. Sahte ajan `subprocess.run(["/bin/echo","SIZINTI"])` yapar. Ana süreç stdout'unda `SIZINTI` geçmez, geçerli JSON satırları kalır.
+  - `test_stdio_alt_surec_protokol_borusunu_gormez`: alt süreçte `bin/alterego stdio` yerine `python -c "from alterego import stdio; …"` çalışır. Sahte ajan `subprocess.run(["/bin/echo","SIZINTI"])` yapar. Ana süreç stdout'unda `SIZINTI` geçmez, geçerli JSON satırları kalır.
 - [ ] **Step 2:** Komut `-k "cjk or stdio_sonuc_hassas or protokol_borusu"` → FAIL.
 - [ ] **Step 3:** Uygulayın.
 - [ ] **Step 4:** Aynı komut → PASS. Tüm birim testleri → PASS.
@@ -155,26 +157,26 @@ Saf mantık `YerelAjanCore` içinde test edilir. Freefall'a tek küçük yama ya
 ### Task 5: Uygulama yaşam döngüsü ve model durumu
 
 **Files:**
-- Modify: `macos/Sources/YerelAjanApp/YerelAjanApp.swift`.
+- Modify: `macos/Sources/AlterEgoApp/AlterEgoApp.swift`.
   - Bağlantı `AppLifecycleDelegate.applicationDidFinishLaunching` içinde kurulur, pencereden bağımsızdır.
   - `applicationShouldTerminate` → `.terminateLater`; `Task { await store.shutdown(); NSApp.reply(toApplicationShouldTerminate: true) }`.
   - Semafor kaldırılır.
   - `--arkaplan` argümanı varsa `WindowGroup` `.defaultLaunchBehavior(.suppressed)` alır.
-- Modify: `macos/Sources/YerelAjanCore/SessionStore.swift`.
+- Modify: `macos/Sources/AlterEgoCore/SessionStore.swift`.
   - Taşıma beklenmedik biterse bir kez kendiliğinden `reconnect()`; ikinci bitişte `.disconnected`.
   - Bitişte `pendingApproval = nil`.
   - `public var modelState: ModelState` (`.hazir`, `.baslatiliyor`, `.kapali`). `canSendMessage`, `modelState == .hazir` ister.
   - `public func startModel() async`: `model_baslat` gönderir, `modelState = .baslatiliyor` yapar.
   - Pencere görünürken `refreshSystemStatus` 30 sn'de bir çağrılır (görünüm `.task` döngüsü).
-- Modify: `macos/Sources/YerelAjanCore/StdioTransport.swift`. stderr'in son 200 satırı `~/.yerelajan/ui-backend.log` dosyasına yazılır (dosya 0600, yalnız son 200 satır tutulur).
-- Modify: `macos/Sources/YerelAjanCore/StdioModels.swift`. Yeni komut `.modelBaslat(istek:)` (`"model_baslat"`).
-- Modify: `yerelajan/stdio.py`, `_sistem_durumu`. Yeni alan `"omlx_surec": bool`: `pgrep -x omlx-server` başarılıysa `True`.
-- Modify: `yerelajan/stdio.py`. `model_baslat`, `subprocess.Popen([str(ayar.V1/"bin/ajan"), "start"], stdin=DEVNULL, stdout=DEVNULL, stderr=DEVNULL, start_new_session=True)` çalıştırır ve `{"tur":"model_baslat","istek":…}` ile yanıt verir.
+- Modify: `macos/Sources/AlterEgoCore/StdioTransport.swift`. stderr'in son 200 satırı `~/.alterego/ui-backend.log` dosyasına yazılır (dosya 0600, yalnız son 200 satır tutulur).
+- Modify: `macos/Sources/AlterEgoCore/StdioModels.swift`. Yeni komut `.modelBaslat(istek:)` (`"model_baslat"`).
+- Modify: `alterego/stdio.py`, `_sistem_durumu`. Yeni alan `"omlx_surec": bool`: `pgrep -x omlx-server` başarılıysa `True`.
+- Modify: `alterego/stdio.py`. `model_baslat`, `subprocess.Popen([str(ayar.V1/"bin/alterego"), "start"], stdin=DEVNULL, stdout=DEVNULL, stderr=DEVNULL, start_new_session=True)` çalıştırır ve `{"tur":"model_baslat","istek":…}` ile yanıt verir.
 - Modify: `macos/Resources/Info.plist`. `LSMultipleInstancesProhibited = true`.
-- Modify: `macos/Sources/YerelAjanApp/WorkspaceView.swift` ve kenar çubuğu durum alanı.
+- Modify: `macos/Sources/AlterEgoApp/WorkspaceView.swift` ve kenar çubuğu durum alanı.
   - Model kapalıyken: "Model kapalı" ve "Başlat" düğmesi.
   - Başlatılırken: "Model başlatılıyor…".
-- Test: `macos/Tests/YerelAjanCoreTests/ProtocolAndStoreTests.swift` (mevcut `MockStdioTransport`).
+- Test: `macos/Tests/AlterEgoCoreTests/ProtocolAndStoreTests.swift` (mevcut `MockStdioTransport`).
 
 **Interfaces:**
 - Produces: `public enum ModelState: Sendable, Equatable { case hazir, baslatiliyor, kapali }`.
@@ -193,61 +195,61 @@ Saf mantık `YerelAjanCore` içinde test edilir. Freefall'a tek küçük yama ya
 - [ ] **Step 3:** Uygulayın (Python `model_baslat` dahil).
 - [ ] **Step 4:** `macos/scripts/test.sh` → PASS. Sonra:
   - `macos/scripts/build-app.sh` ile derleyin;
-  - uygulamayı `open macos/build/YerelAjan.app` ile açın;
-  - `osascript -e 'tell application id "tr.yerelajan.v3.ui" to quit'` ile kapatın.
-  - Beklenen: kapanma < 1,5 sn ve `pgrep -f "yerelajan.*stdio"` boş.
+  - uygulamayı `open macos/build/AlterEgo.app` ile açın;
+  - `osascript -e 'tell application id "tr.alterego.app" to quit'` ile kapatın.
+  - Beklenen: kapanma < 1,5 sn ve `pgrep -f "alterego.*stdio"` boş.
 - [ ] **Step 5:** Commit: `git commit -am "Arayüz: açılışta bağlantı, hızlı kapanış, tek sefer yeniden bağlanma, model durumu ve başlatma"`
 
 ### Task 6: Her an hazır olma (kurulum)
 
 **Files:**
-- Modify: `bin/ajan-ui`. Yeni seçenekler `--kur` ve `--kaldir`.
+- Modify: `bin/alterego-ui`. Yeni seçenekler `--kur` ve `--kaldir`.
   - `--kur` şu sırayla çalışır:
     1. `macos/scripts/build-app.sh`;
-    2. `rsync -a --delete macos/build/YerelAjan.app ~/Applications/`;
+    2. `rsync -a --delete macos/build/AlterEgo.app ~/Applications/`;
     3. iki plist yazar;
     4. `launchctl bootout` (varsa) ve `launchctl bootstrap gui/$UID` çalıştırır.
-  - `--kaldir` iki ajanı `bootout` eder ve plist'leri siler. `~/Applications/YerelAjan.app` kalır.
+  - `--kaldir` iki ajanı `bootout` eder ve plist'leri siler. `~/Applications/AlterEgo.app` kalır.
 - **İki plist:**
-  - `~/Library/LaunchAgents/tr.yerelajan.model.plist`: `ProgramArguments=[<V1>/bin/ajan, start]`, `RunAtLoad=true`. `<V1>` kurulum anında `.venv/bin/python -c "from yerelajan import ayar; print(ayar.V1)"` ile okunur.
-  - `~/Library/LaunchAgents/tr.yerelajan.ui.plist`: `ProgramArguments=[/usr/bin/open, -g, -a, ~/Applications/YerelAjan.app, --args, --arkaplan]`, `RunAtLoad=true`.
-- Modify: `yerelajan/__main__.py` (`durum`). Yeni satır "Otomatik başlatma":
+  - `~/Library/LaunchAgents/tr.alterego.model.plist`: `ProgramArguments=[<V1>/bin/alterego, start]`, `RunAtLoad=true`. `<V1>` kurulum anında `.venv/bin/python -c "from alterego import ayar; print(ayar.V1)"` ile okunur.
+  - `~/Library/LaunchAgents/tr.alterego.ui.plist`: `ProgramArguments=[/usr/bin/open, -g, -a, ~/Applications/AlterEgo.app, --args, --arkaplan]`, `RunAtLoad=true`.
+- Modify: `alterego/__main__.py` (`durum`). Yeni satır "Otomatik başlatma":
   - ✓, iki plist de var ve model plist'indeki yol mevcutsa.
-  - Aksi hâlde `ajan-ui --kur` önerisi.
-- Modify: `bin/ajan-ui`'deki `export YERELAJAN_BIN` satırı silinir; `open` bunu uygulamaya geçirmez, uygulama zaten `~/YerelAjan-V3/bin/ajan` yoluna düşüyor.
+  - Aksi hâlde `alterego-ui --kur` önerisi.
+- Modify: `bin/alterego-ui`'deki `export ALTEREGO_BIN` satırı silinir; `open` bunu uygulamaya geçirmez, uygulama zaten `~/AlterEgo/bin/alterego` yoluna düşüyor.
 
 **Interfaces:** Consumes Task 5'in `--arkaplan` davranışı.
 
-- [ ] **Step 1:** `bin/ajan-ui --kur` çalıştırın.
+- [ ] **Step 1:** `bin/alterego-ui --kur` çalıştırın.
 - [ ] **Step 2:** Doğrulayın:
-  - `launchctl print gui/$UID/tr.yerelajan.model | grep -q "state"`;
-  - `launchctl print gui/$UID/tr.yerelajan.ui | grep -q "state"`;
-  - `ls ~/Applications/YerelAjan.app`;
-  - `bin/ajan durum` çıktısında "Otomatik başlatma" ✓.
-- [ ] **Step 3:** Yeniden başlatmanın yerine: önce `pkill -x YerelAjan`, ardından `launchctl kickstart gui/$UID/tr.yerelajan.ui`.
-  - Beklenen: 10 sn içinde `pgrep -x YerelAjan` dolu, ama pencere açılmaz. Kontrol: `osascript -e 'tell application "System Events" to count windows of process "YerelAjan"'` → 0.
+  - `launchctl print gui/$UID/tr.alterego.model | grep -q "state"`;
+  - `launchctl print gui/$UID/tr.alterego.ui | grep -q "state"`;
+  - `ls ~/Applications/AlterEgo.app`;
+  - `bin/alterego durum` çıktısında "Otomatik başlatma" ✓.
+- [ ] **Step 3:** Yeniden başlatmanın yerine: önce `pkill -x AlterEgo`, ardından `launchctl kickstart gui/$UID/tr.alterego.ui`.
+  - Beklenen: 10 sn içinde `pgrep -x AlterEgo` dolu, ama pencere açılmaz. Kontrol: `osascript -e 'tell application "System Events" to count windows of process "AlterEgo"'` → 0.
   - Menü çubuğu simgesi var.
-- [ ] **Step 4:** `bin/ajan-ui --kaldir`, sonra `--kur` → ikisi de hatasız. Tekrar kurulum aynı sonucu verir.
-- [ ] **Step 5:** Commit: `git commit -am "Otomatik başlatma: model ve arayüz LaunchAgent'ları, ajan-ui --kur/--kaldir"`
+- [ ] **Step 4:** `bin/alterego-ui --kaldir`, sonra `--kur` → ikisi de hatasız. Tekrar kurulum aynı sonucu verir.
+- [ ] **Step 5:** Commit: `git commit -am "Otomatik başlatma: model ve arayüz LaunchAgent'ları, alterego-ui --kur/--kaldir"`
 
 ### Task 7: ⌃Space komut çubuğu ve Markdown
 
 **Files:**
-- Create: `macos/Sources/YerelAjanCore/HoldDetector.swift`. Saf mantık: kısa basış ya da basılı tutma.
-- Create: `macos/Sources/YerelAjanCore/MarkdownBlocks.swift`. Blok ayrıştırıcı.
-- Create: `macos/Sources/YerelAjanApp/GlobalHotKey.swift`. Carbon `RegisterEventHotKey` (⌃Space: `kVK_Space`, `controlKey`), basma ve bırakma olayları.
-- Create: `macos/Sources/YerelAjanApp/CommandBarPanel.swift`. `NSPanel` alt sınıfı (`canBecomeKey = true`, kenarlıksız, ~640 pt, ekranın üst üçte birinde ortalı) ve SwiftUI `CommandBarView`:
+- Create: `macos/Sources/AlterEgoCore/HoldDetector.swift`. Saf mantık: kısa basış ya da basılı tutma.
+- Create: `macos/Sources/AlterEgoCore/MarkdownBlocks.swift`. Blok ayrıştırıcı.
+- Create: `macos/Sources/AlterEgoApp/GlobalHotKey.swift`. Carbon `RegisterEventHotKey` (⌃Space: `kVK_Space`, `controlKey`), basma ve bırakma olayları.
+- Create: `macos/Sources/AlterEgoApp/CommandBarPanel.swift`. `NSPanel` alt sınıfı (`canBecomeKey = true`, kenarlıksız, ~640 pt, ekranın üst üçte birinde ortalı) ve SwiftUI `CommandBarView`:
   - tek satır giriş;
   - son turun akan yanıtı, en fazla 8 satır, `MarkdownText`;
   - araç adımları;
   - "Pencerede aç ⌘O".
   - Esc veya `resignKey` paneli kapatır.
-- Create: `macos/Sources/YerelAjanApp/MarkdownText.swift`. `MarkdownBlocks` → SwiftUI.
+- Create: `macos/Sources/AlterEgoApp/MarkdownText.swift`. `MarkdownBlocks` → SwiftUI.
   - Satır içi biçimler: `AttributedString(markdown:options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))`.
   - Kod bloğu eş aralıklı, kopyala düğmeli.
 - Modify: `ChatPaneView.swift`. Yanıt ve taslak `Text(...)` yerine `MarkdownText`.
-- Modify: `YerelAjanApp.swift`. Delegate, `GlobalHotKey` ve `CommandBarPanel`'i kurar.
-- Test: `macos/Tests/YerelAjanCoreTests/JarvisLogicTests.swift` (yeni).
+- Modify: `AlterEgoApp.swift`. Delegate, `GlobalHotKey` ve `CommandBarPanel`'i kurar.
+- Test: `macos/Tests/AlterEgoCoreTests/JarvisLogicTests.swift` (yeni).
 
 **Interfaces:**
 - Produces: `public enum HotKeyGesture: Equatable { case tap, holdBegan, holdEnded }`.
@@ -274,29 +276,29 @@ Saf mantık `YerelAjanCore` içinde test edilir. Freefall'a tek küçük yama ya
 ### Task 8: Kapsül, onay kartı, bildirim, Freefall dışlama ve göstergesi
 
 **Files:**
-- Create: `macos/Sources/YerelAjanCore/CapsuleLogic.swift`. Görünürlük kuralı ve onay geri sayımı.
-- Create: `macos/Sources/YerelAjanApp/ApprovalCard.swift`. Ortak onay görünümü:
+- Create: `macos/Sources/AlterEgoCore/CapsuleLogic.swift`. Görünürlük kuralı ve onay geri sayımı.
+- Create: `macos/Sources/AlterEgoApp/ApprovalCard.swift`. Ortak onay görünümü:
   - başlık;
   - tam `ayrinti`, kaydırılabilir;
   - geri sayım;
   - Onayla ve Vazgeç. Onayla, içerik sonuna kadar görüldüğünde etkin olur; içerik sığıyorsa baştan etkindir.
   - Süre dolunca "Süre doldu" yazar, düğmeler pasifleşir.
   - `ApprovalSheetView` bu kartı kullanacak biçimde sadeleşir.
-- Create: `macos/Sources/YerelAjanApp/CapsulePanel.swift`.
+- Create: `macos/Sources/AlterEgoApp/CapsulePanel.swift`.
   - `NSPanel`: `.nonactivatingPanel`, `level = .statusBar`, `collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]`.
   - Konum: sağ üst, menü çubuğunun 8 pt altı.
   - Kompakt mod: "adım metni · Durdur", ~360×44.
   - Onay modu: `ApprovalCard`, ~420×320.
-- Modify: `YerelAjanApp.swift`.
+- Modify: `AlterEgoApp.swift`.
   - Kapsül denetleyicisi, `SessionStore` değişimlerini `CapsuleLogic.mode(...)` ile izler.
   - `UNUserNotificationCenter` kullanılır; izin ilk onayda istenir.
   - Uygulama etkin değilken onay gelince "Onay bekleniyor: <başlık>" bildirimi gider. Bildirime tıklamak kapsülü `orderFrontRegardless` ile öne getirir.
-- Modify: `macos/Sources/YerelAjanApp/CommandBarPanel.swift`. Bekleyen onay varsa çubuk `ApprovalCard`'ı gösterir.
+- Modify: `macos/Sources/AlterEgoApp/CommandBarPanel.swift`. Bekleyen onay varsa çubuk `ApprovalCard`'ı gösterir.
 - Modify: `vendor/freefall/app/Sources/FreefallClient/Capture.swift`, `displayFilter`.
-  - `own` listesine `bundleIdentifier == "tr.yerelajan.v3.ui"` olan uygulamalar eklenir.
+  - `own` listesine `bundleIdentifier == "tr.alterego.app"` olan uygulamalar eklenir.
   - `.excludeWindows` dalında bu uygulamanın pencereleri de dışlanır.
   - İstemciyi yeniden derleyin: `cd vendor/freefall/app && swift build`. `ayar.FREEFALL_CLIENT` debug ikilisini kullanıyor.
-- Modify: `yerelajan/araclar/bilgisayar.py`.
+- Modify: `alterego/araclar/bilgisayar.py`.
   - İstemci argümanları yeni bir fonksiyonda üretilir: `_istemci_args(port, uygulama, surus) -> list[str]`.
   - Üç modda da `--overlay` eklenir.
 - Test: `JarvisLogicTests.swift` ve `tests/test_birim.py`.
@@ -318,7 +320,7 @@ Saf mantık `YerelAjanCore` içinde test edilir. Freefall'a tek küçük yama ya
 - [ ] **Step 2:** `macos/scripts/test.sh` ve `pytest -k istemci_args` → FAIL.
 - [ ] **Step 3:** Uygulayın. Freefall yamasını `vendor/freefall` deposunda ayrı commit'leyin.
 - [ ] **Step 4:** Testler PASS. Elle doğrulama:
-  - Uygulama penceresi arkadayken terminalden stdio'ya `dosya_sil` onayı isteyen bir görev verin (izole `~/YerelAjanTest` dosyası).
+  - Uygulama penceresi arkadayken terminalden stdio'ya `dosya_sil` onayı isteyen bir görev verin (izole `~/AlterEgoTest` dosyası).
     - Kapsül sağ üstte onay modunda açılır.
     - Bildirim gelir.
     - Vazgeç → dosya yerinde.
@@ -329,18 +331,18 @@ Saf mantık `YerelAjanCore` içinde test edilir. Freefall'a tek küçük yama ya
 ### Task 9: Ses (bas-konuş ve sesli yanıt)
 
 **Files:**
-- Modify: `yerelajan/stdio.py`. Yan kanal: `ses` ve `bugun` (Task 10) mesajları görev sürerken de kabul edilir.
+- Modify: `alterego/stdio.py`. Yan kanal: `ses` ve `bugun` (Task 10) mesajları görev sürerken de kabul edilir.
   - `al()` içinde `self.istek` kontrolünden **önce** ele alınır.
   - `threading.Thread(daemon=True)` ile çalışır; okuyucu iş parçacığı kilidi tutarak beklemez.
   - `ses`: `dosya`, `ayar.EV/"tmp"` altında ve adı `ses-*.wav` olmalı, yoksa `hata kod="ses_yolu"`.
   - `medya.transkript(Path)` çağrılır, dosya `finally` içinde silinir.
   - Yanıt: `{"tur":"ses_metin","istek":id,"metin":…}`. Hata olursa `hata kod="ses_hatasi"`.
-- Create: `macos/Sources/YerelAjanCore/WAVWriter.swift`. `public enum WAVWriter { public static func header(sampleRate: Int, channels: Int, bitsPerSample: Int, dataBytes: Int) -> Data }`.
-- Create: `macos/Sources/YerelAjanApp/VoiceRecorder.swift`.
+- Create: `macos/Sources/AlterEgoCore/WAVWriter.swift`. `public enum WAVWriter { public static func header(sampleRate: Int, channels: Int, bitsPerSample: Int, dataBytes: Int) -> Data }`.
+- Create: `macos/Sources/AlterEgoApp/VoiceRecorder.swift`.
   - `AVAudioEngine` girdisi `AVAudioConverter` ile 16 kHz mono Int16'ya çevrilir.
   - `start() throws` ve `stop() -> URL?`. 0,4 sn'den kısa kayıtlar atılır.
   - İzin yoksa `VoiceError.permissionDenied` atar.
-- Create: `macos/Sources/YerelAjanApp/Speaker.swift`.
+- Create: `macos/Sources/AlterEgoApp/Speaker.swift`.
   - `AVSpeechSynthesizer`, ses `AVSpeechSynthesisVoice(language: "tr-TR")`.
   - `speak(markdown:)`: `MarkdownBlocks.plainText` ile ilk 300 karakteri okur. `stop()`.
   - Ayar: `UserDefaults` anahtarı `"sesliYanit"`, varsayılan `false`.
@@ -350,7 +352,7 @@ Saf mantık `YerelAjanCore` içinde test edilir. Freefall'a tek küçük yama ya
 - Modify: `SessionStore.swift`. `public func submitVoice(fileURL: URL) async`. `ses_metin` gelince:
   - `canSendMessage` ise `sendMessage(metin)`;
   - değilse `voiceDraft = metin` ve `statusNotice` "Görev sürüyor" ya da "Model kapalı".
-- Modify: `YerelAjanApp.swift`.
+- Modify: `AlterEgoApp.swift`.
   - `HoldDetector`'dan `.holdBegan` gelince komut çubuğu açılır, dalga göstergesi görünür, kayıt başlar.
   - `.holdEnded` gelince kayıt biter ve `submitVoice` çağrılır.
   - Her ⌃Space basışında `Speaker.stop()`.
@@ -381,23 +383,23 @@ Saf mantık `YerelAjanCore` içinde test edilir. Freefall'a tek küçük yama ya
 ### Task 10: Sohbet geçmişi ve "Bugün"
 
 **Files:**
-- Create: `yerelajan/bugun.py`. `def bugun_ozeti() -> dict`, LLM kullanmaz. Üç bölüm döner, her biri `{"durum": "tamam"|"hata"|"kapali", ...}`:
+- Create: `alterego/bugun.py`. `def bugun_ozeti() -> dict`, LLM kullanmaz. Üç bölüm döner, her biri `{"durum": "tamam"|"hata"|"kapali", ...}`:
   - `takvim`: `etkinlikler: [{"saat","baslik","yer"}]`. Bugünkü etkinlikler, `google.istemci("takvim").cagir(...)` ile.
   - `posta`: `sayi`, `ilk: [{"gonderen","konu"}]` (en fazla 3). Sorgu `is:unread is:important newer_than:2d`.
   - `hatirlatici`: `ogeler: [{"baslik","tarih"}]`. Bugün ve süresi geçmiş olanlar; `mac.py`'deki AppleScript betiği yeniden kullanılır.
   - Google bağlı değilse takvim ve posta `{"durum":"kapali"}`.
   - Her bölüm kendi `try`'ı içinde çalışır.
   - Araç ve argüman adları için `google.araclar()` şemalarına bakın.
-- Modify: `yerelajan/stdio.py`.
+- Modify: `alterego/stdio.py`.
   - `bugun`: yan kanal (Task 9'daki gibi) → `{"tur":"bugun","istek":id, **bugun_ozeti()}`.
   - `gecmis_yukle`: yalnız boştayken çalışır. `turlar` en fazla 12 `{"kullanici":str,"asistan":str}` (her biri ≤16000) kabul eder. `self.ajan.gecmis` role biçiminde kurulur, `ozel_gecmis=False`. Yanıt `{"tur":"gecmis_yuklendi","istek":id,"adet":n}`.
-- Create: `macos/Sources/YerelAjanCore/ConversationArchive.swift`.
-- Create: `macos/Sources/YerelAjanApp/TodayView.swift`.
+- Create: `macos/Sources/AlterEgoCore/ConversationArchive.swift`.
+- Create: `macos/Sources/AlterEgoApp/TodayView.swift`.
   - Üç bölüm; her birinde hata veya "Google bağlı değil" durumu ayrı gösterilir.
   - Satıra tıklamak isteği giriş kutusuna yazar (ör. `"\(konu) mailine yanıt taslağı hazırla"`).
   - "Günümü özetle" şu isteği gönderir: `"Bugünkü takvimimi, önemli maillerimi ve hatırlatıcılarımı kısaca özetle."`
   - Görünürken açılışta ve 10 dk'da bir yenilenir.
-- Modify: `YerelAjanApp.swift` / `WorkspaceView.swift`.
+- Modify: `AlterEgoApp.swift` / `WorkspaceView.swift`.
   - Kenar çubuğu: Bugün (varsayılan), Sohbetler (arşiv listesi, yeniden eskiye), Hafıza.
   - "Geçmişi temizle" onay diyaloğuyla `deleteAll()` çağırır.
   - "Örnek istekler" kaldırılır.
@@ -443,12 +445,12 @@ Saf mantık `YerelAjanCore` içinde test edilir. Freefall'a tek küçük yama ya
   - kapsül ve onay;
   - Bugün;
   - sohbet geçmişi ve temizleme;
-  - `ajan-ui --kur/--kaldir`.
+  - `alterego-ui --kur/--kaldir`.
   - UI_* ve MVP.md'den hâlâ geçerli olan kısa bilgiler buraya taşınır.
 - Delete: `UI_DESIGN.md`, `UI_ARCHITECTURE.md`, `UI_TEST_REPORT.md`, `MVP.md`.
-- Modify: `macos/Tests/YerelAjanCoreTests/LiveMacVerificationTests.swift`. Sabit `YerelAjan-V3-ui` yolu yerine `~/YerelAjan-V3/bin/ajan`.
+- Modify: `macos/Tests/AlterEgoCoreTests/LiveMacVerificationTests.swift`. Sabit `AlterEgo` yolu yerine `~/AlterEgo/bin/alterego`.
 
 - [ ] **Step 1:** Komut: `.venv/bin/python -m pytest -q tests/test_birim.py` ve `macos/scripts/test.sh`. Beklenen: hepsi PASS.
 - [ ] **Step 2:** Komut: `bin/gece-testi 1`. Beklenen: uçtan uca ≥ önceki başarı oranı (41/43). Gerilemeler düzeltilir.
-- [ ] **Step 3:** `bin/ajan-ui --kur` (son sürümü kurar) ve `bin/ajan durum` → hepsi ✓.
+- [ ] **Step 3:** `bin/alterego-ui --kur` (son sürümü kurar) ve `bin/alterego durum` → hepsi ✓.
 - [ ] **Step 4:** Commit: `git commit -am "Belgeler tek KULLANIM.md'de; son doğrulama"`. `main`'e birleştirme için kullanıcıya sorun.

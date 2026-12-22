@@ -1,5 +1,7 @@
 # Jarvis katmanı — tasarım (22 Aralık 2026)
 
+> Tarihsel belge (22 Aralık 2026). Buradaki "V1" o zamanki eski kurulum klasörüdür; bugün AlterEgo bağımsız çalışır, model sunucusu ve Whisper `runtime/` altındadır (bkz. KULLANIM.md).
+
 ## Neden
 
 Kullanıcının hedefi filmlerdeki Jarvis gibi bir asistan:
@@ -8,7 +10,7 @@ Kullanıcının hedefi filmlerdeki Jarvis gibi bir asistan:
 - gerektiğinde Freefall ile bilgisayarı kullanır.
 
 Bugünkü durum:
-- Backend (`yerelajan/`), Freefall ve SwiftUI uygulaması (`macos/`) çalışıyor ve hızlı: basit işler 2–3 sn, web soruları 6–9 sn.
+- Backend (`alterego/`), Freefall ve SwiftUI uygulaması (`macos/`) çalışıyor ve hızlı: basit işler 2–3 sn, web soruları 6–9 sn.
 - Ama asistan **her an hazır değil**:
   - bilgisayar yeniden başlayınca model kapalı kalıyor;
   - iki ayrı giriş kapısı var;
@@ -77,7 +79,7 @@ Kullanıcının ilkesi: "En iyi sistem en az sürtünmeyle en çok işi güvenil
 - Mac'te 48 GB bellek var, model sunucusu ~16 GB kullanıyor. Sürekli açık kalması kabul edilebilir.
 - **Ses:** Whisper `large-v3-turbo` ve `whisper-cli` V1'de duruyor. `ayar.WHISPER` ve `ayar.WHISPER_MODEL` bunları gösteriyor, backend'deki `transkript()` bunları kullanıyor.
 - **Türkçe ses:** Yelda (`tr_TR`) sistemde yüklü.
-- **⌃Space:** sistem giriş kaynağı kısayolu (60) kapalı, yani boşta. Raycast'te ⌃Space henüz atanmadı. `raycast/ajan.sh` kalır, kısayolsuz.
+- **⌃Space:** sistem giriş kaynağı kısayolu (60) kapalı, yani boşta. Raycast'te ⌃Space henüz atanmadı. `raycast/alterego.sh` kalır, kısayolsuz.
 - **Freefall istemcisinin hazır özellikleri:**
   - `--overlay` bayrağı (`freefall-client/Connect.swift:51`);
   - kendi pencerelerini ekran yakalamasından dışlama (`Capture.swift:419` `displayFilter`, yalnız kendi PID'i).
@@ -99,12 +101,12 @@ Kullanıcının ilkesi: "En iyi sistem en az sürtünmeyle en çok işi güvenil
 
 ### 1. Her an hazır
 
-- **Model sunucusu:** `~/Library/LaunchAgents/tr.yerelajan.model.plist`. `RunAtLoad` ile V1 `bin/ajan start` çalışır.
-  - Mevcut sunucu çalışıyorsa bu komut bir şey yapmaz (`bin/ajan` zaten bunu kontrol ediyor).
+- **Model sunucusu:** `~/Library/LaunchAgents/tr.alterego.model.plist`. `RunAtLoad` ile V1 `bin/alterego start` çalışır.
+  - Mevcut sunucu çalışıyorsa bu komut bir şey yapmaz (`bin/alterego` zaten bunu kontrol ediyor).
   - `KeepAlive` yok. Sunucu düşerse uygulama yeniden başlatmayı önerir: durum satırındaki düğme aynı komutu çalıştırır.
 - **Uygulama:** `SMAppService.mainApp.register()` ile oturum açılışında başlar, ana pencereyi açmadan menü çubuğunda bekler.
-  - Ad-hoc imzada SMAppService çalışmazsa yedek olarak ikinci bir LaunchAgent `open -g -a YerelAjan` çalıştırır.
-- Kurulum ve kaldırma tek komut olur: `bin/ajan-ui --kur` / `--kaldir`.
+  - Ad-hoc imzada SMAppService çalışmazsa yedek olarak ikinci bir LaunchAgent `open -g -a AlterEgo` çalıştırır.
+- Kurulum ve kaldırma tek komut olur: `bin/alterego-ui --kur` / `--kaldir`.
 - Ajanın kendisi bu dosyalara yazamaz (`kalicilik` koruması). Kurulumu kullanıcı çalıştırır.
 
 ### 2. Komut çubuğu ve ⌃Space
@@ -126,7 +128,7 @@ Kullanıcının ilkesi: "En iyi sistem en az sürtünmeyle en çok işi güvenil
 
 ### 3. Ses
 
-- **Kayıt:** `AVAudioEngine` ile 16 kHz mono WAV, `~/.yerelajan/tmp` içinde geçici dosya.
+- **Kayıt:** `AVAudioEngine` ile 16 kHz mono WAV, `~/.alterego/tmp` içinde geçici dosya.
   - Komut çubuğu açılır, dalga göstergesi görünür.
   - `Info.plist`'e `NSMicrophoneUsageDescription` eklenir.
 - **Yazıya dökme:** yeni stdio mesajı `{"tur":"ses","istek","dosya"}`.
@@ -148,14 +150,14 @@ Kullanıcının ilkesi: "En iyi sistem en az sürtünmeyle en çok işi güvenil
   - Onayla/Vazgeç düğmeleri ve 120 sn geri sayım gösterilir.
   - Onayla, metin sonuna kadar görünmeden veya kaydırılmadan etkin olmaz.
   - Aynı anda bir `UNUserNotification` gider. Bildirime tıklamak kapsülü öne getirir. Bildirimin kendisinde onay düğmesi yoktur.
-- **Freefall'dan dışlama:** Freefall'a küçük bir yama yapılır. `displayFilter` ve uygulama yakalaması, bundle id'si `tr.yerelajan.v3.ui` olan uygulamanın pencerelerini de dışlar, böylece kapsül modele görünmez.
+- **Freefall'dan dışlama:** Freefall'a küçük bir yama yapılır. `displayFilter` ve uygulama yakalaması, bundle id'si `tr.alterego.app` olan uygulamanın pencerelerini de dışlar, böylece kapsül modele görünmez.
   - Freefall onay beklerken durur, yani kapsül açıkken tıklama olmaz.
   - Onay yokken kapsül tek satırdır ve köşededir.
 - **Freefall göstergesi:** `bilgisayar.py` istemciyi `--overlay` ile başlatır.
 
 ### 5. Sohbet geçmişi
 
-- **Saklama:** `~/.yerelajan/sohbetler/<kimlik>.json` (0600). Uygulama yazar.
+- **Saklama:** `~/.alterego/sohbetler/<kimlik>.json` (0600). Uygulama yazar.
 - **Hassas turlar diske yazılmaz.** Backend `ajan.py` içinde zaten bir `hassas` değeri hesaplıyor, ama bugün bu yalnız yerel bir değişken. Kapsadığı durumlar:
   - Google araçları;
   - `bilgisayar` ve `ekran_oku` (OCR);
@@ -186,7 +188,7 @@ Kullanıcının ilkesi: "En iyi sistem en az sürtünmeyle en çok işi güvenil
 - **Kapanış kilitlenmesi:** `applicationWillTerminate` ana iş parçacığında semafor beklemesin. Kapanış `applicationShouldTerminate` → `.terminateLater` ile yapılır.
 - **Backend düşerse:**
   - bir kez kendiliğinden yeniden başlar, sonra durum satırında düğme çıkar;
-  - stderr son 200 satırı `~/.yerelajan/ui-backend.log` dosyasına yazılır.
+  - stderr son 200 satırı `~/.alterego/ui-backend.log` dosyasına yazılır.
 - **Model kapalıysa:** gönderme düğmesi pasif olur, "Model başlatılıyor… / Başlat" gösterilir. Durum 30 sn'de bir yenilenir, yalnız uygulama görünürken.
 
 ### 8. Düzeltme paketi (backend)
@@ -237,11 +239,11 @@ Bunlar tasarımcının kararlarıdır; kullanıcı aksini söyleyene kadar geçe
   - Görev sürerken söylenen sesli komut gönderilmez: metin giriş kutusuna yazılır ve "Görev sürüyor" gösterilir.
 - **Model kapalıyken sesli komut.** Metin giriş kutusunda kalır, gönderilmez.
 - **Uygulamanın yeri ve imzası.**
-  - `bin/ajan-ui --kur` uygulamayı derleyip `~/Applications/YerelAjan.app` yoluna kopyalar. Oturum açılışı ve LaunchAgent hep bu sabit yolu kullanır.
+  - `bin/alterego-ui --kur` uygulamayı derleyip `~/Applications/AlterEgo.app` yoluna kopyalar. Oturum açılışı ve LaunchAgent hep bu sabit yolu kullanır.
   - Geliştirme derlemesi `macos/build` içinde kalır. Kurulu kopya yalnız `--kur` ile güncellenir.
   - İmza ad-hoc kalır. Kurulumdan sonra her `--kur`, mikrofon, bildirim ve Hatırlatıcılar iznini bir kez daha sorabilir. Kabul edildi, çünkü kurulum seyrek yapılacak.
   - Kurucu sistemde hazır bir imza kimliği bulursa onu kullanır. Yeni sertifika üretmez, anahtar zincirine dokunmaz.
-- **V1 yolu.** `--kur`, model LaunchAgent'ının yolunu kurulum anında `ayar.V1`'den okur. V1 klasörü taşınırsa `--kur` yeniden çalıştırılır. `ajan durum` bunu kontrol edip uyarır.
+- **V1 yolu.** `--kur`, model LaunchAgent'ının yolunu kurulum anında `ayar.V1`'den okur. V1 klasörü taşınırsa `--kur` yeniden çalıştırılır. `alterego durum` bunu kontrol edip uyarır.
 - **"Bugün" okumaları.**
   - Backend süreci yapar. Uygulamanın alt süreci olduğu için izinler uygulamadan gelir, tıpkı bugünkü `hatirlaticilari_listele` gibi.
   - Google okumaları araçların kullandığı istemciyle ve en küçük bir bağlamla yapılır. Ajan döngüsüne veya LLM'e girilmez.
