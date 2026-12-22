@@ -332,7 +332,7 @@ def _etkinlik(v, args, eski):
 
 
 def _canli(b, urun, ad, args):
-    from ..mcp_istemci import MCPRed, MCPHatasi
+    from ..mcp_istemci import MCPRed, MCPHatasi, MCPBelirsiz
     from ..izin import temiz
 
     def cagir(islem, veri):
@@ -433,17 +433,26 @@ def _canli(b, urun, ad, args):
             if not ok:
                 raise BelirsizSonuc("Hedef yeniden doğrulanamadı.")
             return {"id": kid, "islem": ad, "dogrulandi": True}
+        except BelirsizSonuc:
+            raise
+        except MCPBelirsiz as exc:
+            raise BelirsizSonuc("Google işlemi tamamladığını bildirmedi. Önce Google'dan kontrol edin.") from exc
         except MCPRed as exc:
             if "sonuc" not in locals():
                 raise
             raise BelirsizSonuc("Kontrol okuması yapılamadı.") from exc
         except Exception as exc:
-            raise BelirsizSonuc("İşlem yapılmış olabilir. Önce Google'dan kontrol edin.") from exc
+            if "sonuc" in locals() or _belirsiz_mi(exc):
+                raise BelirsizSonuc("İşlem yapılmış olabilir. Önce Google'dan kontrol edin.") from exc
+            raise AracHatasi("Google'a ulaşılamadı; işlem yapılmadı.") from exc
 
     try:
-        r = b.izin.kritik("google:" + ad, "Google · " + ad + " · yalnız bu işlem", detay, args, yap)
+        r = b.izin.kritik("google:" + ad, "Google · " + ad + " · yalnız bu işlem", detay, args, yap,
+                           onay_gerekli=politika(ad, args)[0])
     except MCPRed:
         return {"durum": "reddedildi", "mesaj": "Google onayı verilmedi veya hedef değişti."}
+    except AracHatasi as e:
+        return {"durum": "hata", "mesaj": str(e)}
     except Exception:
         return dur("Google hedefi kontrol edilemedi.")
     return r.get("sonuc", r)

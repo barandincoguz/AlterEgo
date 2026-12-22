@@ -864,6 +864,9 @@ def test_google_yazma_ve_kontrol(monkeypatch, islem):
         b = bag(EvetSorucu() if kabul else RetSorucu())
         b.mod = "etkilesimli"
         r = g._canli(b, urun, islem, args)
+        if islem in ("create_draft", "create_event"):
+            assert not b.izin.sorucu.sorular and r["dogrulandi"]  # tek politika: onaysız
+            break  # aynı işlem 30 dk içinde tekrar istenirse zaten sorulur
         assert len(b.izin.sorucu.sorular) == 1
         if kabul:
             assert r["dogrulandi"] and yazilan == [args]
@@ -886,6 +889,105 @@ def test_google_yanlis_hedef_ve_belirsiz_yazma(monkeypatch):
     for durum in ("belirsiz", "durduruldu"):
         assert g._canli(b, "gmail", "send_message", args)["durum"] == durum
     assert cagrilar == ["send_message", "get_message"]
+
+
+def _canli_sahte(monkeypatch, yazma_hatasi=None):
+    """Gmail ve Takvim için sahte MCP istemcisi. yazma_hatasi(ad, sayac) istisna atabilir."""
+    from yerelajan.araclar import google as g
+    kayit = {"cagrilar": [], "son": {}}
+    zaman = {"startTime": "2026-12-24T09:00:00", "endTime": "2026-12-24T10:00:00", "timeZone": "Europe/Istanbul"}
+
+    class Sahte:
+        def cagir(self, islem, veri, **k):
+            kayit["cagrilar"].append(islem)
+            if islem in ("create_draft", "send_message", "create_event"):
+                kayit["son"] = veri
+                if yazma_hatasi:
+                    yazma_hatasi(islem, kayit["cagrilar"].count(islem))
+                return {"id": {"create_draft": "d1", "send_message": "m1", "create_event": "e1"}[islem]}
+            if islem == "get_draft":
+                return {"id": "d1", "to": kayit["son"].get("to", []), "subject": kayit["son"].get("subject", ""),
+                        "body": kayit["son"].get("body", "")}
+            if islem == "get_message":
+                return {"id": "m1", "labelIds": ["SENT"], "to": kayit["son"].get("to", []),
+                        "subject": kayit["son"].get("subject", ""), "body": kayit["son"].get("body", "")}
+            if islem == "get_event":
+                return {"id": "e1", "summary": kayit["son"].get("summary"), "status": "confirmed",
+                        "start": {"dateTime": zaman["startTime"] + "+03:00"},
+                        "end": {"dateTime": zaman["endTime"] + "+03:00"}}
+            raise AssertionError(islem)
+    monkeypatch.setattr(g, "istemci", lambda urun: Sahte())
+    kayit["zaman"] = zaman
+    return g, kayit
+
+
+def _etkilesimli(sorucu=None):
+    b = bag(sorucu or EvetSorucu())
+    b.mod = "etkilesimli"
+    return b
+
+
+def test_canli_taslak_onaysiz(monkeypatch):
+    g, _ = _canli_sahte(monkeypatch)
+    b = _etkilesimli()
+    r = g._canli(b, "gmail", "create_draft", {"to": ["a@b.co"], "subject": "taslak-onaysiz-1", "body": "m1"})
+    assert b.izin.sorucu.sorular == [] and "d1" in json.dumps(r)
+
+
+def test_canli_takvim_katilimcisiz_onaysiz(monkeypatch):
+    g, kayit = _canli_sahte(monkeypatch)
+    b = _etkilesimli()
+    r = g._canli(b, "takvim", "create_event", {**kayit["zaman"], "summary": "katilimcisiz-etkinlik-2"})
+    assert b.izin.sorucu.sorular == [] and r.get("dogrulandi")
+
+
+def test_canli_gonderme_onayli(monkeypatch):
+    g, _ = _canli_sahte(monkeypatch)
+    b = _etkilesimli()
+    r = g._canli(b, "gmail", "send_message", {"to": ["a@b.co"], "body": "gonderme-onayli-3"})
+    assert len(b.izin.sorucu.sorular) == 1 and r.get("dogrulandi")
+
+
+def test_canli_tamamlanmayan_yazma_belirsiz(monkeypatch):
+    from yerelajan.mcp_istemci import MCPBelirsiz
+
+    def hata(islem, n):
+        raise MCPBelirsiz("Google işlemi tamamlamadı.")
+    g, _ = _canli_sahte(monkeypatch, hata)
+    b = _etkilesimli()
+    args = {"to": ["a@b.co"], "body": "tamamlanmayan-yazma-4"}
+    assert g._canli(b, "gmail", "send_message", args)["durum"] == "belirsiz"
+    assert g._canli(b, "gmail", "send_message", args)["durum"] == "durduruldu"
+
+
+def test_canli_baglanti_kurulamazsa_tekrar_denenebilir(monkeypatch):
+    import httpx
+
+    def hata(islem, n):
+        if n == 1:
+            raise httpx.ConnectError("x")
+    g, _ = _canli_sahte(monkeypatch, hata)
+    b = _etkilesimli()
+    args = {"to": ["a@b.co"], "body": "baglanti-kurulamadi-5"}
+    ilk = g._canli(b, "gmail", "send_message", args)
+    assert ilk["durum"] == "hata"
+    ikinci = g._canli(b, "gmail", "send_message", args)
+    assert ikinci.get("durum") != "durduruldu" and ikinci.get("dogrulandi")
+
+
+def test_belirsiz_kilit_24_saat_sonra_kalkar():
+    iz = Izin(RetSorucu())
+    veri = {"kilit": "24-saat-6"}
+    k = iz.anahtar("test:kilit24", veri)
+    iz._yaz(k, "test:kilit24", "", "belirsiz")
+    with iz._db_kilit, iz.db:
+        iz.db.execute("update eylem set zaman=? where anahtar=?", (time.time() - 90000, k))
+    r = iz.kritik("test:kilit24", "b", "a", veri, lambda: {"ok": 1}, onay_gerekli=False)
+    assert r["durum"] == "tamam"
+    iz2 = Izin(RetSorucu())
+    k2 = iz2.anahtar("test:kilit24b", veri)
+    iz2._yaz(k2, "test:kilit24b", "", "belirsiz")
+    assert iz2.kritik("test:kilit24b", "b", "a", veri, lambda: {"ok": 1}, onay_gerekli=False)["durum"] == "durduruldu"
 
 
 def test_hafiza_akisi_yeni_surec_ve_uzun_tercih(tmp_path):

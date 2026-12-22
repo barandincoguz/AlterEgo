@@ -14,6 +14,10 @@ class MCPRed(MCPHatasi):
     """Sunucu onayı yok. Alternatif işlem veya tekrar yapılamaz."""
 
 
+class MCPBelirsiz(MCPRed):
+    """Onay verildi ama sunucu işlemi tamamladığını bildirmedi: yan etki olmuş olabilir."""
+
+
 class MCPIstemci:
     def __init__(self, url, token_fn=None, zaman_asimi=60, google=False):
         self.google = google
@@ -127,7 +131,7 @@ class MCPIstemci:
             r = self._gonder("tools/call", dict(params, requestState=durum, inputResponses={
                 "approval_choice": {"action": "accept", "content": {"approval_choice": "ALLOW_ONCE"}}}))
         if self.google and r.get("resultType", "complete") != "complete":
-            raise MCPRed("Google işlemi tamamlamadı.")
+            raise MCPBelirsiz("Google işlemi tamamlamadı.")
         metin = "\n".join(c.get("text", "") for c in r.get("content", []) if c.get("type") == "text")
         if self.google and r.get("isError"):
             raise MCPHatasi("Google işlemi reddetti veya tamamlayamadı.")
