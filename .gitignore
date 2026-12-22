@@ -1,10 +1,16 @@
+.venv
 .venv/
+models
 models/
+vendor/freefall
 vendor/freefall/
 yerelajan.egg-info/
 __pycache__/
 *.pyc
 bin/ocr
 tests/sonuclar/
+tests/fixture/FixtureApp.app
 tests/fixture/FixtureApp.app/
+macos/.build/
+macos/build/
 .DS_Store

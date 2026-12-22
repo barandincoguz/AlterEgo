@@ -1,0 +1,59 @@
+#!/bin/bash
+# Yerel Ajan V3 — Native macOS 26 arayüz başlatıcısı
+set -euo pipefail
+
+DIR="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
+APP="$DIR/macos/build/YerelAjan.app"
+
+REBUILD=0
+PROMPT=""
+APPEARANCE=""
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --derle|--rebuild)
+      REBUILD=1
+      shift
+      ;;
+    --sor)
+      PROMPT="${2:-}"
+      shift 2
+      ;;
+    --appearance)
+      APPEARANCE="${2:-}"
+      shift 2
+      ;;
+    -h|--help)
+      echo "Kullanım: bin/ajan-ui [--derle] [--sor \"istek\"] [--appearance light|dark]"
+      exit 0
+      ;;
+    *)
+      if [ -z "$PROMPT" ]; then
+        PROMPT="$1"
+      else
+        PROMPT="$PROMPT $1"
+      fi
+      shift
+      ;;
+  esac
+done
+
+if [ "$REBUILD" = 1 ] || [ ! -d "$APP" ]; then
+  "$DIR/macos/scripts/build-app.sh"
+fi
+
+ARGS=()
+if [ -n "$PROMPT" ]; then
+  ARGS+=(--sor "$PROMPT")
+fi
+if [ -n "$APPEARANCE" ]; then
+  ARGS+=(--appearance "$APPEARANCE")
+fi
+
+export YERELAJAN_BIN="$DIR/bin/ajan"
+
+if [ ${#ARGS[@]} -gt 0 ]; then
+  exec open -a "$APP" --args "${ARGS[@]}"
+else
+  exec open -a "$APP"
+fi

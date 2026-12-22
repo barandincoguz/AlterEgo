@@ -8,11 +8,12 @@ dış sitelere ve seçilen arama sağlayıcılarına sorgu gönderir. Google ara
 
 | Yol | Nasıl | Onaylar |
 |---|---|---|
+| Native macOS arayüzü | `ajan-ui` (veya `~/YerelAjan-V3/bin/ajan-ui` / `macos/build/YerelAjan.app`) | Uygulama içi onay penceresi (`Vazgeç` / `Onayla`, 120 sn) |
 | Bas-konuş | `ajan --ses` veya sohbette `/ses` | Önce duyulan metni, sonra gerekiyorsa eylemi onayla |
 | Ses dosyası | `ajan --ses-dosya ~/komut.wav` | Metni onaylamadan komut çalışmaz |
 | Terminal sohbeti | `ajan` | terminalde `e/H` |
 | Tek istek | `ajan "İndirilenler'deki PDF'leri Faturalar klasörüne taşı"` | terminalde |
-| Kısayol (⌃Space) | Raycast → Script Commands → Add Directory → `~/YerelAjan-V3/raycast`, "Ajan" komutuna ⌃Space ata | macOS penceresi |
+| Kısayol (⌃Space) | Raycast → Script Commands → Add Directory → `~/YerelAjan-V3/raycast`, "Ajan" komutuna ⌃Space ata (isteğe bağlı "Ajan Arayüzü" komutu native uygulamayı açar) | macOS penceresi |
 | Planlı | "her sabah 08:30'da gelen kutumu özetle" de | macOS penceresi (2 dk yanıt yoksa yapılmaz) |
 
 - **Ekran kontrolü** için “Bilgisayarımı kullan” diye başlayabilirsin. Qwen4 uygun uygulamayı seçer.
@@ -123,6 +124,34 @@ Hassas bilgi filtresi kusursuz değildir. Parolaları ve anahtarları komuta yaz
 Oturum geçmişi, görev kaydı ve kalıcı tercihler ayrıdır. Yeni oturumda yöntem adını kullanabilir
 veya önceki işi tarif edebilirsin. Öğrenme her görevde yapılmaz. Yöntem ve tercihler eylem izni vermez.
 Yerel arayüz bağlantısı için `ajan stdio` komutunun [ileti biçimine](MVP.md) bak.
+
+## Native macOS 26 arayüzü (`YerelAjan.app`)
+
+macOS 26+ (Tahoe) üzerinde çalışan, `bin/ajan stdio` JSONL köprüsüne doğrudan bağlanan yerel SwiftUI/AppKit arayüzüdür. Tasarım ve erişilebilirlik kararları [UI_DESIGN.md](UI_DESIGN.md), protokol ve süreç yaşam döngüsü [UI_ARCHITECTURE.md](UI_ARCHITECTURE.md), doğrulama sonuçları [UI_TEST_REPORT.md](UI_TEST_REPORT.md) dosyalarındadır.
+
+### Başlatma ve derleme
+- Açmak için: `ajan-ui` (veya `~/YerelAjan-V3/bin/ajan-ui`, ya da doğrudan `open ~/YerelAjan-V3/macos/build/YerelAjan.app`).
+- Yeniden derlemek için: `~/YerelAjan-V3/bin/ajan-ui --derle` (veya `~/YerelAjan-V3/macos/scripts/build-app.sh`).
+- Menü çubuğunda (`smallcircle.filled.circle` simgesi) aynı `ajan stdio` oturumunu paylaşan hızlı erişim paneli bulunur. Sistem geneli çakışan global kısayol kaydedilmez.
+- Kısayollar: `Return` gönder, `⇧Return` / `⌥Return` yeni satır, `⌘.` aktif görevi durdur, `⌘N` yeni sohbet, `⌘1` Sohbet, `⌘2` Hafıza, `⌘R` bağlantıyı yenile, onay penceresinde `Esc` Vazgeç.
+
+### Raycast uyumu
+- Mevcut `raycast/ajan.sh` ("Ajan", `⌃Space`) akışı **değiştirilmemiştir** ve aynen çalışmaya devam eder.
+- İsteğe bağlı olarak aynı `raycast/` klasöründeki `raycast/ajan-arayuz.sh` ("Ajan Arayüzü") komutuyla Raycast içinden native `YerelAjan.app` penceresi açılabilir (isteğe bağlı metin giriş alanına yerleştirilir, otomatik çalıştırılmaz).
+
+### İzinler ve güvenlik
+- `YerelAjan.app` kendi başına Tam Disk Erişimi, yardımcı servis (LaunchAgent), geniş sandbox istisnası veya Erişilebilirlik/Ekran Kaydı istemez; tüm ekran sürüşü backend'in Freefall güvenlik kapısı ve `freefall-client` üzerinden yürür.
+- Arayüz günlüklerine (`OSLog`) kullanıcı metni, model yanıtı, OAuth belirteci, ekran içeriği veya tam araç parametreleri yazılmaz.
+- Onay pencereleri (özellikle Gmail ve Takvim yazmaları) eksiksiz gösterilir, gizlenmez ve otomatik onaylanmaz.
+
+### Sorun giderme
+- **Bağlantı kesildi uyarısı:** Üst şeritteki `Yeniden Bağlan` düğmesine basın (`⌘R`). `bin/ajan durum` ile `oMLX` sunucusunun `127.0.0.1:18588` üzerinde çalıştığını denetleyin.
+- **Derleme hatası (Xcode yok):** Uygulama yalnız Apple Command Line Tools (Swift 6.3+, macOS 26 SDK) ile derlenir; `xcodebuild` gerekmez.
+- **Kaldırma / arayüzü geri alma:**
+  - Yalnız başlatıcı bağlantısını ve derlenmiş uygulamayı kaldırmak için:
+    `rm -f ~/.local/bin/ajan-ui && rm -rf ~/YerelAjan-V3/macos/build ~/YerelAjan-V3/macos/.build`
+  - Tüm UI + `stdio` değişikliklerini önceki V3 temel sürümüne (`169edaf`) döndürmek için:
+    `cd ~/YerelAjan-V3 && git status --short && git reset --hard 169edaf` (veriler `~/.yerelajan` altında korunur).
 
 ## Testler
 - `bin/gece-testi [tur]`: birim testleri + 22 uçtan uca senaryo (gerçek yerel model, sentetik veri, tüm onaylar

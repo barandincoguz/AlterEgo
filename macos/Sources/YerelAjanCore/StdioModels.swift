@@ -1,0 +1,438 @@
+import Foundation
+
+public enum ClientCommand: Sendable, Equatable {
+    case sohbet(istek: String, metin: String)
+    case iptal(istek: String)
+    case onay(istek: String, soru: String, kabul: Bool)
+    case gecmis(istek: String)
+    case hafiza(istek: String, sorgu: String, gecmis: Bool)
+    case hafizaUnut(istek: String, konu: String, bilgi: String)
+    case hafizaGuncelle(istek: String, konu: String, kategori: String, eskiBilgi: String, yeniBilgi: String)
+    case yeni(istek: String)
+    case sistemDurumu(istek: String)
+
+    public var requestID: String {
+        switch self {
+        case .sohbet(let istek, _),
+             .iptal(let istek),
+             .onay(let istek, _, _),
+             .gecmis(let istek),
+             .hafiza(let istek, _, _),
+             .hafizaUnut(let istek, _, _),
+             .hafizaGuncelle(let istek, _, _, _, _),
+             .yeni(let istek),
+             .sistemDurumu(let istek):
+            return istek
+        }
+    }
+
+    public var typeLabel: String {
+        switch self {
+        case .sohbet: return "sohbet"
+        case .iptal: return "iptal"
+        case .onay: return "onay"
+        case .gecmis: return "gecmis"
+        case .hafiza: return "hafiza"
+        case .hafizaUnut: return "hafiza_unut"
+        case .hafizaGuncelle: return "hafiza_guncelle"
+        case .yeni: return "yeni"
+        case .sistemDurumu: return "sistem_durumu"
+        }
+    }
+
+    public func encodedLine() throws -> Data {
+        var payload: [String: Any]
+        switch self {
+        case .sohbet(let istek, let metin):
+            payload = ["tur": "sohbet", "istek": istek, "metin": metin]
+        case .iptal(let istek):
+            payload = ["tur": "iptal", "istek": istek]
+        case .onay(let istek, let soru, let kabul):
+            payload = ["tur": "onay", "istek": istek, "soru": soru, "kabul": kabul]
+        case .gecmis(let istek):
+            payload = ["tur": "gecmis", "istek": istek]
+        case .hafiza(let istek, let sorgu, let gecmis):
+            payload = ["tur": "hafiza", "istek": istek, "sorgu": sorgu, "gecmis": gecmis]
+        case .hafizaUnut(let istek, let konu, let bilgi):
+            payload = ["tur": "hafiza_unut", "istek": istek, "konu": konu, "bilgi": bilgi]
+        case .hafizaGuncelle(let istek, let konu, let kategori, let eskiBilgi, let yeniBilgi):
+            payload = [
+                "tur": "hafiza_guncelle",
+                "istek": istek,
+                "konu": konu,
+                "kategori": kategori,
+                "eski_bilgi": eskiBilgi,
+                "yeni_bilgi": yeniBilgi,
+            ]
+        case .yeni(let istek):
+            payload = ["tur": "yeni", "istek": istek]
+        case .sistemDurumu(let istek):
+            payload = ["tur": "sistem_durumu", "istek": istek]
+        }
+        var data = try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
+        data.append(0x0A)
+        return data
+    }
+}
+
+public struct HistoryEntry: Sendable, Equatable, Identifiable {
+    public let id: String
+    public let role: String
+    public let content: String
+
+    public init(id: String = UUID().uuidString, role: String, content: String) {
+        self.id = id
+        self.role = role
+        self.content = content
+    }
+}
+
+public struct MemoryRecord: Sendable, Equatable, Identifiable {
+    public var id: String { "\(konu)|\(kategori)|\(tarih)|\(bilgi)" }
+    public let konu: String
+    public let kategori: String
+    public let bilgi: String
+    public let tarih: String
+    public let gecerli: Bool
+
+    public init(konu: String, kategori: String, bilgi: String, tarih: String, gecerli: Bool) {
+        self.konu = konu
+        self.kategori = kategori
+        self.bilgi = bilgi
+        self.tarih = tarih
+        self.gecerli = gecerli
+    }
+}
+
+public struct MemoryMutationResult: Sendable, Equatable {
+    public let islem: String
+    public let durum: String
+    public let dogrulandi: Bool?
+    public let bilgi: String?
+    public let neden: String?
+    public let hata: String?
+
+    public init(islem: String, durum: String, dogrulandi: Bool? = nil, bilgi: String? = nil, neden: String? = nil, hata: String? = nil) {
+        self.islem = islem
+        self.durum = durum
+        self.dogrulandi = dogrulandi
+        self.bilgi = bilgi
+        self.neden = neden
+        self.hata = hata
+    }
+}
+
+public enum GoogleConnectionMode: String, Sendable, Equatable {
+    case kapali
+    case okuma
+    case yazma
+
+    public var labelTR: String {
+        switch self {
+        case .kapali: return "Bağlı değil"
+        case .okuma: return "Salt okuma"
+        case .yazma: return "Kontrollü yazma"
+        }
+    }
+}
+
+public struct SystemHealthStatus: Sendable, Equatable {
+    public let omlx: Bool
+    public let model: String
+    public let freefall: Bool
+    public let ocr: Bool
+    public let whisper: Bool
+    public let google: GoogleConnectionMode
+
+    public init(omlx: Bool, model: String, freefall: Bool, ocr: Bool, whisper: Bool, google: GoogleConnectionMode) {
+        self.omlx = omlx
+        self.model = model
+        self.freefall = freefall
+        self.ocr = ocr
+        self.whisper = whisper
+        self.google = google
+    }
+}
+
+public enum ServerEvent: Sendable, Equatable {
+    case basladi(istek: String)
+    case durum(istek: String, olay: String, adim: Int?, profil: String?, ekranSonucu: String?)
+    case adimNotu(istek: String, ekran: Bool)
+    case arac(istek: String, ad: String, uygulama: String?, sadeceOku: Bool, surus: Bool)
+    case aracSonuc(istek: String, ad: String, ok: Bool, dogrulandi: Bool?, sure: Double?)
+    case taslak(istek: String, gorev: String?, adim: Int, metin: String)
+    case onay(istek: String, soru: String, baslik: String, ayrinti: String)
+    case sonuc(istek: String, gorev: String?, durum: String, yanit: String, kanit: String?, sure: Double?, ekranSonucu: String?)
+    case gecmis(istek: String, veriler: [HistoryEntry], ozel: Bool)
+    case hafiza(istek: String, veriler: [MemoryRecord])
+    case hafizaSonuc(istek: String, result: MemoryMutationResult)
+    case yeni(istek: String)
+    case sistemDurumu(istek: String, status: SystemHealthStatus)
+    case hata(istek: String, kod: String)
+
+    public var requestID: String {
+        switch self {
+        case .basladi(let istek),
+             .durum(let istek, _, _, _, _),
+             .adimNotu(let istek, _),
+             .arac(let istek, _, _, _, _),
+             .aracSonuc(let istek, _, _, _, _),
+             .taslak(let istek, _, _, _),
+             .onay(let istek, _, _, _),
+             .sonuc(let istek, _, _, _, _, _, _),
+             .gecmis(let istek, _, _),
+             .hafiza(let istek, _),
+             .hafizaSonuc(let istek, _),
+             .yeni(let istek),
+             .sistemDurumu(let istek, _),
+             .hata(let istek, _):
+            return istek
+        }
+    }
+
+    public var typeLabel: String {
+        switch self {
+        case .basladi: return "basladi"
+        case .durum: return "durum"
+        case .adimNotu: return "adim_notu"
+        case .arac: return "arac"
+        case .aracSonuc: return "arac_sonuc"
+        case .taslak: return "taslak"
+        case .onay: return "onay"
+        case .sonuc: return "sonuc"
+        case .gecmis: return "gecmis"
+        case .hafiza: return "hafiza"
+        case .hafizaSonuc: return "hafiza_sonuc"
+        case .yeni: return "yeni"
+        case .sistemDurumu: return "sistem_durumu"
+        case .hata: return "hata"
+        }
+    }
+}
+
+public enum TaskOutcomeStatus: Sendable, Equatable {
+    case running
+    case waitingApproval
+    case canceling
+    case completedVerified
+    case completed
+    case answered
+    case unverified
+    case ambiguous
+    case denied
+    case canceled
+    case userTookControl
+    case stopped
+    case error
+
+    public static func fromBackend(durum: String, kanit: String?, ekranSonucu: String?) -> TaskOutcomeStatus {
+        switch durum {
+        case "tamam":
+            switch kanit {
+            case "dogrulandi":
+                return .completedVerified
+            case "eksik":
+                return .unverified
+            default:
+                return .completed
+            }
+        case "yanit":
+            return .answered
+        case "dogrulanamadi":
+            return .unverified
+        case "belirsiz":
+            return .ambiguous
+        case "reddedildi":
+            return .denied
+        case "iptal":
+            return .canceled
+        case "durduruldu":
+            if ekranSonucu == "kullanici_devraldi" {
+                return .userTookControl
+            }
+            return .stopped
+        default:
+            return .error
+        }
+    }
+
+    public var isTerminal: Bool {
+        switch self {
+        case .running, .waitingApproval, .canceling:
+            return false
+        default:
+            return true
+        }
+    }
+
+    public var labelTR: String {
+        switch self {
+        case .running: return "Çalışıyor"
+        case .waitingApproval: return "Onay bekleniyor"
+        case .canceling: return "Durduruluyor"
+        case .completedVerified: return "Tamamlandı · Doğrulandı"
+        case .completed: return "Tamamlandı"
+        case .answered: return "Yanıtlandı"
+        case .unverified: return "Doğrulanamadı"
+        case .ambiguous: return "Sonuç belirsiz"
+        case .denied: return "Onay verilmedi"
+        case .canceled: return "İptal edildi"
+        case .userTookControl: return "Kontrol kullanıcıya geçti"
+        case .stopped: return "Durduruldu"
+        case .error: return "Hata"
+        }
+    }
+
+    public var symbolName: String {
+        switch self {
+        case .running: return "arrow.trianglehead.2.clockwise"
+        case .waitingApproval: return "exclamationmark.shield"
+        case .canceling: return "stop.circle"
+        case .completedVerified: return "checkmark.seal.fill"
+        case .completed, .answered: return "checkmark.circle.fill"
+        case .unverified, .ambiguous: return "questionmark.diamond.fill"
+        case .denied: return "nosign"
+        case .canceled: return "stop.circle.fill"
+        case .userTookControl: return "hand.raised.fill"
+        case .stopped: return "pause.circle.fill"
+        case .error: return "exclamationmark.triangle.fill"
+        }
+    }
+}
+
+public enum ToolStepState: Sendable, Equatable {
+    case running
+    case verified
+    case completed
+    case unverified
+    case failed
+
+    public var labelTR: String {
+        switch self {
+        case .running: return "Çalışıyor"
+        case .verified: return "Doğrulandı"
+        case .completed: return "Tamamlandı"
+        case .unverified: return "Doğrulanamadı"
+        case .failed: return "Başarısız"
+        }
+    }
+
+    public var symbolName: String {
+        switch self {
+        case .running: return "ellipsis.circle"
+        case .verified: return "checkmark.seal"
+        case .completed: return "checkmark.circle"
+        case .unverified: return "questionmark.diamond"
+        case .failed: return "xmark.circle"
+        }
+    }
+}
+
+public struct ToolStepItem: Sendable, Equatable, Identifiable {
+    public let id: String
+    public let name: String
+    public var targetApp: String?
+    public var readOnly: Bool
+    public var state: ToolStepState
+    public var durationSeconds: Double?
+
+    public init(
+        id: String = UUID().uuidString,
+        name: String,
+        targetApp: String? = nil,
+        readOnly: Bool = false,
+        state: ToolStepState = .running,
+        durationSeconds: Double? = nil
+    ) {
+        self.id = id
+        self.name = name
+        self.targetApp = targetApp
+        self.readOnly = readOnly
+        self.state = state
+        self.durationSeconds = durationSeconds
+    }
+}
+
+public struct PendingApproval: Sendable, Equatable, Identifiable {
+    public var id: String { soru }
+    public let istek: String
+    public let soru: String
+    public let baslik: String
+    public let ayrinti: String
+    public let receivedAt: Date
+    public var isSubmitting: Bool = false
+
+    public init(istek: String, soru: String, baslik: String, ayrinti: String, receivedAt: Date = Date()) {
+        self.istek = istek
+        self.soru = soru
+        self.baslik = baslik
+        self.ayrinti = ayrinti
+        self.receivedAt = receivedAt
+    }
+}
+
+public enum FreefallIndicatorState: Sendable, Equatable {
+    case idle
+    case active(app: String?, readOnly: Bool, driveMode: Bool)
+    case userTookControl
+}
+
+public enum ConnectionState: Sendable, Equatable {
+    case connecting
+    case ready
+    case disconnected(reason: String)
+
+    public var isReady: Bool {
+        if case .ready = self { return true }
+        return false
+    }
+}
+
+public struct ConversationTurn: Sendable, Equatable, Identifiable {
+    public let id: String
+    public let requestID: String
+    public let userPrompt: String
+    public var draftStep: Int?
+    public var draftText: String
+    public var finalResponse: String
+    public var status: TaskOutcomeStatus
+    public var rawDurum: String?
+    public var kanit: String?
+    public var durationSeconds: Double?
+    public var currentStepNumber: Int?
+    public var activeProfile: String?
+    public var toolSteps: [ToolStepItem]
+    public let createdAt: Date
+
+    public init(
+        id: String = UUID().uuidString,
+        requestID: String,
+        userPrompt: String,
+        draftStep: Int? = nil,
+        draftText: String = "",
+        finalResponse: String = "",
+        status: TaskOutcomeStatus = .running,
+        rawDurum: String? = nil,
+        kanit: String? = nil,
+        durationSeconds: Double? = nil,
+        currentStepNumber: Int? = nil,
+        activeProfile: String? = nil,
+        toolSteps: [ToolStepItem] = [],
+        createdAt: Date = Date()
+    ) {
+        self.id = id
+        self.requestID = requestID
+        self.userPrompt = userPrompt
+        self.draftStep = draftStep
+        self.draftText = draftText
+        self.finalResponse = finalResponse
+        self.status = status
+        self.rawDurum = rawDurum
+        self.kanit = kanit
+        self.durationSeconds = durationSeconds
+        self.currentStepNumber = currentStepNumber
+        self.activeProfile = activeProfile
+        self.toolSteps = toolSteps
+        self.createdAt = createdAt
+    }
+}

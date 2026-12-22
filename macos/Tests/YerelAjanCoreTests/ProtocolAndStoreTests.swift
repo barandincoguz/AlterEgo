@@ -1,0 +1,356 @@
+import Foundation
+import Testing
+@testable import YerelAjanCore
+
+private actor MockStdioTransport: StdioTransportProtocol {
+    var sentCommands: [ClientCommand] = []
+    private var continuation: AsyncStream<TransportOutput>.Continuation?
+    var shutdownCalled = false
+
+    func start() async throws -> AsyncStream<TransportOutput> {
+        AsyncStream<TransportOutput>(bufferingPolicy: .unbounded) { cont in
+            self.continuation = cont
+        }
+    }
+
+    func send(_ command: ClientCommand) async throws {
+        sentCommands.append(command)
+    }
+
+    func shutdown() async {
+        shutdownCalled = true
+        continuation?.finish()
+    }
+
+    func emit(_ output: TransportOutput) {
+        continuation?.yield(output)
+    }
+
+    func finishStream(exitCode: Int32) {
+        continuation?.yield(.terminated(exitCode: exitCode))
+        continuation?.finish()
+    }
+
+    func recordedCommands() -> [ClientCommand] {
+        sentCommands
+    }
+}
+
+private func waitUntil(
+    timeoutSeconds: Double = 1.5,
+    condition: @MainActor () -> Bool
+) async -> Bool {
+    let deadline = Date().addingTimeInterval(timeoutSeconds)
+    while Date() < deadline {
+        if await condition() {
+            return true
+        }
+        try? await Task.sleep(for: .milliseconds(10))
+    }
+    return await condition()
+}
+
+@Suite("JSONL Framer and Protocol Decoder")
+struct CodecTests {
+    @Test("Handles split multibyte Turkish UTF-8 chunks and malformed lines without crashing")
+    func framerHandlesSplitUTF8AndMalformedLines() {
+        var buffer = JSONLLineBuffer(maxLineBytes: 256)
+        let validLine = "{\"tur\":\"taslak\",\"istek\":\"r1\",\"adim\":1,\"metin\":\"İstanbul şöförü ğüşıöç\"}\n"
+        let bytes = Array(validLine.utf8)
+        let part1 = Data(bytes[0..<37])
+        let part2 = Data(bytes[37..<bytes.count])
+
+        #expect(buffer.append(part1).isEmpty)
+        let framed = buffer.append(part2)
+        #expect(framed.count == 1)
+        if case .line(let data) = framed[0] {
+            let decoded = StdioDecoder.decode(lineData: data)
+            #expect(decoded == .event(.taslak(istek: "r1", gorev: nil, adim: 1, metin: "İstanbul şöförü ğüşıöç")))
+        } else {
+            Issue.record("Expected valid line")
+        }
+
+        // Malformed JSON followed by valid line
+        let mixed = Data("{bozuk\n{\"tur\":\"yeni\",\"istek\":\"r2\"}\n".utf8)
+        let mixedFramed = buffer.append(mixed)
+        #expect(mixedFramed.count == 2)
+        if case .line(let badData) = mixedFramed[0], case .line(let okData) = mixedFramed[1] {
+            #expect(StdioDecoder.decode(lineData: badData) == .malformedJSON)
+            #expect(StdioDecoder.decode(lineData: okData) == .event(.yeni(istek: "r2")))
+        } else {
+            Issue.record("Expected two lines")
+        }
+    }
+
+    @Test("Rejects oversized lines without breaking subsequent valid lines")
+    func framerRejectsOversizedLines() {
+        var buffer = JSONLLineBuffer(maxLineBytes: 64)
+        let huge = Data((String(repeating: "a", count: 120) + "\n{\"tur\":\"yeni\",\"istek\":\"ok\"}\n").utf8)
+        let items = buffer.append(huge)
+        #expect(items.count == 2)
+        if case .oversized(let count) = items[0] {
+            #expect(count == 120)
+        } else {
+            Issue.record("Expected oversized diagnostic")
+        }
+        if case .line(let okData) = items[1] {
+            #expect(StdioDecoder.decode(lineData: okData) == .event(.yeni(istek: "ok")))
+        } else {
+            Issue.record("Expected valid follow-up line")
+        }
+    }
+
+    @Test("Strictly rejects responses missing istek ID or onay missing soru ID")
+    func decoderRejectsMissingIDs() {
+        let missingReq = Data("{\"tur\":\"gecmis\",\"veriler\":[]}".utf8)
+        #expect(StdioDecoder.decode(lineData: missingReq) == .rejectedMissingRequestID(tur: "gecmis"))
+
+        let nullReq = Data("{\"tur\":\"sonuc\",\"istek\":null,\"durum\":\"tamam\"}".utf8)
+        #expect(StdioDecoder.decode(lineData: nullReq) == .rejectedMissingRequestID(tur: "sonuc"))
+
+        let missingSoru = Data("{\"tur\":\"onay\",\"istek\":\"r1\",\"baslik\":\"Sil\"}".utf8)
+        #expect(StdioDecoder.decode(lineData: missingSoru) == .rejectedMissingApprovalID)
+    }
+
+    @Test("Maps every backend (durum, kanit, ekran_sonucu) combination faithfully")
+    func outcomeStatusMapping() {
+        #expect(TaskOutcomeStatus.fromBackend(durum: "tamam", kanit: "dogrulandi", ekranSonucu: nil) == .completedVerified)
+        #expect(TaskOutcomeStatus.fromBackend(durum: "tamam", kanit: "yok", ekranSonucu: nil) == .completed)
+        // Crucial: tamam + eksik must NEVER be treated as completed.
+        #expect(TaskOutcomeStatus.fromBackend(durum: "tamam", kanit: "eksik", ekranSonucu: nil) == .unverified)
+        #expect(TaskOutcomeStatus.fromBackend(durum: "yanit", kanit: "yok", ekranSonucu: nil) == .answered)
+        #expect(TaskOutcomeStatus.fromBackend(durum: "dogrulanamadi", kanit: "eksik", ekranSonucu: nil) == .unverified)
+        #expect(TaskOutcomeStatus.fromBackend(durum: "belirsiz", kanit: "eksik", ekranSonucu: nil) == .ambiguous)
+        #expect(TaskOutcomeStatus.fromBackend(durum: "reddedildi", kanit: "eksik", ekranSonucu: nil) == .denied)
+        #expect(TaskOutcomeStatus.fromBackend(durum: "iptal", kanit: "yok", ekranSonucu: nil) == .canceled)
+        #expect(TaskOutcomeStatus.fromBackend(durum: "durduruldu", kanit: "eksik", ekranSonucu: "kullanici_devraldi") == .userTookControl)
+        #expect(TaskOutcomeStatus.fromBackend(durum: "durduruldu", kanit: "yok", ekranSonucu: nil) == .stopped)
+        #expect(TaskOutcomeStatus.fromBackend(durum: "hata", kanit: "eksik", ekranSonucu: nil) == .error)
+    }
+}
+
+@Suite("SessionStore State Machine and Concurrency Safety")
+struct SessionStoreTests {
+    private func makeConnectedStore() async -> (SessionStore, MockStdioTransport) {
+        let mock = MockStdioTransport()
+        let store = await MainActor.run {
+            SessionStore { mock }
+        }
+        await store.connect()
+        await mock.emit(.event(.gecmis(istek: "init-1", veriler: [], ozel: false)))
+        let ready = await waitUntil { store.connectionState.isReady }
+        #expect(ready)
+        return (store, mock)
+    }
+
+    @Test("Prevents rapid double-submit before basladi arrives")
+    func rapidDoubleSubmitLockedOut() async {
+        let (store, mock) = await makeConnectedStore()
+        let first = await store.sendMessage("Merhaba")
+        let second = await store.sendMessage("İkinci mesaj")
+        #expect(first == true)
+        #expect(second == false)
+
+        let cmds = await mock.recordedCommands()
+        let sohbetCount = cmds.filter { if case .sohbet = $0 { return true }; return false }.count
+        #expect(sohbetCount == 1)
+    }
+
+    @Test("Enforces single-use approval ID and rejects stacked or stale approvals")
+    func singleUseApprovalAndStackedRejection() async {
+        let (store, mock) = await makeConnectedStore()
+        _ = await store.sendMessage("Dosyayı sil")
+        let cmds = await mock.recordedCommands()
+        guard case .sohbet(let reqID, _) = cmds.last else {
+            Issue.record("Expected sohbet command")
+            return
+        }
+
+        await mock.emit(.event(.basladi(istek: reqID)))
+        await mock.emit(.event(.onay(istek: reqID, soru: "soru-1", baslik: "Çöp'e taşı", ayrinti: "deneme.txt")))
+        let hasApproval = await waitUntil { store.pendingApproval?.soru == "soru-1" }
+        #expect(hasApproval)
+
+        // Stacked second approval while first is open must be rejected.
+        await mock.emit(.event(.onay(istek: reqID, soru: "soru-2", baslik: "Başka", ayrinti: "x")))
+        try? await Task.sleep(for: .milliseconds(30))
+        let stillFirst = await MainActor.run { store.pendingApproval?.soru == "soru-1" }
+        #expect(stillFirst)
+
+        // First decision accepted; second click or replay with same soru-1 rejected.
+        let answered = await store.respondToApproval(soru: "soru-1", kabul: false)
+        let replayed = await store.respondToApproval(soru: "soru-1", kabul: true)
+        #expect(answered == true)
+        #expect(replayed == false)
+
+        // Backend re-sending consumed soru-1 must be ignored.
+        await mock.emit(.event(.onay(istek: reqID, soru: "soru-1", baslik: "Tekrar", ayrinti: "x")))
+        try? await Task.sleep(for: .milliseconds(30))
+        let approvalNil = await MainActor.run { store.pendingApproval == nil }
+        #expect(approvalNil)
+    }
+
+    @Test("Drops late streaming draft chunks after cancellation and after completion")
+    func lateChunksAfterCancelIgnored() async {
+        let (store, mock) = await makeConnectedStore()
+        _ = await store.sendMessage("Uzun yaz")
+        let cmds = await mock.recordedCommands()
+        guard case .sohbet(let reqID, _) = cmds.last else {
+            Issue.record("Expected sohbet command")
+            return
+        }
+
+        await mock.emit(.event(.basladi(istek: reqID)))
+        await mock.emit(.event(.taslak(istek: reqID, gorev: "g1", adim: 1, metin: "İlk parça ")))
+        let gotDraft = await waitUntil { store.turns.last?.draftText == "İlk parça " }
+        #expect(gotDraft)
+
+        await store.cancelActiveTask()
+        // Late chunk arrives after cancel request before backend sonuc.
+        await mock.emit(.event(.taslak(istek: reqID, gorev: "g1", adim: 1, metin: "Gecikmiş parça")))
+        await mock.emit(.event(.sonuc(istek: reqID, gorev: "g1", durum: "iptal", yanit: "Durduruldu.", kanit: "yok", sure: 0.4, ekranSonucu: nil)))
+
+        let canceled = await waitUntil { store.turns.last?.status == .canceled }
+        #expect(canceled)
+
+        // Late chunk arriving even after sonuc must never mutate turn.
+        await mock.emit(.event(.taslak(istek: reqID, gorev: "g1", adim: 1, metin: "Sonradan gelen")))
+        try? await Task.sleep(for: .milliseconds(30))
+        let turn = await MainActor.run { store.turns.last }
+        #expect(turn?.draftText.isEmpty == true)
+        #expect(turn?.finalResponse == "Durduruldu.")
+    }
+
+    @Test("New chat during active task cancels first and discards prior epoch replies")
+    func newChatDuringActiveTask() async {
+        let (store, mock) = await makeConnectedStore()
+        _ = await store.sendMessage("Görev")
+        let cmds = await mock.recordedCommands()
+        guard case .sohbet(let reqID, _) = cmds.last else {
+            Issue.record("Expected sohbet command")
+            return
+        }
+
+        await mock.emit(.event(.basladi(istek: reqID)))
+        let started = await waitUntil { store.turns.count == 1 }
+        #expect(started)
+
+        await store.startNewSession()
+        // Backend finishes cancellation; store must then emit `.yeni`.
+        await mock.emit(.event(.sonuc(istek: reqID, gorev: "g1", durum: "iptal", yanit: "İptal", kanit: "yok", sure: 0.2, ekranSonucu: nil)))
+        let sentYeni = await waitUntil {
+            // Check asynchronously via helper below
+            !store.isBusy
+        }
+        #expect(sentYeni)
+
+        let allCmds = await mock.recordedCommands()
+        let hasCancel = allCmds.contains { if case .iptal(let id) = $0 { return id == reqID }; return false }
+        let yeniCmd = allCmds.last { if case .yeni = $0 { return true }; return false }
+        #expect(hasCancel)
+        #expect(yeniCmd != nil)
+
+        if case .yeni(let yeniID) = yeniCmd {
+            await mock.emit(.event(.yeni(istek: yeniID)))
+            let cleared = await waitUntil { store.turns.isEmpty }
+            #expect(cleared)
+        }
+
+        // Subsequent chat after New Session must still receive streaming drafts and final sonuc.
+        let sentAfterReset = await store.sendMessage("Yeni oturum sorusu")
+        #expect(sentAfterReset)
+        let afterCmds = await mock.recordedCommands()
+        guard case .sohbet(let nextReqID, _) = afterCmds.last else {
+            Issue.record("Expected follow-up sohbet after reset")
+            return
+        }
+        await mock.emit(.event(.basladi(istek: nextReqID)))
+        await mock.emit(.event(.taslak(istek: nextReqID, gorev: "g2", adim: 1, metin: "Akış çalışıyor")))
+        #expect(await waitUntil { store.turns.last?.draftText == "Akış çalışıyor" })
+        await mock.emit(.event(.sonuc(istek: nextReqID, gorev: "g2", durum: "yanit", yanit: "Akış çalışıyor.", kanit: "yok", sure: 0.3, ekranSonucu: nil)))
+        #expect(await waitUntil { store.turns.last?.status == .answered && store.turns.last?.finalResponse == "Akış çalışıyor." })
+    }
+
+    @Test("Tracks Freefall active indicator and user handoff state")
+    func freefallActiveAndUserTakeover() async {
+        let (store, mock) = await makeConnectedStore()
+        _ = await store.sendMessage("Bilgisayarımı kullan")
+        let cmds = await mock.recordedCommands()
+        guard case .sohbet(let reqID, _) = cmds.last else {
+            Issue.record("Expected sohbet command")
+            return
+        }
+
+        await mock.emit(.event(.basladi(istek: reqID)))
+        await mock.emit(.event(.arac(istek: reqID, ad: "bilgisayar", uygulama: "Calculator", sadeceOku: false, surus: true)))
+        let active = await waitUntil {
+            store.freefallState == .active(app: "Calculator", readOnly: false, driveMode: true)
+        }
+        #expect(active)
+
+        await mock.emit(.event(.sonuc(
+            istek: reqID,
+            gorev: "g1",
+            durum: "durduruldu",
+            yanit: "Görev durdu. Kontrol kullanıcıya geçti.",
+            kanit: "eksik",
+            sure: 2.1,
+            ekranSonucu: "kullanici_devraldi"
+        )))
+        let handedOff = await waitUntil {
+            store.freefallState == .userTookControl && store.turns.last?.status == .userTookControl
+        }
+        #expect(handedOff)
+    }
+
+    @Test("Marks in-flight task as error on unexpected EOF and recovers on reconnect")
+    func unexpectedEOFAndReconnect() async {
+        let firstMock = MockStdioTransport()
+        let secondMock = MockStdioTransport()
+        let box = LockedTransportQueue([firstMock, secondMock])
+        let store = await MainActor.run {
+            SessionStore { box.next() }
+        }
+
+        await store.connect()
+        await firstMock.emit(.event(.gecmis(istek: "g1", veriler: [], ozel: false)))
+        #expect(await waitUntil { store.connectionState.isReady })
+
+        _ = await store.sendMessage("Uzun iş")
+        let cmds = await firstMock.recordedCommands()
+        guard case .sohbet(let reqID, _) = cmds.last else {
+            Issue.record("Expected sohbet command")
+            return
+        }
+        await firstMock.emit(.event(.basladi(istek: reqID)))
+        #expect(await waitUntil { store.turns.count == 1 })
+
+        // Simulate abrupt backend death.
+        await firstMock.finishStream(exitCode: 15)
+        let disconnected = await waitUntil {
+            if case .disconnected = store.connectionState { return true }
+            return false
+        }
+        #expect(disconnected)
+        let turnStatus = await MainActor.run { store.turns.last?.status }
+        #expect(turnStatus == .error)
+
+        // Reconnect spawns second transport and recovers cleanly.
+        await store.reconnect()
+        await secondMock.emit(.event(.gecmis(istek: "g2", veriler: [], ozel: false)))
+        #expect(await waitUntil { store.connectionState.isReady })
+    }
+}
+
+private final class LockedTransportQueue: @unchecked Sendable {
+    private let lock = NSLock()
+    private var items: [any StdioTransportProtocol]
+    init(_ items: [any StdioTransportProtocol]) {
+        self.items = items
+    }
+    func next() -> any StdioTransportProtocol {
+        lock.lock()
+        defer { lock.unlock() }
+        return items.removeFirst()
+    }
+}
