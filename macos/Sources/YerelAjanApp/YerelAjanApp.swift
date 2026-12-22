@@ -26,10 +26,19 @@ enum SidebarSection: String, Hashable, Identifiable {
 @MainActor
 enum AppModel {
     static let store = SessionStore.makeDefault()
+    /// Ana pencereyi açan eylem; SwiftUI sahnesi kurulunca doldurulur.
+    static var openMainWindow: (() -> Void)?
 }
 
+@MainActor
 final class AppLifecycleDelegate: NSObject, NSApplicationDelegate {
     var onOpenPrompt: ((String) -> Void)?
+
+    private let hotKey = GlobalHotKey()
+    private var commandBar: CommandBarController?
+    private var holdDetector = HoldDetector()
+    private var holdTimer: Timer?
+    private let holdClock = ProcessInfo.processInfo
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         signal(SIGPIPE, SIG_IGN)
@@ -38,9 +47,61 @@ final class AppLifecycleDelegate: NSObject, NSApplicationDelegate {
         if !CommandLine.arguments.contains("--arkaplan") {
             NSApp.activate(ignoringOtherApps: true)
         }
+        setUpCommandBar()
         // Bağlantı pencereden bağımsızdır: pencere açılmasa da arka plan süreci kurulur.
         Task { @MainActor in
             await AppModel.store.connect()
+        }
+    }
+
+    @MainActor
+    private func setUpCommandBar() {
+        let bar = CommandBarController(store: AppModel.store)
+        bar.openMainWindow = { Self.focusMainWindow() }
+        commandBar = bar
+        hotKey.onPress = { [weak self] in self?.hotKeyPressed() }
+        hotKey.onRelease = { [weak self] in self?.hotKeyReleased() }
+        if !hotKey.register() {
+            AppModel.store.statusNotice = "⌃Space kısayolu alınamadı"
+        }
+    }
+
+    @MainActor
+    private func hotKeyPressed() {
+        holdDetector.press(at: holdClock.systemUptime)
+        holdTimer?.invalidate()
+        holdTimer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                if let gesture = self.holdDetector.tick(at: self.holdClock.systemUptime) {
+                    self.handle(gesture)
+                }
+            }
+        }
+    }
+
+    @MainActor
+    private func hotKeyReleased() {
+        holdTimer?.invalidate()
+        holdTimer = nil
+        handle(holdDetector.release(at: holdClock.systemUptime))
+    }
+
+    @MainActor
+    private func handle(_ gesture: HotKeyGesture) {
+        switch gesture {
+        case .tap: commandBar?.toggle()
+        case .holdBegan, .holdEnded: break // Task 9: sesli komut
+        }
+    }
+
+    @MainActor
+    static func focusMainWindow() {
+        NSApp.activate(ignoringOtherApps: true)
+        if let open = AppModel.openMainWindow {
+            open()
+        } else if let w = NSApp.windows.first(where: { $0.title == "Yerel Ajan" }) {
+            w.makeKeyAndOrderFront(nil)
         }
     }
 
@@ -81,6 +142,7 @@ final class AppLifecycleDelegate: NSObject, NSApplicationDelegate {
 struct YerelAjanApp: App {
     @NSApplicationDelegateAdaptor(AppLifecycleDelegate.self) private var delegate
     private let store = AppModel.store
+    @Environment(\.openWindow) private var openWindow
     @ViewState private var selectedSection: SidebarSection = .chat
     @ViewState private var draftInput: String
 
@@ -98,6 +160,7 @@ struct YerelAjanApp: App {
             )
             .frame(minWidth: 760, minHeight: 520)
             .task {
+                AppModel.openMainWindow = { [openWindow] in openWindow(id: "main") }
                 delegate.onOpenPrompt = { prompt in
                     // Never auto-submit external URLs; place into composer for explicit user review.
                     draftInput = prompt
@@ -150,12 +213,15 @@ struct YerelAjanApp: App {
             }
         }
 
-        MenuBarExtra("Yerel Ajan", systemImage: "smallcircle.filled.circle") {
+        MenuBarExtra {
             QuickCompanionPopover(
                 store: store,
                 draftInput: $draftInput,
                 selectedSection: $selectedSection
             )
+        }
+        label: {
+            MenuBarLabel()
         }
         .menuBarExtraStyle(.window)
     }
@@ -166,6 +232,18 @@ struct YerelAjanApp: App {
             return args[idx + 1]
         }
         return ""
+    }
+}
+
+/// Menü çubuğu simgesi başlangıçta kurulur; pencere hiç açılmasa da `openWindow` eylemi buradan alınır.
+struct MenuBarLabel: View {
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        Image(systemName: "smallcircle.filled.circle")
+            .onAppear {
+                AppModel.openMainWindow = { [openWindow] in openWindow(id: "main") }
+            }
     }
 }
 

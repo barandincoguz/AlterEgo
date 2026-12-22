@@ -295,11 +295,7 @@ struct ConversationTurnView: View {
                         Text("Taslak akışı\(turn.draftStep.map { " · adım \($0)" } ?? "")")
                             .font(.caption)
                             .foregroundStyle(Color.secondary)
-                        Text(turn.draftText)
-                            .font(.body)
-                            .foregroundStyle(Color.primary.opacity(0.88))
-                            .textSelection(.enabled)
-                            .fixedSize(horizontal: false, vertical: true)
+                        MarkdownText(text: turn.draftText, color: Color.primary.opacity(0.88))
                     }
                     .padding(Spacing.md)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -315,11 +311,7 @@ struct ConversationTurnView: View {
                 }
 
                 if !turn.finalResponse.isEmpty {
-                    Text(turn.finalResponse)
-                        .font(.body)
-                        .foregroundStyle(Color.primary)
-                        .textSelection(.enabled)
-                        .fixedSize(horizontal: false, vertical: true)
+                    MarkdownText(text: turn.finalResponse)
                         .accessibilityIdentifier("final-response-text")
                 } else if turn.status == .running && turn.draftText.isEmpty && turn.toolSteps.isEmpty {
                     Text("Yanıt bekleniyor…")

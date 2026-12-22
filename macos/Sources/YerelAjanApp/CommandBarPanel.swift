@@ -1,0 +1,178 @@
+import AppKit
+import SwiftUI
+import YerelAjanCore
+
+final class CommandBarPanel: NSPanel {
+    var onResign: (() -> Void)?
+
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { false }
+
+    override func resignKey() {
+        super.resignKey()
+        onResign?()
+    }
+
+    override func cancelOperation(_ sender: Any?) {
+        onResign?()
+    }
+}
+
+@MainActor
+final class CommandBarController {
+    private let store: SessionStore
+    private var panel: CommandBarPanel?
+    private let panelWidth: CGFloat = 640
+
+    var openMainWindow: () -> Void = {}
+
+    init(store: SessionStore) {
+        self.store = store
+    }
+
+    var isVisible: Bool { panel?.isVisible ?? false }
+
+    func toggle() {
+        isVisible ? hide() : show()
+    }
+
+    func show() {
+        let panel = self.panel ?? makePanel()
+        self.panel = panel
+        let screen = NSScreen.screens.first(where: { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) }) ?? NSScreen.main
+        if let vf = screen?.visibleFrame {
+            let size = panel.frame.size
+            panel.setFrameOrigin(NSPoint(
+                x: vf.midX - size.width / 2,
+                y: vf.maxY - vf.height / 3 - size.height / 2 + 40
+            ))
+        }
+        panel.makeKeyAndOrderFront(nil)
+        NotificationCenter.default.post(name: .commandBarDidShow, object: nil)
+    }
+
+    func hide() {
+        panel?.orderOut(nil)
+    }
+
+    private func makePanel() -> CommandBarPanel {
+        let view = CommandBarView(
+            store: store,
+            onOpenMainWindow: { [weak self] in
+                self?.hide()
+                self?.openMainWindow()
+            },
+            onClose: { [weak self] in self?.hide() }
+        )
+        let host = NSHostingController(rootView: view)
+        host.sizingOptions = [.preferredContentSize]
+        let panel = CommandBarPanel(
+            contentRect: NSRect(x: 0, y: 0, width: panelWidth, height: 120),
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        panel.contentViewController = host
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = true
+        panel.level = .floating
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        panel.isReleasedWhenClosed = false
+        panel.hidesOnDeactivate = false
+        panel.onResign = { [weak self] in self?.hide() }
+        panel.setContentSize(NSSize(width: panelWidth, height: 120))
+        return panel
+    }
+}
+
+extension Notification.Name {
+    static let commandBarDidShow = Notification.Name("tr.yerelajan.commandBarDidShow")
+}
+
+struct CommandBarView: View {
+    let store: SessionStore
+    let onOpenMainWindow: () -> Void
+    let onClose: () -> Void
+
+    @ViewState private var input = ""
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Spacing.md) {
+            HStack(spacing: Spacing.sm) {
+                Image(systemName: "sparkle")
+                    .foregroundStyle(Color.secondary)
+                TextField("Yerel Ajan'a sorun…", text: $input)
+                    .textFieldStyle(.plain)
+                    .font(.title3)
+                    .focused($focused)
+                    .onSubmit(submit)
+                    .accessibilityLabel("Komut çubuğu girişi")
+                if store.isBusy {
+                    Button("Durdur") { Task { await store.cancelActiveTask() } }
+                        .controlSize(.small)
+                }
+            }
+
+            if let notice = store.statusNotice {
+                Text(notice)
+                    .font(.caption)
+                    .foregroundStyle(Color(nsColor: .systemOrange))
+            }
+
+            if let turn = store.turns.last {
+                Divider()
+                VStack(alignment: .leading, spacing: Spacing.sm) {
+                    ForEach(turn.toolSteps) { step in
+                        ToolStepRowView(step: step)
+                    }
+                    let body = turn.finalResponse.isEmpty ? turn.draftText : turn.finalResponse
+                    if !body.isEmpty {
+                        ScrollView {
+                            MarkdownText(text: body, font: .callout)
+                        }
+                        .frame(maxHeight: 8 * 18)
+                        .fixedSize(horizontal: false, vertical: true)
+                    } else if turn.status == .running {
+                        Text("Yanıt bekleniyor…")
+                            .font(.callout)
+                            .foregroundStyle(Color.secondary)
+                    }
+                }
+            }
+
+            HStack {
+                Spacer()
+                Button(action: onOpenMainWindow) {
+                    Text("Pencerede aç ⌘O")
+                        .font(.caption)
+                }
+                .buttonStyle(.borderless)
+                .keyboardShortcut("o", modifiers: .command)
+            }
+        }
+        .padding(Spacing.lg)
+        .frame(width: 640)
+        .background(
+            RoundedRectangle(cornerRadius: Radius.floating, style: .continuous)
+                .fill(Color(nsColor: .windowBackgroundColor))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: Radius.floating, style: .continuous)
+                .strokeBorder(Color(nsColor: .separatorColor).opacity(0.6), lineWidth: 1)
+        )
+        .onExitCommand(perform: onClose)
+        .onAppear { focused = true }
+        .onReceive(NotificationCenter.default.publisher(for: .commandBarDidShow)) { _ in
+            focused = true
+        }
+    }
+
+    private func submit() {
+        let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, store.canSendMessage else { return }
+        input = ""
+        Task { _ = await store.sendMessage(text) }
+    }
+}
