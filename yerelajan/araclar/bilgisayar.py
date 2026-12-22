@@ -90,6 +90,17 @@ def _asn(ad=None):
     return m[0] if m else None
 
 
+def _istemci_args(port, uygulama, surus):
+    args = [str(ayar.FREEFALL_CLIENT), "connect", "--brain", f"ws://127.0.0.1:{port}", "--confirm", "no", "--fps", "4", "--overlay"]
+    if uygulama and surus:  # sürüş + hedef uygulama: gerçek fare/klavye, hedefleri erişilebilirlik ağacından
+        args += ["--mode", "drive", "--drive-consent", "--target-app", uygulama, "--capture", "app", "--interrupt-on-input", "yes"]
+    elif uygulama:  # arka plan: imleç oynamaz, kullanıcı çalışmaya devam edebilir
+        args += ["--mode", "background", "--target-app", uygulama, "--capture", "app", "--interrupt-on-input", "no"]
+    else:  # sürüş: gerçek fare/klavye; kullanıcı dokunursa durur (kontrol kullanıcıya geçer), Esc×2 her şeyi durdurur
+        args += ["--mode", "drive", "--drive-consent", "--capture", "screen", "--full-display", "--interrupt-on-input", "yes"]
+    return args
+
+
 class Kopru:
     _tek = None
 
@@ -186,13 +197,7 @@ class Kopru:
         await ws.close(1008, "client unavailable")
 
     async def _gorev(self, metin, uygulama, zaman_asimi, iptal, surus=False, beklenen=None):
-        args = [str(ayar.FREEFALL_CLIENT), "connect", "--brain", f"ws://127.0.0.1:{self.port}", "--confirm", "no", "--fps", "4"]
-        if uygulama and surus:  # sürüş + hedef uygulama: gerçek fare/klavye, hedefleri erişilebilirlik ağacından
-            args += ["--mode", "drive", "--drive-consent", "--target-app", uygulama, "--capture", "app", "--interrupt-on-input", "yes"]
-        elif uygulama:  # arka plan: imleç oynamaz, kullanıcı çalışmaya devam edebilir
-            args += ["--mode", "background", "--target-app", uygulama, "--capture", "app", "--interrupt-on-input", "no"]
-        else:  # sürüş: gerçek fare/klavye; kullanıcı dokunursa durur (kontrol kullanıcıya geçer), Esc×2 her şeyi durdurur
-            args += ["--mode", "drive", "--drive-consent", "--capture", "screen", "--full-display", "--interrupt-on-input", "yes"]
+        args = _istemci_args(self.port, uygulama, surus)
         once = set(self.hub.sessions)
         log = tempfile.TemporaryFile()
         def oku():

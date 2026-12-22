@@ -1306,3 +1306,13 @@ def test_durum_otomatik_baslatma(tmp_path, monkeypatch):
     assert M.otomatik_baslatma_var()
     ajan.unlink()
     assert not M.otomatik_baslatma_var()
+
+
+def test_istemci_args_overlay():
+    from yerelajan.araclar import bilgisayar as B
+    for uyg, surus in ((None, True), ("Safari", False), ("Safari", True)):
+        a = B._istemci_args(5555, uyg, surus)
+        assert "--overlay" in a and "ws://127.0.0.1:5555" in a
+    a = B._istemci_args(1, "Safari", True)
+    assert a[a.index("--target-app") + 1] == "Safari"
+    assert a[a.index("--interrupt-on-input") + 1] == "yes"

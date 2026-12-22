@@ -36,6 +36,7 @@ final class AppLifecycleDelegate: NSObject, NSApplicationDelegate {
 
     private let hotKey = GlobalHotKey()
     private var commandBar: CommandBarController?
+    private var capsule: CapsuleController?
     private var holdDetector = HoldDetector()
     private var holdTimer: Timer?
     private let holdClock = ProcessInfo.processInfo
@@ -59,6 +60,7 @@ final class AppLifecycleDelegate: NSObject, NSApplicationDelegate {
         let bar = CommandBarController(store: AppModel.store)
         bar.openMainWindow = { Self.focusMainWindow() }
         commandBar = bar
+        capsule = CapsuleController(store: AppModel.store, commandBar: bar)
         hotKey.onPress = { [weak self] in self?.hotKeyPressed() }
         hotKey.onRelease = { [weak self] in self?.hotKeyReleased() }
         if !hotKey.register() {

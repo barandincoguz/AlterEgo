@@ -25,6 +25,7 @@ final class CommandBarController {
     private let panelWidth: CGFloat = 640
 
     var openMainWindow: () -> Void = {}
+    var onVisibilityChange: () -> Void = {}
 
     init(store: SessionStore) {
         self.store = store
@@ -49,10 +50,12 @@ final class CommandBarController {
         }
         panel.makeKeyAndOrderFront(nil)
         NotificationCenter.default.post(name: .commandBarDidShow, object: nil)
+        onVisibilityChange()
     }
 
     func hide() {
         panel?.orderOut(nil)
+        onVisibilityChange()
     }
 
     private func makePanel() -> CommandBarPanel {
@@ -121,7 +124,12 @@ struct CommandBarView: View {
                     .foregroundStyle(Color(nsColor: .systemOrange))
             }
 
-            if let turn = store.turns.last {
+            if let approval = store.pendingApproval {
+                Divider()
+                ApprovalCard(approval: approval, onDecision: { kabul in
+                    Task { _ = await store.respondToApproval(soru: approval.soru, kabul: kabul) }
+                }, maxDetailHeight: 160)
+            } else if let turn = store.turns.last {
                 Divider()
                 VStack(alignment: .leading, spacing: Spacing.sm) {
                     ForEach(turn.toolSteps) { step in

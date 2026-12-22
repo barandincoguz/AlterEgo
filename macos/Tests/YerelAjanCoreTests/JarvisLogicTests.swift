@@ -36,4 +36,22 @@ import Testing
         #expect(MarkdownBlocks.plainText("**Dolar/TL: ~51** `x`") == "Dolar/TL: ~51 x")
         #expect(MarkdownBlocks.plainText("# Başlık\n- a\n1. b") == "Başlık\na\nb")
     }
+
+    @Test func capsuleRules() {
+        #expect(CapsuleLogic.mode(isBusy: true, hasApproval: true, mainWindowKey: true, commandBarVisible: false) == .hidden)
+        #expect(CapsuleLogic.mode(isBusy: true, hasApproval: false, mainWindowKey: false, commandBarVisible: true) == .hidden)
+        #expect(CapsuleLogic.mode(isBusy: true, hasApproval: true, mainWindowKey: false, commandBarVisible: false) == .approval)
+        #expect(CapsuleLogic.mode(isBusy: true, hasApproval: false, mainWindowKey: false, commandBarVisible: false) == .compact)
+        #expect(CapsuleLogic.mode(isBusy: false, hasApproval: false, mainWindowKey: false, commandBarVisible: false) == .hidden)
+        #expect(CapsuleLogic.mode(isBusy: true, hasApproval: true, mainWindowKey: false, commandBarVisible: true) == .hidden)
+    }
+
+    @Test func countdown() {
+        let t = Date(timeIntervalSince1970: 1000)
+        let c = ApprovalCountdown(receivedAt: t)
+        #expect(c.remaining(at: t.addingTimeInterval(30)) == 90)
+        #expect(!c.expired(at: t.addingTimeInterval(119)))
+        #expect(c.expired(at: t.addingTimeInterval(120)))
+        #expect(c.remaining(at: t.addingTimeInterval(500)) == 0)
+    }
 }
