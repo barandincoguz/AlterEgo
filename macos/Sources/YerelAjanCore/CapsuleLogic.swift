@@ -4,7 +4,17 @@ public enum CapsuleMode: Equatable {
     case hidden, compact, approval
 }
 
+/// Onay kartını aynı anda yalnız tek yüzey gösterir.
+public enum ApprovalSurface: Equatable {
+    case commandBar, sheet, capsule
+}
+
 public enum CapsuleLogic {
+    public static func approvalSurface(mainWindowKey: Bool, commandBarVisible: Bool) -> ApprovalSurface {
+        if commandBarVisible { return .commandBar }
+        return mainWindowKey ? .sheet : .capsule
+    }
+
     public static func mode(isBusy: Bool, hasApproval: Bool, mainWindowKey: Bool, commandBarVisible: Bool) -> CapsuleMode {
         if mainWindowKey || commandBarVisible { return .hidden }
         if hasApproval { return .approval }

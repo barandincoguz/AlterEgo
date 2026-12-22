@@ -60,9 +60,12 @@ public final class SessionStore {
     private var pendingNewSessionAfterCancel: Bool = false
 
     private var autoReconnectUsed = false
-    private var lastReadyAt: Date?
+    var lastReadyAt: Date?
     private var modelStartRequestedAt: Date?
     private var modelPollTask: Task<Void, Never>?
+    private var modelWatchTask: Task<Void, Never>?
+    /// Model hazır değilken pencereden bağımsız `sistem_durumu` yoklaması: ilk `fastWindow` boyunca `fast`, sonra `slow`.
+    var modelWatchTiming = (fast: Duration.seconds(3), fastWindow: Duration.seconds(180), slow: Duration.seconds(30))
     private static let modelStartGrace: TimeInterval = 60
 
     private var closedRequestIDs: Set<String> = []
@@ -88,6 +91,12 @@ public final class SessionStore {
     ) {
         self.transportFactory = transportFactory
         self.archive = archive
+        archive?.purge()
+        conversations = archive?.list() ?? []
+    }
+
+    /// Uygulama açıkken günlük çağrılır: 30 günden eski sohbetler silinir.
+    public func purgeArchive() {
         archive?.purge()
         conversations = archive?.list() ?? []
     }
@@ -175,7 +184,34 @@ public final class SessionStore {
         }
     }
 
+    private func ensureModelWatch() {
+        guard modelState != .hazir, modelWatchTask == nil else { return }
+        let timing = modelWatchTiming
+        modelWatchTask = Task { [weak self] in
+            let clock = ContinuousClock()
+            let start = clock.now
+            while !Task.isCancelled {
+                let fast = clock.now - start < timing.fastWindow
+                try? await Task.sleep(for: fast ? timing.fast : timing.slow)
+                guard let self, !Task.isCancelled else { return }
+                if self.modelState == .hazir {
+                    self.modelWatchTask = nil
+                    return
+                }
+                await self.refreshSystemStatus()
+            }
+        }
+    }
+
     private func applyModelHealth(_ status: SystemHealthStatus) {
+        defer {
+            if modelState == .hazir {
+                modelWatchTask?.cancel()
+                modelWatchTask = nil
+            } else {
+                ensureModelWatch()
+            }
+        }
         if status.omlx {
             modelStartRequestedAt = nil
             modelState = .hazir
@@ -337,7 +373,9 @@ public final class SessionStore {
     }
 
     public func recordingFailed(_ error: Error) {
-        if let voice = error as? VoiceError, voice == .permissionDenied {
+        if let voice = error as? VoiceError, voice == .permissionPending {
+            statusNotice = "Mikrofon izni isteniyor…"
+        } else if let voice = error as? VoiceError, voice == .permissionDenied {
             statusNotice = "Mikrofon izni yok"
         } else {
             statusNotice = "Ses kaydı başlatılamadı"
@@ -642,10 +680,18 @@ public final class SessionStore {
             guard istek == activeRequestID,
                   !isCancelingActiveTask,
                   !closedRequestIDs.contains(istek),
-                  !consumedApprovalIDs.contains(soru),
-                  pendingApproval == nil else {
+                  !consumedApprovalIDs.contains(soru) else {
                 Self.logger.warning("session_approval_rejected reason=invalid_or_stacked")
                 return
+            }
+            if let old = pendingApproval {
+                // Süresi dolmuş kart hâlâ görünüyorsa aynı görevin yeni onayı onun yerini alır.
+                guard old.istek == istek, !old.isSubmitting,
+                      ApprovalCountdown(receivedAt: old.receivedAt).expired(at: clock()) else {
+                    Self.logger.warning("session_approval_rejected reason=invalid_or_stacked")
+                    return
+                }
+                consumedApprovalIDs.insert(old.soru)
             }
             pendingApproval = PendingApproval(istek: istek, soru: soru, baslik: baslik, ayrinti: ayrinti, receivedAt: clock())
             if let idx = turnIndex(for: istek) {
@@ -819,6 +865,8 @@ public final class SessionStore {
         isLoadingToday = false
         modelPollTask?.cancel()
         modelPollTask = nil
+        modelWatchTask?.cancel()
+        modelWatchTask = nil
 
         if let ready = lastReadyAt, Date().timeIntervalSince(ready) > 120 {
             autoReconnectUsed = false
@@ -826,6 +874,7 @@ public final class SessionStore {
         if !autoReconnectUsed {
             autoReconnectUsed = true
             Self.logger.notice("session_auto_reconnect")
+            lastReadyAt = nil  // Yeni süreç ilk olayını almadan çökerse bütçe yeniden kazanılmaz.
             connectionState = .connecting
             Task { [weak self] in await self?.connect() }
             return
@@ -836,6 +885,8 @@ public final class SessionStore {
     private func stopCurrentTransport(markDisconnected: Bool) async {
         modelPollTask?.cancel()
         modelPollTask = nil
+        modelWatchTask?.cancel()
+        modelWatchTask = nil
         listenerTask?.cancel()
         listenerTask = nil
         if let transport = activeTransport {

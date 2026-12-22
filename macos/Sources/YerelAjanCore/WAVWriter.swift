@@ -18,5 +18,6 @@ public enum WAVWriter {
 
 public enum VoiceError: Error, Equatable, Sendable {
     case permissionDenied
+    case permissionPending
     case engineFailure
 }

@@ -174,7 +174,7 @@ public enum StdioDecoder {
                 kanit: kanit,
                 sure: sure,
                 ekranSonucu: ekranSonucu,
-                hassas: (object["hassas"] as? Bool) ?? false
+                hassas: (object["hassas"] as? Bool) ?? true  // alan yoksa gizli say (fail-closed)
             ))
 
         case "gecmis":

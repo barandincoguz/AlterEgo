@@ -39,7 +39,7 @@ final class VoiceRecorder {
             break
         case .notDetermined:
             AVCaptureDevice.requestAccess(for: .audio) { _ in }
-            throw VoiceError.permissionDenied
+            throw VoiceError.permissionPending
         default:
             throw VoiceError.permissionDenied
         }

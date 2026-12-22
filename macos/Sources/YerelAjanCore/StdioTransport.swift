@@ -58,6 +58,23 @@ final class StderrLogTail: @unchecked Sendable {
     init(url: URL = StderrLogTail.defaultURL, maxLines: Int = 200) {
         self.url = url
         self.maxLines = maxLines
+        // Yeniden bağlanmada önceki sürecin (çökme) kaydı silinmesin.
+        if let old = try? String(contentsOf: url, encoding: .utf8) {
+            var prev = old.components(separatedBy: "\n")
+            if prev.last == "" { prev.removeLast() }
+            lines = Array(prev.suffix(maxLines))
+        }
+    }
+
+    /// Süreç kapanınca yarım kalan son satırı da yazar.
+    func close() {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !partial.isEmpty else { return }
+        lines.append(partial)
+        partial = ""
+        if lines.count > maxLines { lines.removeFirst(lines.count - maxLines) }
+        write()
     }
 
     func append(_ data: Data) {
@@ -190,6 +207,7 @@ public actor SubprocessStdioTransport: StdioTransportProtocol {
             let chunk = handle.availableData
             if chunk.isEmpty {
                 handle.readabilityHandler = nil
+                tail.close()
             } else {
                 tail.append(chunk)
             }

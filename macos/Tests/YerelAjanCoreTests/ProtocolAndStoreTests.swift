@@ -427,6 +427,86 @@ struct SessionStoreTests {
         #expect(await waitUntil { store.modelState == .hazir })
         #expect(store.canSendMessage)
     }
+    @Test("Pencere olmadan model yoklaması baslatiliyor -> hazir durumuna götürür ve hazır olunca durur")
+    @MainActor func modelWatchPollsWithoutWindow() async {
+        let mock = MockStdioTransport()
+        let store = SessionStore { mock }
+        store.modelWatchTiming = (fast: .milliseconds(20), fastWindow: .seconds(10), slow: .milliseconds(200))
+        await store.connect()
+        await mock.emit(.event(.gecmis(istek: "init-1", veriler: [], ozel: false)))
+        #expect(await waitUntil { store.connectionState.isReady })
+        await mock.emit(.event(status(omlx: false, surec: true)))
+        #expect(await waitUntil { store.modelState == .baslatiliyor })
+        func durumSayisi() async -> Int {
+            await mock.recordedCommands().filter { $0.typeLabel == "sistem_durumu" }.count
+        }
+        let baslangic = await durumSayisi()
+        var artti = false
+        for _ in 0..<150 where !artti {
+            try? await Task.sleep(for: .milliseconds(10))
+            artti = await durumSayisi() >= baslangic + 2
+        }
+        #expect(artti)  // kimse refreshSystemStatus çağırmadan yoklama kendiliğinden döndü
+        await mock.emit(.event(status(omlx: true, surec: true)))
+        #expect(await waitUntil { store.modelState == .hazir })
+        try? await Task.sleep(for: .milliseconds(100))
+        let sonra = await durumSayisi()
+        try? await Task.sleep(for: .milliseconds(150))
+        #expect(await durumSayisi() == sonra)
+    }
+
+    @Test("Çökme -> yeniden bağlanma -> ilk olaydan önce yeni çökme: ikinci otomatik deneme yok")
+    func noSecondAutoReconnectAfterLongUptime() async {
+        let first = MockStdioTransport()
+        let second = MockStdioTransport()
+        let third = MockStdioTransport()
+        let box = LockedTransportQueue([first, second, third])
+        let store = await MainActor.run { SessionStore { box.next() } }
+        await store.connect()
+        await first.emit(.event(.gecmis(istek: "g1", veriler: [], ozel: false)))
+        #expect(await waitUntil { store.connectionState.isReady })
+        await MainActor.run { store.lastReadyAt = Date().addingTimeInterval(-300) }  // uzun sağlıklı çalışma
+        await first.finishStream(exitCode: 9)
+        #expect(await waitUntil { box.taken == 2 })
+        for _ in 0..<150 where await second.startCount == 0 { try? await Task.sleep(for: .milliseconds(10)) }
+        await second.finishStream(exitCode: 9)  // ilk olayını almadan çöktü
+        let disconnected = await waitUntil {
+            if case .disconnected = store.connectionState { return true }
+            return false
+        }
+        #expect(disconnected)
+        try? await Task.sleep(for: .milliseconds(100))
+        #expect(box.taken == 2)
+    }
+
+    @Test("Süresi dolmuş onay kartı aynı görevin yeni onayıyla değişir; süresi dolmamış olan değişmez")
+    @MainActor func expiredApprovalIsReplaced() async {
+        let (store, mock) = await makeConnectedStore()
+        let t0 = Date()
+        store.clock = { t0 }
+        _ = await store.sendMessage("görev")
+        guard case .sohbet(let reqID, _) = await mock.recordedCommands().last else { return }
+        await mock.emit(.event(.basladi(istek: reqID)))
+        await mock.emit(.event(.onay(istek: reqID, soru: "s1", baslik: "A", ayrinti: "x")))
+        #expect(await waitUntil { store.pendingApproval?.soru == "s1" })
+        await mock.emit(.event(.onay(istek: reqID, soru: "s2", baslik: "B", ayrinti: "x")))
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(store.pendingApproval?.soru == "s1")
+        let t1 = t0.addingTimeInterval(121)
+        store.clock = { t1 }
+        await mock.emit(.event(.onay(istek: reqID, soru: "s2", baslik: "B", ayrinti: "x")))
+        #expect(await waitUntil { store.pendingApproval?.soru == "s2" })
+    }
+
+    @Test("Mikrofon izni sorulurken 'isteniyor' gösterilir")
+    @MainActor func micPermissionPendingNotice() async {
+        let (store, _) = await makeConnectedStore()
+        store.recordingFailed(VoiceError.permissionPending)
+        #expect(store.statusNotice == "Mikrofon izni isteniyor…")
+        store.recordingFailed(VoiceError.permissionDenied)
+        #expect(store.statusNotice == "Mikrofon izni yok")
+    }
+
     @Test @MainActor func voiceWhileBusyGoesToDraft() async {
         let (store, mock) = await makeConnectedStore()
         _ = await store.sendMessage("uzun görev")
@@ -529,6 +609,25 @@ struct StderrLogTests {
     }
 }
 
+@Suite("Backend stderr log (devam)")
+struct StderrLogAppendTests {
+    @Test("Yeniden bağlanmada önceki kayıt silinmez; kapanışta yarım satır yazılır")
+    func appendsAcrossReconnects() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ya-log-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("ui-backend.log")
+        let first = StderrLogTail(url: url, maxLines: 5)
+        first.append(Data("cokme izi\n".utf8))
+        let second = StderrLogTail(url: url, maxLines: 5)
+        second.append(Data("yeni 1\nyarım".utf8))
+        second.close()
+        let text = try String(contentsOf: url, encoding: .utf8)
+        #expect(text == "cokme izi\nyeni 1\nyarım\n")
+        let perms = try FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? Int
+        #expect(perms == 0o600)
+    }
+}
+
 @Suite("Archive integration")
 struct ArchiveStoreTests {
     private func makeStore(_ dir: URL) async -> (SessionStore, MockStdioTransport, ConversationArchive) {
@@ -611,6 +710,6 @@ struct TodayCodecTests {
         let sonuc = Data("{\"tur\":\"sonuc\",\"istek\":\"r\",\"durum\":\"yanit\",\"hassas\":true}".utf8)
         #expect(StdioDecoder.decode(lineData: sonuc) == .event(.sonuc(istek: "r", gorev: nil, durum: "yanit", yanit: "", kanit: nil, sure: nil, ekranSonucu: nil, hassas: true)))
         let eski = Data("{\"tur\":\"sonuc\",\"istek\":\"r\",\"durum\":\"yanit\"}".utf8)
-        #expect(StdioDecoder.decode(lineData: eski) == .event(.sonuc(istek: "r", gorev: nil, durum: "yanit", yanit: "", kanit: nil, sure: nil, ekranSonucu: nil)))
+        #expect(StdioDecoder.decode(lineData: eski) == .event(.sonuc(istek: "r", gorev: nil, durum: "yanit", yanit: "", kanit: nil, sure: nil, ekranSonucu: nil, hassas: true)))
     }
 }

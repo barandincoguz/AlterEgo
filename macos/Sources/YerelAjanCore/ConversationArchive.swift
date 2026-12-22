@@ -101,8 +101,15 @@ public final class ConversationArchive: @unchecked Sendable {
     }
 
     private func jsonFiles() -> [URL] {
-        let items = (try? fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
-        return items.filter { $0.pathExtension == "json" && !$0.lastPathComponent.hasPrefix(".") }
+        let keys: [URLResourceKey] = [.contentModificationDateKey, .isRegularFileKey, .isSymbolicLinkKey]
+        let items = (try? fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: keys)) ?? []
+        return items.filter { url in
+            guard url.pathExtension == "json",
+                  UUID(uuidString: url.deletingPathExtension().lastPathComponent) != nil,
+                  let v = try? url.resourceValues(forKeys: Set(keys)),
+                  v.isRegularFile == true, v.isSymbolicLink != true else { return false }
+            return true
+        }
     }
 
     private func read(_ url: URL) -> StoredConversation? {
