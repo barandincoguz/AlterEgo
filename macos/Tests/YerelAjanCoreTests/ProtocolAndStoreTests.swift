@@ -427,6 +427,45 @@ struct SessionStoreTests {
         #expect(await waitUntil { store.modelState == .hazir })
         #expect(store.canSendMessage)
     }
+    @Test @MainActor func voiceWhileBusyGoesToDraft() async {
+        let (store, mock) = await makeConnectedStore()
+        _ = await store.sendMessage("uzun görev")
+        #expect(store.isBusy)
+        await store.submitVoice(fileURL: URL(fileURLWithPath: "/tmp/ses-yok.wav"))
+        let cmds = await mock.recordedCommands()
+        guard case .ses(let reqID, let dosya)? = cmds.last else {
+            Issue.record("ses komutu beklenirdi")
+            return
+        }
+        #expect(dosya == "/tmp/ses-yok.wav")
+        await mock.emit(.event(.sesMetin(istek: reqID, metin: "saat kaç")))
+        #expect(await waitUntil { store.voiceDraft == "saat kaç" })
+        #expect(store.statusNotice == "Görev sürüyor")
+        let sohbet = await mock.recordedCommands().filter { if case .sohbet = $0 { return true }; return false }.count
+        #expect(sohbet == 1)
+    }
+
+    @Test @MainActor func voiceWhenIdleSendsMessage() async {
+        let (store, mock) = await makeConnectedStore()
+        await mock.emit(.event(.sesMetin(istek: "ses-x", metin: "saat kaç")))
+        #expect(await waitUntil { store.isBusy })
+        let cmds = await mock.recordedCommands()
+        guard case .sohbet(_, let metin)? = cmds.last else {
+            Issue.record("sohbet beklenirdi")
+            return
+        }
+        #expect(metin == "saat kaç")
+        #expect(store.voiceDraft == nil)
+    }
+
+    @Test @MainActor func micPermissionDeniedShowsNotice() async {
+        let (store, _) = await makeConnectedStore()
+        store.recordingFailed(VoiceError.permissionDenied)
+        #expect(store.statusNotice == "Mikrofon izni yok")
+        store.recordingFailed(VoiceError.engineFailure)
+        #expect(store.statusNotice == "Ses kaydı başlatılamadı")
+    }
+
 }
 
 private final class LockedTransportQueue: @unchecked Sendable {

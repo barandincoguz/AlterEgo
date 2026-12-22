@@ -1316,3 +1316,69 @@ def test_istemci_args_overlay():
     a = B._istemci_args(1, "Safari", True)
     assert a[a.index("--target-app") + 1] == "Safari"
     assert a[a.index("--interrupt-on-input") + 1] == "yes"
+
+
+def _ses_kopru(monkeypatch, tmp_path):
+    import io
+    import threading
+    from types import SimpleNamespace
+    from yerelajan import ayar, stdio
+    monkeypatch.setattr(ayar, "EV", tmp_path)
+    monkeypatch.setattr(stdio, "kur_ajan", lambda *a: SimpleNamespace(gecmis=[], bekle=lambda: None))
+    k = stdio.Kopru(io.StringIO())
+    return k, threading
+
+
+def _ses_olaylar(k, tur, bekle=3.0):
+    import json
+    import time
+    son = time.time() + bekle
+    while time.time() < son:
+        with k.kilit:
+            ol = [json.loads(s) for s in k.cikis.getvalue().splitlines()]
+        if any(o["tur"] == tur for o in ol):
+            return ol
+        time.sleep(0.02)
+    return ol
+
+
+def test_stdio_ses_gorev_surerken_calisir(monkeypatch, tmp_path):
+    from yerelajan.araclar import medya
+    k, _ = _ses_kopru(monkeypatch, tmp_path)
+    (tmp_path / "tmp").mkdir()
+    dosya = tmp_path / "tmp" / "ses-abc.wav"
+    dosya.write_bytes(b"RIFF")
+    monkeypatch.setattr(medya, "transkript", lambda p, dil=None: "merhaba")
+    k.istek = "gorev1"
+    k.al({"tur": "ses", "istek": "s1", "dosya": str(dosya)})
+    ol = _ses_olaylar(k, "ses_metin")
+    m = [o for o in ol if o["tur"] == "ses_metin"]
+    assert m and m[0]["metin"] == "merhaba" and m[0]["istek"] == "s1"
+    assert not any(o["tur"] == "hata" for o in ol)
+    import time
+    for _ in range(100):
+        if not dosya.exists():
+            break
+        time.sleep(0.02)
+    assert not dosya.exists()
+
+
+def test_stdio_ses_disaridaki_dosyayi_reddeder(monkeypatch, tmp_path):
+    from yerelajan.araclar import medya
+    k, _ = _ses_kopru(monkeypatch, tmp_path)
+    (tmp_path / "tmp").mkdir()
+    cagri = []
+    monkeypatch.setattr(medya, "transkript", lambda p, dil=None: cagri.append(p) or "x")
+    dis = tmp_path / "x.wav"
+    dis.write_bytes(b"RIFF")
+    kotu_ad = tmp_path / "tmp" / "baska.wav"
+    kotu_ad.write_bytes(b"RIFF")
+    link = tmp_path / "tmp" / "ses-link.wav"
+    link.symlink_to(dis)
+    for yol in ("/tmp/x.wav", str(dis), str(kotu_ad), str(link), 5):
+        k.cikis.truncate(0)
+        k.cikis.seek(0)
+        k.al({"tur": "ses", "istek": "s2", "dosya": yol})
+        ol = _ses_olaylar(k, "hata")
+        assert [o["kod"] for o in ol if o["tur"] == "hata"] == ["ses_yolu"], yol
+    assert not cagri and dis.exists() and kotu_ad.exists()

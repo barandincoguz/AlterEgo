@@ -247,6 +247,9 @@ public enum StdioDecoder {
                 )
             ))
 
+        case "ses_metin":
+            return .event(.sesMetin(istek: istek, metin: (object["metin"] as? String) ?? ""))
+
         case "hata":
             let kod = (object["kod"] as? String) ?? "bilinmeyen"
             return .event(.hata(istek: istek, kod: kod))

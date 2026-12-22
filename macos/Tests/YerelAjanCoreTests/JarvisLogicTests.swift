@@ -3,6 +3,29 @@ import Testing
 @testable import YerelAjanCore
 
 @Suite struct JarvisLogicTests {
+    @Test func wavHeader() {
+        let h = WAVWriter.header(sampleRate: 16000, channels: 1, bitsPerSample: 16, dataBytes: 3200)
+        #expect(h.count == 44)
+        #expect(String(decoding: h[0..<4], as: UTF8.self) == "RIFF")
+        #expect(String(decoding: h[8..<12], as: UTF8.self) == "WAVE")
+        let rate = h[24..<28].enumerated().reduce(0) { $0 | Int($1.element) << (8 * $1.offset) }
+        #expect(rate == 16000)
+        let size = h[4..<8].enumerated().reduce(0) { $0 | Int($1.element) << (8 * $1.offset) }
+        #expect(size == 36 + 3200)
+    }
+
+    @Test func speechTextStripsMarkupAndCaps() {
+        #expect(SpeechText.prepare(markdown: "**Saat** 14:30") == "Saat 14:30")
+        #expect(SpeechText.prepare(markdown: "  \n ") == nil)
+        #expect(SpeechText.prepare(markdown: String(repeating: "a", count: 500))?.count == 300)
+    }
+
+    @Test func sesCommandAndEventCodec() throws {
+        let line = try ClientCommand.ses(istek: "s1", dosya: "/a/ses-1.wav").encodedLine()
+        let obj = try #require(try JSONSerialization.jsonObject(with: line) as? [String: String])
+        #expect(obj == ["tur": "ses", "istek": "s1", "dosya": "/a/ses-1.wav"])
+    }
+
     @Test func tapUnderThreshold() {
         var d = HoldDetector()
         d.press(at: 0)

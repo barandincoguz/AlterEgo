@@ -100,9 +100,24 @@ struct CommandBarView: View {
 
     @ViewState private var input = ""
     @FocusState private var focused: Bool
+    private let meter = VoiceMeter.shared
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.md) {
+            if meter.isRecording {
+                HStack(spacing: 3) {
+                    Image(systemName: "mic.fill").foregroundStyle(Color(nsColor: .systemRed))
+                    ForEach(Array(meter.levels.enumerated()), id: \.offset) { _, level in
+                        Capsule()
+                            .fill(Color.accentColor)
+                            .frame(width: 4, height: 4 + CGFloat(level) * 24)
+                    }
+                    Spacer()
+                    Text("Dinleniyor…").font(.caption).foregroundStyle(Color.secondary)
+                }
+                .frame(height: 32)
+                .accessibilityLabel("Ses kaydı sürüyor")
+            }
             HStack(spacing: Spacing.sm) {
                 Image(systemName: "sparkle")
                     .foregroundStyle(Color.secondary)
@@ -172,9 +187,17 @@ struct CommandBarView: View {
                 .strokeBorder(Color(nsColor: .separatorColor).opacity(0.6), lineWidth: 1)
         )
         .onExitCommand(perform: onClose)
-        .onAppear { focused = true }
+        .onAppear { focused = true; takeDraft() }
+        .onChange(of: store.voiceDraft) { _, _ in takeDraft() }
         .onReceive(NotificationCenter.default.publisher(for: .commandBarDidShow)) { _ in
             focused = true
+        }
+    }
+
+    private func takeDraft() {
+        if let draft = store.voiceDraft {
+            input = draft
+            store.voiceDraft = nil
         }
     }
 

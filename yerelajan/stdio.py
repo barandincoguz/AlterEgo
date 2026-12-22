@@ -1,6 +1,7 @@
 """Yerel arayüzün başlattığı sürece özel JSON Lines. Port, kalıcı geçmiş veya otomatik onay yok."""
 import json
 import os
+from pathlib import Path
 import re
 import subprocess
 import sys
@@ -58,6 +59,17 @@ def _sistem_durumu():
         "whisper": ayar.WHISPER.exists() and ayar.WHISPER_MODEL.exists(),
         "google": google_durum,
     }
+
+
+def _ses_yolu(ham):
+    """Yalnız ayar.EV/tmp altındaki ses-*.wav dosyası; sembolik bağlar çözülür."""
+    if not isinstance(ham, str) or not ham:
+        return None
+    try:
+        yol = Path(ham).resolve()
+        return yol if yol.parent == (ayar.EV / "tmp").resolve() and re.fullmatch(r"ses-.+\.wav", yol.name) else None
+    except (OSError, ValueError, RuntimeError):
+        return None
 
 
 class Kopru(Sessiz):
@@ -127,10 +139,36 @@ class Kopru(Sessiz):
                            hassas=bool(getattr(self.ajan, "ozel", False)))
                 self.istek = None
 
+    def _ses(self, g, k_istek):
+        yol = _ses_yolu(g.get("dosya"))
+        if yol is None:
+            self.yayin("hata", istek=k_istek, kod="ses_yolu")
+            return
+        threading.Thread(target=self._ses_yaz, args=(yol, k_istek), daemon=True).start()
+
+    def _ses_yaz(self, yol, k_istek):
+        try:
+            from .araclar import medya
+            metin = medya.transkript(yol, "tr")
+            self.yayin("ses_metin", istek=k_istek, metin=str(metin or "").strip())
+        except Exception:
+            self.yayin("hata", istek=k_istek, kod="ses_hatasi")
+        finally:
+            try:
+                yol.unlink()
+            except OSError:
+                pass
+
+    _YAN_KANAL = {"ses": _ses}
+
     def al(self, g):
         with self.bekle:
             tur = g.get("tur")
             k_istek = _kimlik(g)
+            yan = self._YAN_KANAL.get(tur) if isinstance(tur, str) else None
+            if yan:
+                yan(self, g, k_istek)
+                return
             if tur == "onay" and self.soru and g.get("istek") == self.istek and g.get("soru") == self.soru and self.karar is None:
                 self.karar = g.get("kabul") is True
                 self.bekle.notify_all()

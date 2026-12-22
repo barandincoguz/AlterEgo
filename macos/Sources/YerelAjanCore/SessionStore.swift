@@ -18,6 +18,8 @@ public final class SessionStore {
     public var freefallState: FreefallIndicatorState = .idle
     public var statusNotice: String?
     public private(set) var modelState: ModelState = .hazir
+    /// Görev sürerken ya da model kapalıyken gelen sesli komutun yazıya dökülmüş hali.
+    public var voiceDraft: String?
 
     // Memory pane state
     public var memoryQuery: String = ""
@@ -54,6 +56,7 @@ public final class SessionStore {
     private var closedRequestIDs: Set<String> = []
     private var consumedApprovalIDs: Set<String> = []
     private var pendingUtilityRequests: [String: String] = [:]
+    private var pendingVoiceRequests: Set<String> = []
 
     public var isBusy: Bool {
         activeRequestID != nil || pendingSubmissionRequestID != nil
@@ -196,6 +199,48 @@ public final class SessionStore {
             pendingSubmissionPrompt = nil
             statusNotice = "İstek arka plana iletilemedi."
             return false
+        }
+    }
+
+    public func submitVoice(fileURL: URL) async {
+        guard let transport = activeTransport, connectionState.isReady else {
+            try? FileManager.default.removeItem(at: fileURL)
+            statusNotice = "Bağlantı yok"
+            return
+        }
+        let reqID = makeRequestID(prefix: "ses")
+        pendingVoiceRequests.insert(reqID)
+        statusNotice = "Ses yazıya dökülüyor…"
+        do {
+            try await transport.send(.ses(istek: reqID, dosya: fileURL.path))
+        } catch {
+            pendingVoiceRequests.remove(reqID)
+            try? FileManager.default.removeItem(at: fileURL)
+            statusNotice = "Ses arka plana iletilemedi."
+        }
+    }
+
+    public func recordingFailed(_ error: Error) {
+        if let voice = error as? VoiceError, voice == .permissionDenied {
+            statusNotice = "Mikrofon izni yok"
+        } else {
+            statusNotice = "Ses kaydı başlatılamadı"
+        }
+    }
+
+    private func handleVoiceText(istek: String, metin: String) async {
+        pendingVoiceRequests.remove(istek)
+        let text = metin.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else {
+            statusNotice = "Ses anlaşılamadı"
+            return
+        }
+        if canSendMessage {
+            voiceDraft = nil
+            await sendMessage(text)
+        } else {
+            voiceDraft = text
+            statusNotice = modelState == .hazir ? "Görev sürüyor" : "Model kapalı"
         }
     }
 
@@ -590,7 +635,11 @@ public final class SessionStore {
             systemHealth = status
             applyModelHealth(status)
 
+        case .sesMetin(let istek, let metin):
+            await handleVoiceText(istek: istek, metin: metin)
+
         case .hata(let istek, let kod):
+            pendingVoiceRequests.remove(istek)
             if pendingUtilityRequests.removeValue(forKey: istek) == "model_baslat" {
                 modelStartRequestedAt = nil
                 modelState = .kapali
@@ -709,6 +758,8 @@ public final class SessionStore {
             return "Protokol satırı ayrıştırılamadı."
         case "model_baslatilamadi":
             return "Model başlatılamadı."
+        case "ses_yolu", "ses_hatasi":
+            return "Ses yazıya dökülemedi."
         default:
             return "Arka plan hatası: \(kod)"
         }

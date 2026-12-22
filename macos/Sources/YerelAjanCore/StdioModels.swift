@@ -11,6 +11,7 @@ public enum ClientCommand: Sendable, Equatable {
     case yeni(istek: String)
     case sistemDurumu(istek: String)
     case modelBaslat(istek: String)
+    case ses(istek: String, dosya: String)
 
     public var requestID: String {
         switch self {
@@ -23,7 +24,8 @@ public enum ClientCommand: Sendable, Equatable {
              .hafizaGuncelle(let istek, _, _, _, _),
              .yeni(let istek),
              .sistemDurumu(let istek),
-             .modelBaslat(let istek):
+             .modelBaslat(let istek),
+             .ses(let istek, _):
             return istek
         }
     }
@@ -40,6 +42,7 @@ public enum ClientCommand: Sendable, Equatable {
         case .yeni: return "yeni"
         case .sistemDurumu: return "sistem_durumu"
         case .modelBaslat: return "model_baslat"
+        case .ses: return "ses"
         }
     }
 
@@ -73,6 +76,8 @@ public enum ClientCommand: Sendable, Equatable {
             payload = ["tur": "sistem_durumu", "istek": istek]
         case .modelBaslat(let istek):
             payload = ["tur": "model_baslat", "istek": istek]
+        case .ses(let istek, let dosya):
+            payload = ["tur": "ses", "istek": istek, "dosya": dosya]
         }
         var data = try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
         data.append(0x0A)
@@ -181,6 +186,7 @@ public enum ServerEvent: Sendable, Equatable {
     case hafizaSonuc(istek: String, result: MemoryMutationResult)
     case yeni(istek: String)
     case sistemDurumu(istek: String, status: SystemHealthStatus)
+    case sesMetin(istek: String, metin: String)
     case hata(istek: String, kod: String)
 
     public var requestID: String {
@@ -198,6 +204,7 @@ public enum ServerEvent: Sendable, Equatable {
              .hafizaSonuc(let istek, _),
              .yeni(let istek),
              .sistemDurumu(let istek, _),
+             .sesMetin(let istek, _),
              .hata(let istek, _):
             return istek
         }
@@ -218,6 +225,7 @@ public enum ServerEvent: Sendable, Equatable {
         case .hafizaSonuc: return "hafiza_sonuc"
         case .yeni: return "yeni"
         case .sistemDurumu: return "sistem_durumu"
+        case .sesMetin: return "ses_metin"
         case .hata: return "hata"
         }
     }

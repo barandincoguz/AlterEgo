@@ -40,6 +40,9 @@ final class AppLifecycleDelegate: NSObject, NSApplicationDelegate {
     private var holdDetector = HoldDetector()
     private var holdTimer: Timer?
     private let holdClock = ProcessInfo.processInfo
+    private let recorder = VoiceRecorder()
+    private var seenRunning: Set<String> = []
+    private var spokenTurnID: String?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         signal(SIGPIPE, SIG_IGN)
@@ -49,6 +52,7 @@ final class AppLifecycleDelegate: NSObject, NSApplicationDelegate {
             NSApp.activate(ignoringOtherApps: true)
         }
         setUpCommandBar()
+        trackSpokenReplies()
         // Bağlantı pencereden bağımsızdır: pencere açılmasa da arka plan süreci kurulur.
         Task { @MainActor in
             await AppModel.store.connect()
@@ -70,6 +74,7 @@ final class AppLifecycleDelegate: NSObject, NSApplicationDelegate {
 
     @MainActor
     private func hotKeyPressed() {
+        Speaker.shared.stop()
         holdDetector.press(at: holdClock.systemUptime)
         holdTimer?.invalidate()
         holdTimer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] _ in
@@ -93,8 +98,46 @@ final class AppLifecycleDelegate: NSObject, NSApplicationDelegate {
     private func handle(_ gesture: HotKeyGesture) {
         switch gesture {
         case .tap: commandBar?.toggle()
-        case .holdBegan, .holdEnded: break // Task 9: sesli komut
+        case .holdBegan:
+            holdTimer?.invalidate()
+            holdTimer = nil
+            commandBar?.show()
+            do {
+                try recorder.start()
+            } catch {
+                AppModel.store.recordingFailed(error)
+            }
+        case .holdEnded:
+            if let url = recorder.stop() {
+                Task { @MainActor in await AppModel.store.submitVoice(fileURL: url) }
+            }
         }
+    }
+
+    @MainActor
+    private func trackSpokenReplies() {
+        let store = AppModel.store
+        withObservationTracking {
+            _ = store.turns.last?.status
+            _ = store.turns.last?.finalResponse
+        } onChange: { [weak self] in
+            Task { @MainActor in
+                self?.speakLatestIfNeeded()
+                self?.trackSpokenReplies()
+            }
+        }
+    }
+
+    @MainActor
+    private func speakLatestIfNeeded() {
+        guard let turn = AppModel.store.turns.last else { return }
+        if turn.status == .running || turn.status == .waitingApproval || turn.status == .canceling {
+            seenRunning.insert(turn.id)
+            return
+        }
+        guard seenRunning.contains(turn.id), spokenTurnID != turn.id, !turn.finalResponse.isEmpty else { return }
+        spokenTurnID = turn.id
+        if Speaker.isEnabled { Speaker.shared.speak(markdown: turn.finalResponse) }
     }
 
     @MainActor
@@ -256,6 +299,7 @@ struct QuickCompanionPopover: View {
 
     @Environment(\.openWindow) private var openWindow
     @ViewState private var quickText: String = ""
+    @AppStorage(Speaker.defaultsKey) private var spokenReplies = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.md) {
@@ -342,6 +386,13 @@ struct QuickCompanionPopover: View {
             }
 
             Divider()
+
+            Toggle("Sesli yanıt", isOn: $spokenReplies)
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                .onChange(of: spokenReplies) { _, on in
+                    if !on { Speaker.shared.stop() }
+                }
 
             HStack {
                 Button("Ana Pencereyi Aç") {
