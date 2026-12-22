@@ -1,0 +1,23 @@
+#!/bin/bash
+# Gözetimsiz test: ön kontroller → birim testleri → uçtan uca senaryolar → rapor + bildirim.
+# Tüm onaylar reddedilir; Google sahte sunucu; ekran yalnız FixtureApp (arka plan). Mac uyumaz (caffeinate).
+DIR="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$DIR"
+TUR="${1:-2}"
+LOG="$DIR/tests/sonuclar/gece-$(date +%Y%m%d-%H%M%S).log"
+mkdir -p "$DIR/tests/sonuclar"
+{
+  echo "== ön kontrol"
+  "$DIR/bin/ajan" durum || true
+  pmset -g batt | head -2
+  echo "== birim testleri"
+  "$DIR/.venv/bin/python" -I -m pytest "$DIR/tests/test_birim.py" -q -p no:cacheprovider 2>&1 | tail -3
+  BIRIM=${PIPESTATUS[0]}
+  echo "== uçtan uca ($TUR tur)"
+  "$DIR/.venv/bin/python" -I "$DIR/tests/e2e.py" --tekrar "$TUR" 2>&1 | grep -v "Warning\|warnings.warn"
+  E2E=${PIPESTATUS[0]}
+  echo "== bitti: birim=$BIRIM e2e=$E2E"
+} 2>&1 | caffeinate -dimsu tee "$LOG"
+OZET=$(grep -h "Sonuç:" "$LOG" | tail -1 | sed 's/\*//g')
+osascript -e "display notification \"$OZET\" with title \"Yerel Ajan · gece testi\"" 2>/dev/null
+echo "Kayıt: $LOG"

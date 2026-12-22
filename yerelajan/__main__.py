@@ -1,0 +1,234 @@
+"""ajan — terminal (sohbet ya da tek istek), Raycast/kısayol penceresi, zamanlanmış görev, kurulum ve durum."""
+import argparse, json, os, signal, subprocess, sys, threading, time
+from pathlib import Path
+from . import ayar
+
+DIM, KALIN, SARI, YESIL, KIRMIZI, SIFIR = "\033[2m", "\033[1m", "\033[33m", "\033[32m", "\033[31m", "\033[0m"
+
+
+class TerminalUI:
+    def __init__(self, renk=True):
+        self.r = renk and sys.stdout.isatty()
+        self.yaziyor = False
+
+    def _c(self, kod, s):
+        return f"{kod}{s}{SIFIR}" if self.r else s
+
+    def durum(self, s):
+        print(self._c(DIM, "   " + s), flush=True)
+
+    def dusunuyor(self, p):
+        pass
+
+    def akis(self, s):
+        if not self.yaziyor:
+            self.yaziyor = True
+            sys.stdout.write("\n")
+        sys.stdout.write(s)
+        sys.stdout.flush()
+
+    def arac(self, ad, args):
+        ozet = ", ".join(f"{k}={str(v)[:60]!r}" for k, v in list(args.items())[:3])
+        if self.yaziyor:
+            sys.stdout.write("\n")
+            self.yaziyor = False
+        print(self._c(DIM, f" → {ad}({ozet})"), end="", flush=True)
+
+    def arac_sonuc(self, ad, ok, dog, sure):
+        isaret = self._c(YESIL, "✓") if ok and dog is not False else self._c(SARI, "?") if ok else self._c(KIRMIZI, "✗")
+        print(f" {isaret}{self._c(DIM, f' {sure:.1f}s')}", flush=True)
+
+    def bitti(self):
+        if self.yaziyor:
+            sys.stdout.write("\n")
+        self.yaziyor = False
+
+
+class ToplaUI(TerminalUI):
+    """Raycast/zamanlı: çıktıyı toplar."""
+
+    def __init__(self):
+        super().__init__(renk=False)
+        self.metin = []
+
+    def akis(self, s):
+        self.metin.append(s)
+
+    def arac(self, ad, args):
+        pass
+
+    def arac_sonuc(self, *a):
+        pass
+
+    def durum(self, s):
+        pass
+
+
+def kur_ajan(mod, ui, sorucu):
+    from .llm import LLM
+    from .izin import Izin
+    from .hafiza import Hafiza
+    from .ajan import Ajan
+    llm = LLM()
+    hafiza = Hafiza(llm)
+    return Ajan(llm, Izin(sorucu), hafiza, mod=mod, arayuz=ui)
+
+
+def oturum_yukle(a):
+    p = ayar.EV / "oturum.json"
+    try:
+        d = json.loads(p.read_text())
+        if time.time() - d["zaman"] < 900:
+            a.gecmis = d["gecmis"][-12:]
+            a.oturum_gruplar = set(d.get("gruplar", []))
+    except Exception:
+        pass
+
+
+def oturum_kaydet(a):
+    (ayar.EV / "oturum.json").write_text(json.dumps({"zaman": time.time(), "gecmis": a.gecmis[-12:],
+                                                      "gruplar": sorted(a.oturum_gruplar)}, ensure_ascii=False))
+
+
+def calistir_kesilebilir(a, istek):
+    """Ctrl-C görevi durdurur (bilgisayar kontrolü dahil), programı değil."""
+    sonuc = {}
+    t = threading.Thread(target=lambda: sonuc.update(a.calistir(istek)), daemon=True)
+    t.start()
+    try:
+        while t.is_alive():
+            t.join(0.2)
+    except KeyboardInterrupt:
+        a.iptal.set()
+        a.llm.iptal.set()
+        print("\n⏹ durduruluyor…", flush=True)
+        t.join(15)
+    return sonuc
+
+
+def repl():
+    from .izin import TerminalSorucu
+    ui = TerminalUI()
+    a = kur_ajan("etkilesimli", ui, TerminalSorucu())
+    oturum_yukle(a)
+    print(f"{KALIN}Yerel Ajan{SIFIR} {DIM}· Ctrl-C görevi durdurur · /yeni yeni oturum · /cik çıkış{SIFIR}")
+    while True:
+        try:
+            istek = input(f"\n{KALIN}›{SIFIR} ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            break
+        if not istek:
+            continue
+        if istek in ("/cik", "/çık", "exit", "quit"):
+            break
+        if istek == "/yeni":
+            a.gecmis, a.oturum_gruplar = [], set()
+            print(DIM + "yeni oturum" + SIFIR)
+            continue
+        calistir_kesilebilir(a, istek)
+        oturum_kaydet(a)
+    a.bekle()
+
+
+def tek(istek, pencere=False):
+    from .izin import TerminalSorucu, PencereSorucu
+    ui = ToplaUI() if pencere else TerminalUI()
+    a = kur_ajan("pencere" if pencere else "etkilesimli", ui, PencereSorucu() if pencere else TerminalSorucu())
+    oturum_yukle(a)
+    s = calistir_kesilebilir(a, istek)
+    oturum_kaydet(a)
+    if pencere:
+        print(s.get("yanit", ""))
+    a.bekle()
+    return 0 if s.get("durum") == "tamam" else 1
+
+
+def zamanli(gid):
+    from .izin import PencereSorucu
+    from .araclar.mac import osa
+    k = json.loads((ayar.EV / "zamanli" / f"{gid}.json").read_text())
+    ui = ToplaUI()
+    a = kur_ajan("zamanli", ui, PencereSorucu(sure=120))
+    s = a.calistir(k["istek"])
+    a.bekle()
+    d = ayar.EV / "sonuclar"
+    d.mkdir(exist_ok=True)
+    yol = d / f"{time.strftime('%Y%m%d-%H%M')}-{gid}.md"
+    yol.write_text(f"# {k['istek']}\n\n{s['yanit']}\n", encoding="utf-8")
+    try:
+        osa('on run argv\ndisplay notification (item 2 of argv) with title (item 1 of argv)\nend run',
+            "Yerel Ajan · planlı görev", (s["yanit"] or "")[:200])
+    except Exception:
+        pass
+    if k.get("tarih"):
+        from .araclar.zamanla import zamanli_sil
+        from .baglam import Baglam
+        zamanli_sil(Baglam(izin=None, llm=None), gid)
+    return 0
+
+
+def durum():
+    import httpx
+    ok = lambda b: f"{YESIL}✓{SIFIR}" if b else f"{KIRMIZI}✗{SIFIR}"  # noqa: E731
+    try:
+        r = httpx.get(ayar.OMLX + "/models", headers={"Authorization": "Bearer " + ayar.anahtar()}, timeout=5)
+        print(ok(r.status_code == 200), "oMLX", ayar.OMLX, "·", ", ".join(m["id"].split(":")[-1] for m in r.json()["data"]))
+    except Exception as e:
+        print(ok(False), "oMLX:", type(e).__name__)
+    print(ok(ayar.FREEFALL_CLIENT.exists()), "Freefall istemcisi")
+    print(ok((ayar.ROOT / "bin/ocr").exists()), "Apple Vision OCR")
+    print(ok(ayar.WHISPER.exists() and ayar.WHISPER_MODEL.exists()), "Whisper")
+    from .araclar import google
+    print(ok(google.bagli_mi()), "Google (resmî MCP)", "" if google.bagli_mi() else "→ ajan google-bagla <Desktop OAuth JSON>")
+    print(ok(True), "Hafıza kasası:", ayar.ayarlar().get("hafiza_kasasi") or ayar.EV / "hafiza")
+
+
+def kur():
+    """Freefall istemcisini ve OCR aracını derler, Raycast komutunu yazar."""
+    app = ayar.FREEFALL / "app"
+    print("Freefall istemcisi derleniyor…")
+    subprocess.run(["swift", "build", "--product", "freefall-client"], cwd=app, check=True)
+    print("OCR aracı derleniyor…")
+    subprocess.run(["swiftc", "-O", "-o", str(ayar.ROOT / "bin/ocr"), str(ayar.ROOT / "yerelajan/ocr.swift")], check=True)
+    rc = ayar.ROOT / "raycast"
+    rc.mkdir(exist_ok=True)
+    (rc / "ajan.sh").write_text(f"""#!/bin/bash
+# @raycast.schemaVersion 1
+# @raycast.title Ajan
+# @raycast.mode fullOutput
+# @raycast.packageName Yerel Ajan
+# @raycast.icon 🤖
+# @raycast.argument1 {{ "type": "text", "placeholder": "Ne yapayım?" }}
+exec "{ayar.ROOT}/bin/ajan" --pencere "$1"
+""")
+    os.chmod(rc / "ajan.sh", 0o755)
+    print(f"Raycast: Ayarlar → Extensions → Script Commands → Add Directory → {rc}  (kısayol: ⌃Space)")
+
+
+def main():
+    p = argparse.ArgumentParser(prog="ajan", description="Yerel kişisel ajan")
+    p.add_argument("istek", nargs="*")
+    p.add_argument("--pencere", action="store_true", help="onaylar macOS penceresiyle (Raycast/kısayol)")
+    p.add_argument("--zamanli")
+    p.add_argument("--yeni", action="store_true", help="önceki oturumu devam ettirme")
+    a = p.parse_args()
+    if a.yeni:
+        (ayar.EV / "oturum.json").unlink(missing_ok=True)
+    if a.zamanli:
+        return zamanli(a.zamanli)
+    if a.istek[:1] == ["durum"]:
+        return durum()
+    if a.istek[:1] == ["kur"]:
+        return kur()
+    if a.istek[:1] == ["google-bagla"]:
+        from .araclar import google
+        print(google.bagla(os.path.expanduser(a.istek[1])))
+        return 0
+    if a.istek:
+        return tek(" ".join(a.istek), a.pencere)
+    return repl()
+
+
+if __name__ == "__main__":
+    sys.exit(main() or 0)

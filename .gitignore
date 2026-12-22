@@ -1,0 +1,10 @@
+.venv/
+models/
+vendor/freefall/
+yerelajan.egg-info/
+__pycache__/
+*.pyc
+bin/ocr
+tests/sonuclar/
+tests/fixture/FixtureApp.app/
+.DS_Store

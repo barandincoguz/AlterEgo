@@ -1,0 +1,328 @@
+"""Kişisel hafıza (ikinci beyin).
+
+Kaynak gerçek: Markdown kasası (Obsidian ve Basic Memory uyumlu: frontmatter, `- [kategori] olgu`, `[[bağlantı]]`).
+Dizin: SQLite (FTS5 + E5 vektörleri). Kullanıcı Obsidian'da düzenlerse dizin bir sonraki açılışta güncellenir.
+
+- Zamansal bilgi: her olgunun başlangıç tarihi var; geçerliliği biten olgu silinmez, üstü çizilir ve bitiş tarihi alır.
+- Çelişki tespiti: aynı konu+kategoride benzer ama farklı bir olgu gelirse model kısa bir kararla eskisini kapatır.
+- Prosedürel hafıza: başarılı çok adımlı görevlerden genelleştirilmiş iş akışları (is-akislari/).
+- Görev günlüğü: ham konuşma değil, tek satırlık görev özetleri (gorevler/YYYY-MM.md).
+- Sır süzgeci: parola, anahtar, kart, IBAN vb. içeren bilgi hafızaya yazılmaz.
+"""
+import datetime as dt, hashlib, json, re, sqlite3, threading, unicodedata
+from pathlib import Path
+import numpy as np
+from . import ayar
+
+GIZLI = [
+    r"\b(sk|pk|rk)-[A-Za-z0-9_-]{16,}", r"\bgh[pousr]_[A-Za-z0-9]{20,}", r"\bxox[abpr]-[A-Za-z0-9-]{10,}",
+    r"\bAKIA[0-9A-Z]{16}\b", r"\bAIza[0-9A-Za-z_-]{30,}", r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.",
+    r"-----BEGIN [A-Z ]*PRIVATE KEY-----", r"\bTR\d{2}\s?(\d{4}\s?){5}\d{2}\b",
+    r"(?i)(şifre|şifresi|parola|parolası|password|passcode|pin kodu|pin)\s*[:=]?\s*\S{3,}",
+    r"(?i)(cvv|cvc|güvenlik kodu)\s*[:=]?\s*\d{3,4}",
+]
+
+
+def _luhn(s):
+    d = [int(c) for c in s][::-1]
+    return (sum(d[0::2]) + sum(sum(divmod(2 * x, 10)) for x in d[1::2])) % 10 == 0
+
+
+def gizli_mi(metin):
+    if any(re.search(p, metin) for p in GIZLI):
+        return True
+    for m in re.finditer(r"\b(?:\d[ -]?){13,19}\b", metin):
+        s = re.sub(r"\D", "", m.group())
+        if 13 <= len(s) <= 19 and _luhn(s):
+            return True
+    return False
+
+
+def slug(s):
+    s = unicodedata.normalize("NFKD", s.replace("ı", "i").replace("İ", "I")).encode("ascii", "ignore").decode()
+    return re.sub(r"[^a-z0-9]+", "-", s.lower()).strip("-")[:60] or "not"
+
+
+def bugun():
+    return dt.date.today().isoformat()
+
+
+GOZLEM = re.compile(r"^- \[(?P<kat>[^\]]+)\] (?P<metin>.+?)\s*\((?P<bas>\d{4}-\d{2}-\d{2})(?: → (?P<bit>\d{4}-\d{2}-\d{2}))?\)\s*$")
+
+
+class Hafiza:
+    def __init__(self, llm=None, kasa=None, arkaplan=True):
+        self.llm = llm
+        self.kasa = Path(kasa or ayar.ayarlar().get("hafiza_kasasi") or ayar.EV / "hafiza").expanduser()
+        for d in ("", "is-akislari", "gorevler"):
+            (self.kasa / d).mkdir(parents=True, exist_ok=True)
+        self.db = sqlite3.connect(ayar.EV / "hafiza.db", check_same_thread=False)
+        self.kilit = threading.RLock()
+        self.db.executescript("""
+            create table if not exists gozlem(id integer primary key, dosya text, konu text, tur text, kategori text,
+                icerik text, bas text, bit text, vektor blob);
+            create virtual table if not exists gozlem_fts using fts5(icerik, konu, content='gozlem', content_rowid='id',
+                tokenize='unicode61 remove_diacritics 2');
+            create table if not exists dosya(yol text primary key, mtime real);
+        """)
+        self._e5 = None
+        self._e5_hazir = threading.Event()
+        if arkaplan:
+            threading.Thread(target=self._e5_yukle, daemon=True, name="e5").start()
+        self.esitle()
+
+    # --- gömme ---
+    def _e5_yukle(self):
+        try:
+            from .embed import E5
+            self._e5 = E5("large")
+        finally:
+            self._e5_hazir.set()
+
+    def e5(self, bekle=True):
+        if self._e5 is None and not self._e5_hazir.is_set() and bekle:
+            if not any(t.name == "e5" for t in threading.enumerate()):
+                self._e5_yukle()
+            self._e5_hazir.wait(30)
+        return self._e5
+
+    def benzerlik(self, sorgu, metinler):
+        e = self.e5(bekle=False)
+        if e is None:
+            raise RuntimeError("E5 hazır değil")
+        q = e.encode([sorgu], query=True)[0]
+        return (e.encode(metinler) @ q).tolist()
+
+    # --- kasa ↔ dizin ---
+    def _ayristir(self, yol: Path):
+        metin = yol.read_text(encoding="utf-8")
+        meta, govde = {}, metin
+        if metin.startswith("---"):
+            parca = metin.split("---", 2)
+            if len(parca) == 3:
+                govde = parca[2]
+                for satir in parca[1].splitlines():
+                    if ":" in satir:
+                        k, v = satir.split(":", 1)
+                        meta[k.strip()] = v.strip()
+        gozlemler = []
+        for satir in govde.splitlines():
+            m = GOZLEM.match(satir.strip())
+            if m:
+                icerik = m["metin"].strip()
+                if icerik.startswith("~~") and icerik.endswith("~~"):
+                    icerik = icerik[2:-2]
+                gozlemler.append((m["kat"], icerik, m["bas"], m["bit"]))
+        if meta.get("type") == "is_akisi":
+            gozlemler.append(("is_akisi", govde.strip()[:1500], meta.get("created", bugun()), None))
+        return meta, gozlemler
+
+    def esitle(self):
+        with self.kilit:
+            kayitli = dict(self.db.execute("select yol, mtime from dosya"))
+            simdiki = {str(p): p.stat().st_mtime for p in self.kasa.rglob("*.md") if "gorevler" not in p.parts}
+            for yol, mt in simdiki.items():
+                if kayitli.get(yol) != mt:
+                    self._dizinle(Path(yol), mt)
+            for yol in set(kayitli) - set(simdiki):
+                self._sil_dizin(yol)
+                self.db.execute("delete from dosya where yol=?", (yol,))
+            self.db.commit()
+
+    def _sil_dizin(self, yol):
+        for (i, icerik, konu) in self.db.execute("select id, icerik, konu from gozlem where dosya=?", (yol,)).fetchall():
+            self.db.execute("insert into gozlem_fts(gozlem_fts, rowid, icerik, konu) values('delete', ?, ?, ?)", (i, icerik, konu))
+        self.db.execute("delete from gozlem where dosya=?", (yol,))
+
+    def _dizinle(self, yol: Path, mt):
+        self._sil_dizin(str(yol))
+        meta, gozlemler = self._ayristir(yol)
+        konu = meta.get("title") or yol.stem
+        for kat, icerik, bas, bit in gozlemler:
+            cur = self.db.execute("insert into gozlem(dosya, konu, tur, kategori, icerik, bas, bit) values(?,?,?,?,?,?,?)",
+                                  (str(yol), konu, meta.get("type", "not"), kat, icerik, bas, bit))
+            self.db.execute("insert into gozlem_fts(rowid, icerik, konu) values(?,?,?)", (cur.lastrowid, icerik, konu))
+        self.db.execute("insert or replace into dosya values(?,?)", (str(yol), mt))
+
+    def _vektorle(self):
+        e = self.e5(bekle=False)
+        if e is None:
+            return
+        with self.kilit:
+            eksik = self.db.execute("select id, konu, icerik from gozlem where vektor is null").fetchall()
+            for i in range(0, len(eksik), 32):
+                parca = eksik[i:i + 32]
+                v = e.encode([f"{k}: {c}"[:1500] for _, k, c in parca])
+                for (gid, _, _), vec in zip(parca, v):
+                    self.db.execute("update gozlem set vektor=? where id=?", (vec.astype(np.float32).tobytes(), gid))
+            self.db.commit()
+
+    def _dosya(self, konu, tur="kisi"):
+        yol = self.kasa / (slug(konu) + ".md")
+        if not yol.exists():
+            yol.write_text(f"---\ntitle: {konu}\ntype: {tur}\npermalink: {slug(konu)}\ntags: [yerelajan]\n"
+                           f"created: {bugun()}\nupdated: {bugun()}\n---\n# {konu}\n\n## Gözlemler\n", encoding="utf-8")
+        return yol
+
+    def _yaz_dosya(self, yol, metin):
+        metin = re.sub(r"^updated: .*$", f"updated: {bugun()}", metin, count=1, flags=re.M)
+        yol.write_text(metin, encoding="utf-8")
+        with self.kilit:
+            self._dizinle(yol, yol.stat().st_mtime)
+            self.db.commit()
+        self._vektorle()
+
+    # --- işlemler ---
+    def kaydet(self, konu, bilgi, kategori="bilgi", kaynak="ajan"):
+        bilgi = " ".join(str(bilgi).split())[:400]
+        konu = " ".join(str(konu).split())[:80] or "Kullanıcı"
+        if gizli_mi(bilgi) or gizli_mi(konu):
+            return {"durum": "reddedildi", "neden": "parola/anahtar/kart gibi gizli bilgi hafızaya yazılmaz"}
+        yol = self._dosya(konu, "kisi" if kategori in ("kisi", "tercih") else "not")
+        mevcut = [r for r in self.db.execute(
+            "select id, icerik, vektor from gozlem where dosya=? and kategori=? and bit is null", (str(yol), kategori))]
+        kapatilan = None
+        e = self.e5()
+        if mevcut and e is not None:
+            yv = e.encode([f"{konu}: {bilgi}"])[0]
+            skorlar = []
+            for gid, icerik, vb in mevcut:
+                v = np.frombuffer(vb, dtype=np.float32) if vb else e.encode([f"{konu}: {icerik}"])[0]
+                skorlar.append((float(v @ yv), gid, icerik))
+            skorlar.sort(reverse=True)
+            en, gid, eski = skorlar[0]
+            if en >= 0.97 or eski.strip().lower() == bilgi.lower():
+                return {"durum": "zaten_kayitli", "bilgi": eski}
+            if en >= 0.80 and self.llm is not None:
+                try:
+                    k = self.llm.json_sor(
+                        "Bir kişisel hafıza için iki olguyu karşılaştır. Yalnız JSON yaz: "
+                        '{"karar": "celisiyor" | "ek" | "ayni"}. celisiyor = yeni olgu eskisinin yerine geçer '
+                        "(ikisi aynı anda doğru olamaz); ek = ikisi birlikte doğru; ayni = aynı anlam.",
+                        f"Konu: {konu}\nEski: {eski}\nYeni: {bilgi}")
+                    karar = k.get("karar")
+                except Exception:
+                    karar = "ek"
+                if karar == "ayni":
+                    return {"durum": "zaten_kayitli", "bilgi": eski}
+                if karar == "celisiyor":
+                    self._kapat(yol, eski)
+                    kapatilan = eski
+        metin = yol.read_text(encoding="utf-8")
+        satir = f"- [{kategori}] {bilgi} ({bugun()})"
+        if "## Gözlemler" in metin:
+            bas, son = metin.split("## Gözlemler", 1)
+            govde, kalan = (son.split("\n## ", 1) + [""])[:2]
+            metin = bas + "## Gözlemler" + govde.rstrip("\n") + "\n" + satir + "\n" + ("\n## " + kalan if kalan else "")
+        else:
+            metin = metin.rstrip("\n") + "\n\n## Gözlemler\n" + satir + "\n"
+        self._yaz_dosya(yol, metin)
+        return {"durum": "kaydedildi", "dosya": str(yol), **({"gecmise_alinan": kapatilan} if kapatilan else {})}
+
+    def _kapat(self, yol, eski):
+        metin = yol.read_text(encoding="utf-8")
+        for satir in metin.splitlines():
+            m = GOZLEM.match(satir.strip())
+            if m and not m["bit"] and m["metin"].strip() == eski:
+                yeni = f"- [{m['kat']}] ~~{eski}~~ ({m['bas']} → {bugun()})"
+                metin = metin.replace(satir, yeni, 1)
+                break
+        self._yaz_dosya(yol, metin)
+
+    def unut(self, konu, bilgi):
+        sonuc = self.ara(f"{konu} {bilgi}", k=3)
+        for s in sonuc:
+            if s["gecerli"] and s["konu"].lower() == konu.lower():
+                self._kapat(Path(s["dosya"]), s["bilgi"])
+                return {"durum": "gecmise_alindi", "bilgi": s["bilgi"]}
+        return {"durum": "bulunamadi", "adaylar": [s["bilgi"] for s in sonuc]}
+
+    def ara(self, sorgu, k=8, gecmis=False, tur=None):
+        self._vektorle()
+        kosul = "" if gecmis else " and g.bit is null"
+        if tur:
+            kosul += f" and g.tur = '{tur}'" if tur in ("is_akisi", "kisi", "not") else ""
+        puan = {}
+        terimler = [t for t in re.findall(r"\w+", sorgu.lower()) if len(t) > 2]
+        if terimler:
+            fts = " OR ".join(f'"{t}"*' for t in terimler[:12])
+            try:
+                for sira, (gid,) in enumerate(self.db.execute(
+                        f"select g.id from gozlem_fts f join gozlem g on g.id=f.rowid where gozlem_fts match ?{kosul} "
+                        "order by bm25(gozlem_fts) limit 30", (fts,))):
+                    puan[gid] = puan.get(gid, 0) + 1 / (60 + sira)
+            except sqlite3.OperationalError:
+                pass
+        e = self.e5(bekle=False)
+        if e is not None:
+            satirlar = self.db.execute(f"select id, vektor from gozlem g where vektor is not null{kosul}").fetchall()
+            if satirlar:
+                q = e.encode([sorgu], query=True)[0]
+                M = np.stack([np.frombuffer(v, dtype=np.float32) for _, v in satirlar])
+                s = M @ q
+                for sira, j in enumerate(np.argsort(-s)[:30]):
+                    if s[j] < 0.78:
+                        break
+                    puan[satirlar[j][0]] = puan.get(satirlar[j][0], 0) + 1 / (60 + sira) + float(s[j]) / 50
+        en_iyi = sorted(puan, key=lambda g: -puan[g])[:k]
+        out = []
+        for gid in en_iyi:
+            r = self.db.execute("select dosya, konu, kategori, icerik, bas, bit from gozlem where id=?", (gid,)).fetchone()
+            out.append({"konu": r[1], "kategori": r[2], "bilgi": r[3], "tarih": r[4] + (f" → {r[5]}" if r[5] else ""),
+                        "gecerli": r[5] is None, "dosya": r[0]})
+        return out
+
+    def baglam(self, istek, sinir=2200):
+        """Sistem istemine eklenecek kısa kişisel bağlam: kullanıcı tercihleri + ilgili olgular + benzer iş akışı."""
+        parcalar = []
+        tercih = self.db.execute("select konu, icerik from gozlem where kategori='tercih' and bit is null "
+                                 "order by bas desc limit 12").fetchall()
+        if tercih:
+            parcalar.append("Bilinen tercihler:\n" + "\n".join(f"- {k}: {c}" for k, c in tercih))
+        ilgili = [s for s in self.ara(istek, k=6) if s["kategori"] not in ("tercih", "is_akisi")]
+        if ilgili:
+            parcalar.append("İlgili hafıza:\n" + "\n".join(f"- {s['konu']}: {s['bilgi']} ({s['tarih']})" for s in ilgili))
+        akis = self.is_akisi_bul(istek)
+        if akis:
+            parcalar.append("Benzer bir görevde işe yarayan yol (uygunsa kullan, körü körüne izleme):\n" + akis)
+        return "\n\n".join(parcalar)[:sinir]
+
+    def is_akisi_bul(self, istek):
+        e = self.e5(bekle=False)
+        if e is None:
+            return None
+        self._vektorle()
+        satirlar = self.db.execute("select icerik, vektor from gozlem where kategori='is_akisi' and vektor is not null").fetchall()
+        if not satirlar:
+            return None
+        q = e.encode([istek], query=True)[0]
+        s = [(float(np.frombuffer(v, dtype=np.float32) @ q), c) for c, v in satirlar]
+        en = max(s)
+        return en[1][:900] if en[0] >= 0.84 else None
+
+    def is_akisi_kaydet(self, baslik, ornek_istek, adimlar):
+        if gizli_mi(adimlar) or gizli_mi(ornek_istek):
+            return None
+        yol = self.kasa / "is-akislari" / (slug(baslik) + ".md")
+        sayac = 1
+        if yol.exists():
+            m = re.search(r"^kullanim: (\d+)$", yol.read_text(encoding="utf-8"), re.M)
+            sayac = int(m.group(1)) + 1 if m else 2
+        yol.write_text(f"---\ntitle: {baslik}\ntype: is_akisi\npermalink: is-akislari/{slug(baslik)}\n"
+                       f"tags: [yerelajan, is-akisi]\ncreated: {bugun()}\nupdated: {bugun()}\nkullanim: {sayac}\n---\n"
+                       f"# {baslik}\n\n## Ne zaman\n{ornek_istek}\n\n## Adımlar\n{adimlar}\n", encoding="utf-8")
+        with self.kilit:
+            self._dizinle(yol, yol.stat().st_mtime)
+            self.db.commit()
+        self._vektorle()
+        return str(yol)
+
+    def gorev_kaydet(self, ozet, sonuc, araclar):
+        if gizli_mi(ozet):
+            ozet = "[gizli bilgi içeren görev]"
+        yol = self.kasa / "gorevler" / (dt.date.today().strftime("%Y-%m") + ".md")
+        if not yol.exists():
+            yol.write_text(f"---\ntitle: Görevler {dt.date.today():%Y-%m}\ntype: gunluk\n---\n", encoding="utf-8")
+        with open(yol, "a", encoding="utf-8") as f:
+            f.write(f"- {dt.datetime.now():%Y-%m-%d %H:%M} — {ozet[:160]} → {sonuc[:80]}"
+                    f"{' (' + ', '.join(sorted(set(araclar)))[:120] + ')' if araclar else ''}\n")
