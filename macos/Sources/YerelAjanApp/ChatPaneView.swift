@@ -10,12 +10,6 @@ struct ChatPaneView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorSchemeContrast) private var contrast
 
-    private let starterPrompts: [String] = [
-        "Çalışma klasöründeki son dosyaları özetle",
-        "Bu oturumda kayıtlı tercihlerimi kontrol et",
-        "Summarize the local tools available in one short paragraph",
-    ]
-
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
@@ -87,46 +81,6 @@ struct ChatPaneView: View {
                         .foregroundStyle(Color.secondary)
                 }
                 .accessibilityIdentifier("connecting-indicator")
-            }
-
-            VStack(alignment: .leading, spacing: Spacing.sm) {
-                Text("Örnek istekler")
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(Color.secondary)
-
-                ForEach(starterPrompts, id: \.self) { prompt in
-                    Button {
-                        draftInput = prompt
-                        isComposerFocused = true
-                    } label: {
-                        HStack(spacing: Spacing.sm) {
-                            Image(systemName: "arrow.up.left")
-                                .font(.caption)
-                                .foregroundStyle(Color.secondary)
-                                .accessibilityHidden(true)
-                            Text(prompt)
-                                .font(.callout)
-                                .foregroundStyle(Color.primary)
-                                .multilineTextAlignment(.leading)
-                            Spacer()
-                        }
-                        .padding(.horizontal, Spacing.md)
-                        .padding(.vertical, Spacing.sm + 2)
-                        .background(
-                            RoundedRectangle(cornerRadius: Radius.control, style: .continuous)
-                                .fill(Color(nsColor: .controlBackgroundColor))
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: Radius.control, style: .continuous)
-                                .strokeBorder(
-                                    Color(nsColor: .separatorColor).opacity(contrast == .increased ? 0.85 : 0.45),
-                                    lineWidth: 1
-                                )
-                        )
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(!store.canSendMessage)
-                }
             }
         }
         .padding(.top, Spacing.xxl)
@@ -295,11 +249,7 @@ struct ConversationTurnView: View {
                         Text("Taslak akışı\(turn.draftStep.map { " · adım \($0)" } ?? "")")
                             .font(.caption)
                             .foregroundStyle(Color.secondary)
-                        Text(turn.draftText)
-                            .font(.body)
-                            .foregroundStyle(Color.primary.opacity(0.88))
-                            .textSelection(.enabled)
-                            .fixedSize(horizontal: false, vertical: true)
+                        MarkdownText(text: turn.draftText, color: Color.primary.opacity(0.88))
                     }
                     .padding(Spacing.md)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -315,11 +265,7 @@ struct ConversationTurnView: View {
                 }
 
                 if !turn.finalResponse.isEmpty {
-                    Text(turn.finalResponse)
-                        .font(.body)
-                        .foregroundStyle(Color.primary)
-                        .textSelection(.enabled)
-                        .fixedSize(horizontal: false, vertical: true)
+                    MarkdownText(text: turn.finalResponse)
                         .accessibilityIdentifier("final-response-text")
                 } else if turn.status == .running && turn.draftText.isEmpty && turn.toolSteps.isEmpty {
                     Text("Yanıt bekleniyor…")

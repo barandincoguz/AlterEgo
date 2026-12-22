@@ -144,7 +144,7 @@ class Izin:
         if olay.is_set():
             return dur
         son = self._son(k)
-        if son and son[0] in ("belirsiz", "basladi"):
+        if son and son[0] in ("belirsiz", "basladi") and time.time() - son[1] < 86400:
             # "basladi" en son kayıtsa önceki deneme yarıda kesilmiş (süreç öldü, başka süreçte hâlâ sürüyor):
             # yan etki olmuş olabilir.
             return {"durum": "durduruldu", "mesaj": "Aynı işlem daha önce denendi ve sonucu belirsiz kaldı (ya da yarıda "

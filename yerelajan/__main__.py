@@ -237,6 +237,19 @@ def zamanli(gid):
     return 0 if s["durum"] in ("tamam", "yanit") else 1
 
 
+AJAN_PLISTLERI = Path.home() / "Library/LaunchAgents"
+
+
+def otomatik_baslatma_var():
+    import plistlib
+    try:
+        model = AJAN_PLISTLERI / "tr.yerelajan.model.plist"
+        arg = plistlib.loads(model.read_bytes())["ProgramArguments"]
+        return (AJAN_PLISTLERI / "tr.yerelajan.ui.plist").is_file() and Path(arg[0]).exists()
+    except Exception:
+        return False
+
+
 def durum():
     import httpx
     ok = lambda b: f"{YESIL}✓{SIFIR}" if b else f"{KIRMIZI}✗{SIFIR}"  # noqa: E731
@@ -252,6 +265,8 @@ def durum():
     bagli = google.bagli_mi()
     print(ok(bagli), "Google (resmî MCP)", ("kontrollü yazma" if google.yazma_acik() else "salt okuma")
           if bagli else "→ ajan google-bagla <Desktop OAuth JSON>")
+    otomatik = otomatik_baslatma_var()
+    print(ok(otomatik), "Otomatik başlatma", "" if otomatik else "→ bin/ajan-ui --kur")
     print(ok(True), "Hafıza kasası:", ayar.ayarlar().get("hafiza_kasasi") or ayar.EV / "hafiza")
 
 

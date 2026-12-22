@@ -10,6 +10,10 @@ public enum ClientCommand: Sendable, Equatable {
     case hafizaGuncelle(istek: String, konu: String, kategori: String, eskiBilgi: String, yeniBilgi: String)
     case yeni(istek: String)
     case sistemDurumu(istek: String)
+    case modelBaslat(istek: String)
+    case ses(istek: String, dosya: String)
+    case bugun(istek: String)
+    case gecmisYukle(istek: String, turlar: [HistoryTurn])
 
     public var requestID: String {
         switch self {
@@ -21,7 +25,11 @@ public enum ClientCommand: Sendable, Equatable {
              .hafizaUnut(let istek, _, _),
              .hafizaGuncelle(let istek, _, _, _, _),
              .yeni(let istek),
-             .sistemDurumu(let istek):
+             .sistemDurumu(let istek),
+             .modelBaslat(let istek),
+             .ses(let istek, _),
+             .bugun(let istek),
+             .gecmisYukle(let istek, _):
             return istek
         }
     }
@@ -37,6 +45,10 @@ public enum ClientCommand: Sendable, Equatable {
         case .hafizaGuncelle: return "hafiza_guncelle"
         case .yeni: return "yeni"
         case .sistemDurumu: return "sistem_durumu"
+        case .modelBaslat: return "model_baslat"
+        case .ses: return "ses"
+        case .bugun: return "bugun"
+        case .gecmisYukle: return "gecmis_yukle"
         }
     }
 
@@ -68,10 +80,95 @@ public enum ClientCommand: Sendable, Equatable {
             payload = ["tur": "yeni", "istek": istek]
         case .sistemDurumu(let istek):
             payload = ["tur": "sistem_durumu", "istek": istek]
+        case .modelBaslat(let istek):
+            payload = ["tur": "model_baslat", "istek": istek]
+        case .ses(let istek, let dosya):
+            payload = ["tur": "ses", "istek": istek, "dosya": dosya]
+        case .bugun(let istek):
+            payload = ["tur": "bugun", "istek": istek]
+        case .gecmisYukle(let istek, let turlar):
+            payload = [
+                "tur": "gecmis_yukle",
+                "istek": istek,
+                "turlar": turlar.map { ["kullanici": $0.kullanici, "asistan": $0.asistan] },
+            ]
         }
         var data = try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
         data.append(0x0A)
         return data
+    }
+}
+
+public struct HistoryTurn: Sendable, Equatable {
+    public let kullanici: String
+    public let asistan: String
+
+    public init(kullanici: String, asistan: String) {
+        self.kullanici = kullanici
+        self.asistan = asistan
+    }
+}
+
+public struct CalendarEventItem: Sendable, Equatable, Identifiable {
+    public var id: String { "\(saat)|\(baslik)|\(yer)" }
+    public let saat: String
+    public let baslik: String
+    public let yer: String
+
+    public init(saat: String, baslik: String, yer: String) {
+        self.saat = saat
+        self.baslik = baslik
+        self.yer = yer
+    }
+}
+
+public struct MailItem: Sendable, Equatable, Identifiable {
+    public var id: String { "\(gonderen)|\(konu)" }
+    public let gonderen: String
+    public let konu: String
+
+    public init(gonderen: String, konu: String) {
+        self.gonderen = gonderen
+        self.konu = konu
+    }
+}
+
+public struct MailSection: Sendable, Equatable {
+    public let sayi: Int
+    public let ilk: [MailItem]
+
+    public init(sayi: Int, ilk: [MailItem]) {
+        self.sayi = sayi
+        self.ilk = ilk
+    }
+}
+
+public struct ReminderItem: Sendable, Equatable, Identifiable {
+    public var id: String { "\(baslik)|\(tarih)" }
+    public let baslik: String
+    public let tarih: String
+
+    public init(baslik: String, tarih: String) {
+        self.baslik = baslik
+        self.tarih = tarih
+    }
+}
+
+public enum TodayPart<Value: Sendable & Equatable>: Sendable, Equatable {
+    case ok(Value)
+    case error
+    case closed
+}
+
+public struct TodaySummary: Sendable, Equatable {
+    public let takvim: TodayPart<[CalendarEventItem]>
+    public let posta: TodayPart<MailSection>
+    public let hatirlatici: TodayPart<[ReminderItem]>
+
+    public init(takvim: TodayPart<[CalendarEventItem]>, posta: TodayPart<MailSection>, hatirlatici: TodayPart<[ReminderItem]>) {
+        self.takvim = takvim
+        self.posta = posta
+        self.hatirlatici = hatirlatici
     }
 }
 
@@ -136,16 +233,24 @@ public enum GoogleConnectionMode: String, Sendable, Equatable {
     }
 }
 
+public enum ModelState: Sendable, Equatable {
+    case hazir
+    case baslatiliyor
+    case kapali
+}
+
 public struct SystemHealthStatus: Sendable, Equatable {
     public let omlx: Bool
+    public let omlxSurec: Bool
     public let model: String
     public let freefall: Bool
     public let ocr: Bool
     public let whisper: Bool
     public let google: GoogleConnectionMode
 
-    public init(omlx: Bool, model: String, freefall: Bool, ocr: Bool, whisper: Bool, google: GoogleConnectionMode) {
+    public init(omlx: Bool, model: String, freefall: Bool, ocr: Bool, whisper: Bool, google: GoogleConnectionMode, omlxSurec: Bool = false) {
         self.omlx = omlx
+        self.omlxSurec = omlxSurec
         self.model = model
         self.freefall = freefall
         self.ocr = ocr
@@ -162,12 +267,15 @@ public enum ServerEvent: Sendable, Equatable {
     case aracSonuc(istek: String, ad: String, ok: Bool, dogrulandi: Bool?, sure: Double?)
     case taslak(istek: String, gorev: String?, adim: Int, metin: String)
     case onay(istek: String, soru: String, baslik: String, ayrinti: String)
-    case sonuc(istek: String, gorev: String?, durum: String, yanit: String, kanit: String?, sure: Double?, ekranSonucu: String?)
+    case sonuc(istek: String, gorev: String?, durum: String, yanit: String, kanit: String?, sure: Double?, ekranSonucu: String?, hassas: Bool = false)
     case gecmis(istek: String, veriler: [HistoryEntry], ozel: Bool)
     case hafiza(istek: String, veriler: [MemoryRecord])
     case hafizaSonuc(istek: String, result: MemoryMutationResult)
     case yeni(istek: String)
     case sistemDurumu(istek: String, status: SystemHealthStatus)
+    case sesMetin(istek: String, metin: String)
+    case bugun(istek: String, ozet: TodaySummary)
+    case gecmisYuklendi(istek: String, adet: Int)
     case hata(istek: String, kod: String)
 
     public var requestID: String {
@@ -179,12 +287,15 @@ public enum ServerEvent: Sendable, Equatable {
              .aracSonuc(let istek, _, _, _, _),
              .taslak(let istek, _, _, _),
              .onay(let istek, _, _, _),
-             .sonuc(let istek, _, _, _, _, _, _),
+             .sonuc(let istek, _, _, _, _, _, _, _),
              .gecmis(let istek, _, _),
              .hafiza(let istek, _),
              .hafizaSonuc(let istek, _),
              .yeni(let istek),
              .sistemDurumu(let istek, _),
+             .sesMetin(let istek, _),
+             .bugun(let istek, _),
+             .gecmisYuklendi(let istek, _),
              .hata(let istek, _):
             return istek
         }
@@ -205,6 +316,9 @@ public enum ServerEvent: Sendable, Equatable {
         case .hafizaSonuc: return "hafiza_sonuc"
         case .yeni: return "yeni"
         case .sistemDurumu: return "sistem_durumu"
+        case .sesMetin: return "ses_metin"
+        case .bugun: return "bugun"
+        case .gecmisYuklendi: return "gecmis_yuklendi"
         case .hata: return "hata"
         }
     }

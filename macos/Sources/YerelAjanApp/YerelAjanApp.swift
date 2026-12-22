@@ -1,8 +1,10 @@
 import AppKit
+import Observation
 import SwiftUI
 import YerelAjanCore
 
 enum SidebarSection: String, Hashable, Identifiable {
+    case today
     case chat
     case memory
 
@@ -10,6 +12,7 @@ enum SidebarSection: String, Hashable, Identifiable {
 
     var titleTR: String {
         switch self {
+        case .today: return "Bugün"
         case .chat: return "Sohbet"
         case .memory: return "Hafıza"
         }
@@ -17,24 +20,190 @@ enum SidebarSection: String, Hashable, Identifiable {
 
     var symbolName: String {
         switch self {
+        case .today: return "sun.max"
         case .chat: return "bubble.left"
         case .memory: return "books.vertical"
         }
     }
 }
 
+/// Onay kartının hangi yüzeyde görüneceğine karar veren pencere durumu (kapsül denetçisi günceller).
+@MainActor
+@Observable
+final class SurfaceState {
+    var mainWindowKey = false
+    var commandBarVisible = false
+
+    var approvalSurface: ApprovalSurface {
+        CapsuleLogic.approvalSurface(mainWindowKey: mainWindowKey, commandBarVisible: commandBarVisible)
+    }
+}
+
+@MainActor
+enum AppModel {
+    static let store = SessionStore.makeDefault()
+    static let surface = SurfaceState()
+    /// Ana pencereyi açan eylem; SwiftUI sahnesi kurulunca doldurulur.
+    static var openMainWindow: (() -> Void)?
+}
+
+@MainActor
 final class AppLifecycleDelegate: NSObject, NSApplicationDelegate {
-    var onTerminate: (() -> Void)?
     var onOpenPrompt: ((String) -> Void)?
 
-    func applicationDidFinishLaunching(_ notification: Notification) {
-        NSApp.setActivationPolicy(.regular)
-        applyRequestedAppearanceIfSpecified()
-        NSApp.activate(ignoringOtherApps: true)
+    private let hotKey = GlobalHotKey()
+    private var commandBar: CommandBarController?
+    private var capsule: CapsuleController?
+    private var holdDetector = HoldDetector()
+    private var holdTimer: Timer?
+    private let holdClock = ProcessInfo.processInfo
+    private let recorder = VoiceRecorder()
+    private var seenRunning: Set<String> = []
+    private var spokenTurnID: String?
+    private var pendingPrompt: String?
+    private var purgeTimer: Timer?
+    private static let showWindowNotification = Notification.Name("tr.yerelajan.v3.ui.pencereAc")
+
+    /// Aynı paket kimliğiyle başka bir kopya çalışıyorsa onu öne alır ve bu süreç backend başlatmadan çıkar.
+    private func yieldToRunningInstance() -> Bool {
+        let me = ProcessInfo.processInfo.processIdentifier
+        let id = Bundle.main.bundleIdentifier ?? "tr.yerelajan.v3.ui"
+        guard let other = NSRunningApplication.runningApplications(withBundleIdentifier: id)
+            .first(where: { $0.processIdentifier != me }) else { return false }
+        if !CommandLine.arguments.contains("--arkaplan") {
+            DistributedNotificationCenter.default().postNotificationName(
+                Self.showWindowNotification, object: nil, userInfo: nil, deliverImmediately: true)
+        }
+        other.activate()
+        return true
     }
 
-    func applicationWillTerminate(_ notification: Notification) {
-        onTerminate?()
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        signal(SIGPIPE, SIG_IGN)
+        if yieldToRunningInstance() {
+            DispatchQueue.main.async { NSApp.terminate(nil) }
+            return
+        }
+        DistributedNotificationCenter.default().addObserver(
+            forName: Self.showWindowNotification, object: nil, queue: .main
+        ) { _ in
+            MainActor.assumeIsolated { Self.focusMainWindow() }
+        }
+        Housekeeping.purgeStaleVoiceFiles(in: Housekeeping.defaultTempDirectory)
+        // Arşiv 30 günlük ömrünü uygulama açıkken de uygular (açılışta init'te bir kez, sonra günlük).
+        purgeTimer = Timer.scheduledTimer(withTimeInterval: 86_400, repeats: true) { _ in
+            MainActor.assumeIsolated { AppModel.store.purgeArchive() }
+        }
+        NSApp.setActivationPolicy(.regular)
+        applyRequestedAppearanceIfSpecified()
+        if !CommandLine.arguments.contains("--arkaplan") {
+            NSApp.activate(ignoringOtherApps: true)
+        }
+        setUpCommandBar()
+        trackSpokenReplies()
+        // Bağlantı pencereden bağımsızdır: pencere açılmasa da arka plan süreci kurulur.
+        Task { @MainActor in
+            await AppModel.store.connect()
+        }
+    }
+
+    @MainActor
+    private func setUpCommandBar() {
+        let bar = CommandBarController(store: AppModel.store)
+        bar.openMainWindow = { Self.focusMainWindow() }
+        commandBar = bar
+        capsule = CapsuleController(store: AppModel.store, commandBar: bar)
+        hotKey.onPress = { [weak self] in self?.hotKeyPressed() }
+        hotKey.onRelease = { [weak self] in self?.hotKeyReleased() }
+        if !hotKey.register() {
+            AppModel.store.statusNotice = "⌃Space kısayolu alınamadı"
+        }
+    }
+
+    @MainActor
+    private func hotKeyPressed() {
+        Speaker.shared.stop()
+        holdDetector.press(at: holdClock.systemUptime)
+        holdTimer?.invalidate()
+        holdTimer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                if let gesture = self.holdDetector.tick(at: self.holdClock.systemUptime) {
+                    self.handle(gesture)
+                }
+            }
+        }
+    }
+
+    @MainActor
+    private func hotKeyReleased() {
+        holdTimer?.invalidate()
+        holdTimer = nil
+        handle(holdDetector.release(at: holdClock.systemUptime))
+    }
+
+    @MainActor
+    private func handle(_ gesture: HotKeyGesture) {
+        switch gesture {
+        case .tap: commandBar?.toggle()
+        case .holdBegan:
+            holdTimer?.invalidate()
+            holdTimer = nil
+            commandBar?.show()
+            do {
+                try recorder.start()
+            } catch {
+                AppModel.store.recordingFailed(error)
+            }
+        case .holdEnded:
+            if let url = recorder.stop() {
+                Task { @MainActor in await AppModel.store.submitVoice(fileURL: url) }
+            }
+        }
+    }
+
+    @MainActor
+    private func trackSpokenReplies() {
+        let store = AppModel.store
+        withObservationTracking {
+            _ = store.turns.last?.status
+            _ = store.turns.last?.finalResponse
+        } onChange: { [weak self] in
+            Task { @MainActor in
+                self?.speakLatestIfNeeded()
+                self?.trackSpokenReplies()
+            }
+        }
+    }
+
+    @MainActor
+    private func speakLatestIfNeeded() {
+        guard let turn = AppModel.store.turns.last else { return }
+        if turn.status == .running || turn.status == .waitingApproval || turn.status == .canceling {
+            seenRunning.insert(turn.id)
+            return
+        }
+        guard seenRunning.contains(turn.id), spokenTurnID != turn.id, !turn.finalResponse.isEmpty else { return }
+        spokenTurnID = turn.id
+        if Speaker.isEnabled { Speaker.shared.speak(markdown: turn.finalResponse) }
+    }
+
+    @MainActor
+    static func focusMainWindow() {
+        NSApp.activate(ignoringOtherApps: true)
+        if let open = AppModel.openMainWindow {
+            open()
+        } else if let w = NSApp.windows.first(where: { $0.title == "Yerel Ajan" }) {
+            w.makeKeyAndOrderFront(nil)
+        }
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        Task { @MainActor in
+            await AppModel.store.shutdown()
+            NSApp.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
@@ -42,10 +211,22 @@ final class AppLifecycleDelegate: NSObject, NSApplicationDelegate {
             if let comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
                let metin = comps.queryItems?.first(where: { $0.name == "metin" })?.value,
                !metin.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                onOpenPrompt?(metin)
-                NSApp.activate(ignoringOtherApps: true)
+                if let handler = onOpenPrompt {
+                    handler(metin)
+                } else {
+                    // --arkaplan: pencere yok. Metni sıraya al, pencereyi aç; sahne kurulunca teslim edilir.
+                    pendingPrompt = metin
+                }
+                Self.focusMainWindow()
             }
         }
+    }
+
+    /// Pencere sahnesi kurulunca sıradaki `yerelajan://` metnini teslim eder.
+    func deliverPendingPrompt() {
+        guard let metin = pendingPrompt, let handler = onOpenPrompt else { return }
+        pendingPrompt = nil
+        handler(metin)
     }
 
     @MainActor
@@ -65,20 +246,18 @@ final class AppLifecycleDelegate: NSObject, NSApplicationDelegate {
 @main
 struct YerelAjanApp: App {
     @NSApplicationDelegateAdaptor(AppLifecycleDelegate.self) private var delegate
-    @ViewState private var store: SessionStore
-    @ViewState private var selectedSection: SidebarSection = .chat
+    private let store = AppModel.store
+    @Environment(\.openWindow) private var openWindow
+    @ViewState private var selectedSection: SidebarSection = .today
     @ViewState private var draftInput: String
-    @ViewState private var hasConnected = false
 
     init() {
-        let session = SessionStore.makeDefault()
-        _store = ViewState(initialValue: session)
         let initialPrompt = Self.parseInitialPromptArgument()
         _draftInput = ViewState(initialValue: initialPrompt)
     }
 
     var body: some Scene {
-        WindowGroup("Yerel Ajan", id: "main") {
+        Window("Yerel Ajan", id: "main") {
             WorkspaceView(
                 store: store,
                 selectedSection: $selectedSection,
@@ -86,25 +265,16 @@ struct YerelAjanApp: App {
             )
             .frame(minWidth: 760, minHeight: 520)
             .task {
-                delegate.onTerminate = {
-                    let s = store
-                    let sem = DispatchSemaphore(value: 0)
-                    Task.detached {
-                        await s.shutdown()
-                        sem.signal()
-                    }
-                    _ = sem.wait(timeout: .now() + 3.5)
-                }
+                AppModel.openMainWindow = { [openWindow] in openWindow(id: "main") }
                 delegate.onOpenPrompt = { prompt in
                     // Never auto-submit external URLs; place into composer for explicit user review.
                     draftInput = prompt
                     selectedSection = .chat
                 }
-                guard !hasConnected else { return }
-                hasConnected = true
-                await store.connect()
+                delegate.deliverPendingPrompt()
             }
         }
+        .defaultLaunchBehavior(CommandLine.arguments.contains("--arkaplan") ? .suppressed : .automatic)
         .defaultSize(width: 960, height: 660)
         .commands {
             CommandGroup(replacing: .newItem) {
@@ -124,15 +294,20 @@ struct YerelAjanApp: App {
 
                 Divider()
 
+                Button("Bugün") {
+                    selectedSection = .today
+                }
+                .keyboardShortcut("1", modifiers: .command)
+
                 Button("Sohbet") {
                     selectedSection = .chat
                 }
-                .keyboardShortcut("1", modifiers: .command)
+                .keyboardShortcut("2", modifiers: .command)
 
                 Button("Hafıza") {
                     selectedSection = .memory
                 }
-                .keyboardShortcut("2", modifiers: .command)
+                .keyboardShortcut("3", modifiers: .command)
 
                 Divider()
 
@@ -149,12 +324,15 @@ struct YerelAjanApp: App {
             }
         }
 
-        MenuBarExtra("Yerel Ajan", systemImage: "smallcircle.filled.circle") {
+        MenuBarExtra {
             QuickCompanionPopover(
                 store: store,
                 draftInput: $draftInput,
                 selectedSection: $selectedSection
             )
+        }
+        label: {
+            MenuBarLabel()
         }
         .menuBarExtraStyle(.window)
     }
@@ -168,6 +346,18 @@ struct YerelAjanApp: App {
     }
 }
 
+/// Menü çubuğu simgesi başlangıçta kurulur; pencere hiç açılmasa da `openWindow` eylemi buradan alınır.
+struct MenuBarLabel: View {
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        Image(systemName: "smallcircle.filled.circle")
+            .onAppear {
+                AppModel.openMainWindow = { [openWindow] in openWindow(id: "main") }
+            }
+    }
+}
+
 struct QuickCompanionPopover: View {
     let store: SessionStore
     @Binding var draftInput: String
@@ -175,6 +365,7 @@ struct QuickCompanionPopover: View {
 
     @Environment(\.openWindow) private var openWindow
     @ViewState private var quickText: String = ""
+    @AppStorage(Speaker.defaultsKey) private var spokenReplies = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.md) {
@@ -261,6 +452,13 @@ struct QuickCompanionPopover: View {
             }
 
             Divider()
+
+            Toggle("Sesli yanıt", isOn: $spokenReplies)
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                .onChange(of: spokenReplies) { _, on in
+                    if !on { Speaker.shared.stop() }
+                }
 
             HStack {
                 Button("Ana Pencereyi Aç") {

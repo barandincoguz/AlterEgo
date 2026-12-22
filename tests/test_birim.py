@@ -864,6 +864,9 @@ def test_google_yazma_ve_kontrol(monkeypatch, islem):
         b = bag(EvetSorucu() if kabul else RetSorucu())
         b.mod = "etkilesimli"
         r = g._canli(b, urun, islem, args)
+        if islem in ("create_draft", "create_event"):
+            assert not b.izin.sorucu.sorular and r["dogrulandi"]  # tek politika: onaysız
+            break  # aynı işlem 30 dk içinde tekrar istenirse zaten sorulur
         assert len(b.izin.sorucu.sorular) == 1
         if kabul:
             assert r["dogrulandi"] and yazilan == [args]
@@ -886,6 +889,130 @@ def test_google_yanlis_hedef_ve_belirsiz_yazma(monkeypatch):
     for durum in ("belirsiz", "durduruldu"):
         assert g._canli(b, "gmail", "send_message", args)["durum"] == durum
     assert cagrilar == ["send_message", "get_message"]
+
+
+def _canli_sahte(monkeypatch, yazma_hatasi=None):
+    """Gmail ve Takvim için sahte MCP istemcisi. yazma_hatasi(ad, sayac) istisna atabilir."""
+    from yerelajan.araclar import google as g
+    kayit = {"cagrilar": [], "son": {}}
+    zaman = {"startTime": "2026-12-24T09:00:00", "endTime": "2026-12-24T10:00:00", "timeZone": "Europe/Istanbul"}
+
+    class Sahte:
+        def cagir(self, islem, veri, **k):
+            kayit["cagrilar"].append(islem)
+            if islem in ("create_draft", "send_message", "create_event"):
+                kayit["son"] = veri
+                if yazma_hatasi:
+                    yazma_hatasi(islem, kayit["cagrilar"].count(islem))
+                return {"id": {"create_draft": "d1", "send_message": "m1", "create_event": "e1"}[islem]}
+            if islem == "get_draft":
+                return {"id": "d1", "to": kayit["son"].get("to", []), "subject": kayit["son"].get("subject", ""),
+                        "body": kayit["son"].get("body", "")}
+            if islem == "get_message":
+                return {"id": "m1", "labelIds": ["SENT"], "to": kayit["son"].get("to", []),
+                        "subject": kayit["son"].get("subject", ""), "body": kayit["son"].get("body", "")}
+            if islem == "get_event":
+                return {"id": "e1", "summary": kayit["son"].get("summary"), "status": "confirmed",
+                        "start": {"dateTime": zaman["startTime"] + "+03:00"},
+                        "end": {"dateTime": zaman["endTime"] + "+03:00"}}
+            raise AssertionError(islem)
+    monkeypatch.setattr(g, "istemci", lambda urun: Sahte())
+    kayit["zaman"] = zaman
+    return g, kayit
+
+
+def _etkilesimli(sorucu=None):
+    b = bag(sorucu or EvetSorucu())
+    b.mod = "etkilesimli"
+    return b
+
+
+def test_canli_taslak_onaysiz(monkeypatch):
+    g, _ = _canli_sahte(monkeypatch)
+    b = _etkilesimli()
+    r = g._canli(b, "gmail", "create_draft", {"to": ["a@b.co"], "subject": "taslak-onaysiz-1", "body": "m1"})
+    assert b.izin.sorucu.sorular == [] and "d1" in json.dumps(r)
+
+
+def test_canli_takvim_katilimcisiz_onaysiz(monkeypatch):
+    g, kayit = _canli_sahte(monkeypatch)
+    b = _etkilesimli()
+    r = g._canli(b, "takvim", "create_event", {**kayit["zaman"], "summary": "katilimcisiz-etkinlik-2"})
+    assert b.izin.sorucu.sorular == [] and r.get("dogrulandi")
+
+
+def test_canli_gonderme_onayli(monkeypatch):
+    g, _ = _canli_sahte(monkeypatch)
+    b = _etkilesimli()
+    r = g._canli(b, "gmail", "send_message", {"to": ["a@b.co"], "body": "gonderme-onayli-3"})
+    assert len(b.izin.sorucu.sorular) == 1 and r.get("dogrulandi")
+
+
+def test_canli_tamamlanmayan_yazma_belirsiz(monkeypatch):
+    from yerelajan.mcp_istemci import MCPBelirsiz
+
+    def hata(islem, n):
+        raise MCPBelirsiz("Google işlemi tamamlamadı.")
+    g, _ = _canli_sahte(monkeypatch, hata)
+    b = _etkilesimli()
+    args = {"to": ["a@b.co"], "body": "tamamlanmayan-yazma-4"}
+    assert g._canli(b, "gmail", "send_message", args)["durum"] == "belirsiz"
+    assert g._canli(b, "gmail", "send_message", args)["durum"] == "durduruldu"
+
+
+def test_canli_baglanti_kurulamazsa_tekrar_denenebilir(monkeypatch):
+    import httpx
+
+    def hata(islem, n):
+        if n == 1:
+            raise httpx.ConnectError("x")
+    g, _ = _canli_sahte(monkeypatch, hata)
+    b = _etkilesimli()
+    args = {"to": ["a@b.co"], "body": "baglanti-kurulamadi-5"}
+    ilk = g._canli(b, "gmail", "send_message", args)
+    assert ilk["durum"] == "hata"
+    ikinci = g._canli(b, "gmail", "send_message", args)
+    assert ikinci.get("durum") != "durduruldu" and ikinci.get("dogrulandi")
+
+
+@pytest.mark.parametrize("hata,govde,beklenen", [
+    ("ReadTimeout", "gonderi-okuma-zamani-7", "belirsiz"), ("HTTP500", "gonderi-http500-8", "belirsiz"),
+    ("ValueError", "gonderi-bozuk-json-9", "belirsiz"), ("HTTP400", "gonderi-http400-10", "hata")])
+def test_canli_yazma_hatasi_siniflandirmasi(monkeypatch, hata, govde, beklenen):
+    import httpx
+    from yerelajan.mcp_istemci import MCPHatasi
+    sayac = {"n": 0}
+
+    def at(islem, n):
+        sayac["n"] += 1
+        if sayac["n"] > 1:
+            return
+        raise {"ReadTimeout": httpx.ReadTimeout("x"), "HTTP500": MCPHatasi("Google tools/call HTTP 500"),
+               "ValueError": ValueError("json"), "HTTP400": MCPHatasi("Google tools/call HTTP 400")}[hata]
+    g, _ = _canli_sahte(monkeypatch, at)
+    b = _etkilesimli()
+    args = {"to": ["a@b.co"], "body": govde}
+    assert g._canli(b, "gmail", "send_message", args)["durum"] == beklenen
+    ikinci = g._canli(b, "gmail", "send_message", args)
+    if beklenen == "hata":
+        assert ikinci.get("durum") != "durduruldu" and ikinci.get("dogrulandi")
+    else:
+        assert ikinci["durum"] == "durduruldu"
+
+
+def test_belirsiz_kilit_24_saat_sonra_kalkar():
+    iz = Izin(RetSorucu())
+    veri = {"kilit": "24-saat-6"}
+    k = iz.anahtar("test:kilit24", veri)
+    iz._yaz(k, "test:kilit24", "", "belirsiz")
+    with iz._db_kilit, iz.db:
+        iz.db.execute("update eylem set zaman=? where anahtar=?", (time.time() - 90000, k))
+    r = iz.kritik("test:kilit24", "b", "a", veri, lambda: {"ok": 1}, onay_gerekli=False)
+    assert r["durum"] == "tamam"
+    iz2 = Izin(RetSorucu())
+    k2 = iz2.anahtar("test:kilit24b", veri)
+    iz2._yaz(k2, "test:kilit24b", "", "belirsiz")
+    assert iz2.kritik("test:kilit24b", "b", "a", veri, lambda: {"ok": 1}, onay_gerekli=False)["durum"] == "durduruldu"
 
 
 def test_hafiza_akisi_yeni_surec_ve_uzun_tercih(tmp_path):
@@ -1024,3 +1151,423 @@ def test_stdio_freefall_kullanici_devraldi_durumu(monkeypatch):
     assert sonuc["istek"] == "req-ff"
     assert sonuc["durum"] == "durduruldu"
     assert sonuc["ekran_sonucu"] == "kullanici_devraldi"
+
+
+def _hafiza_bag(tmp_path, istek):
+    from yerelajan.hafiza import Hafiza
+    s = EvetSorucu()
+    b = bag(s)
+    b.hafiza = Hafiza(llm=None, kasa=tmp_path / "kasa", arkaplan=False)
+    b.ek.update(istek=istek, harici_okundu=True)
+    return b, s
+
+
+def test_artik_harici_okununca_sorar(tmp_path):
+    b, s = _hafiza_bag(tmp_path, "artık kahvemi şekersiz içiyorum")
+    A.KAYIT["hafiza_kaydet"].fn(b, "Kullanıcı", "kahve şekersiz", "tercih")
+    assert len(s.sorular) == 1
+
+
+def test_hatirla_harici_okununca_sormaz(tmp_path):
+    b, s = _hafiza_bag(tmp_path, "bunu hatırla: kahvemi şekersiz içerim")
+    A.KAYIT["hafiza_kaydet"].fn(b, "Kullanıcı", "kahve şekersiz", "tercih")
+    assert len(s.sorular) == 0
+
+
+def test_hafiza_onayi_tum_metni_gosterir(tmp_path):
+    b, _ = _hafiza_bag(tmp_path, "şu sayfayı özetle")
+    ayrintilar = []
+
+    class S:
+        def __call__(self, baslik, ayrinti):
+            ayrintilar.append(ayrinti)
+            return True
+    b.izin = Izin(S())
+    bilgi = "".join(chr(97 + i % 26) for i in range(380))
+    A.KAYIT["hafiza_kaydet"].fn(b, "Kullanıcı", bilgi, "tercih")
+    assert bilgi in ayrintilar[0]
+
+
+def test_is_akisi_gozlem_satiri_ayristirilmaz(tmp_path):
+    from yerelajan.hafiza import Hafiza
+    h = Hafiza(None, kasa=tmp_path / "kasa", arkaplan=False)
+    yol = tmp_path / "kasa" / "is-akislari" / "x.md"
+    yol.write_text("---\ntitle: X\ntype: is_akisi\ncreated: 2026-12-22\n---\n# X\n\n"
+                   "- [tercih] kahve şekersiz (2026-12-22)\n", encoding="utf-8")
+    _, g = h._ayristir(yol)
+    assert len(g) == 1 and g[0][0] == "is_akisi"
+
+
+def test_iki_hafiza_birbirini_gorur(tmp_path):
+    from yerelajan.hafiza import Hafiza
+    a = Hafiza(None, kasa=tmp_path / "kasa", arkaplan=False)
+    b = Hafiza(None, kasa=tmp_path / "kasa", arkaplan=False)
+    a.kaydet("kahve", "şekersiz", "tercih")
+    assert b.ara("kahve")
+
+
+def test_hafiza_yerinde_duzenleme_gorulur(tmp_path):
+    from yerelajan.hafiza import Hafiza
+    h = Hafiza(None, kasa=tmp_path / "kasa", arkaplan=False)
+    h.kaydet("kahve", "şekersiz", "tercih")
+    assert h.ara("kahve")
+    dosya = next((tmp_path / "kasa").rglob("*.md"))
+    metin = dosya.read_text(encoding="utf-8")
+    st = dosya.stat().st_mtime_ns
+    # Obsidian gibi yerinde kaydet: dizin mtime değişmez, dosya mtime değişir.
+    with open(dosya, "r+", encoding="utf-8") as f:
+        f.write(metin.replace("şekersiz", "sütlüyok"))
+    os.utime(dosya, ns=(st + 5_000_000_000, st + 5_000_000_000))
+    assert any("sütlüyok" in r["bilgi"] for r in h.ara("kahve"))
+
+
+def test_freefall_onay_etiketleri_sirali(monkeypatch):
+    import asyncio, threading
+    from types import SimpleNamespace
+    from freefall.providers.openai_compatible import OpenAICompatibleProvider
+    from freefall.server import dispatch
+    from freefall.brain import loop as L
+    from yerelajan.araclar import bilgisayar as B
+    for nesne, ad in ((OpenAICompatibleProvider, "headers"), (dispatch.WireGate, "ask"), (L.Brain, "run")):
+        monkeypatch.setattr(nesne, ad, getattr(nesne, ad))
+    k = object.__new__(B.Kopru)
+    k.onaylar, k.onay_suresi, k.kaydetme = [], 0.0, False
+    k.iptal = threading.Event()
+    olaylar = []
+    k.sorucu = lambda tur, baslik, ayrinti: olaylar.append("soru") or True
+    k._yamala()
+
+    class Oturum:
+        async def label(self, ad):
+            olaylar.append(ad)
+
+    gate = SimpleNamespace(s=Oturum())
+    r = asyncio.run(dispatch.WireGate.ask(gate, SimpleNamespace(raw="press cmd+q"), SimpleNamespace(reason="x")))
+    assert r is True and olaylar == ["Waiting for you", "soru", "Working"]
+
+
+def test_cjk_temizle():
+    from yerelajan.ajan import cjk_temizle
+    assert cjk_temizle("Günde约 +%0,05") == "Günde +%0,05"
+    assert cjk_temizle("İstanbul 15°C") == "İstanbul 15°C"
+
+
+def test_cjk_temizle_istekte_cjk_varsa_dokunulmaz():
+    from yerelajan.ajan import cjk_temizle_istege_gore
+    assert cjk_temizle_istege_gore("merhaba", "Günde约") == "Günde"
+    assert cjk_temizle_istege_gore("你好", "你好 dünya") == "你好 dünya"
+
+
+def test_stdio_sonuc_hassas(monkeypatch):
+    import io
+    from types import SimpleNamespace
+    from yerelajan import stdio
+    sahte = SimpleNamespace(gecmis=[], oturum_gruplar=set(), ozel=False, ozel_gecmis=False, hafiza=None, bekle=lambda: None)
+
+    def calistir(metin, iptal):
+        sahte.ozel = True
+        return {"durum": "tamam", "yanit": "x"}
+    sahte.calistir = calistir
+    monkeypatch.setattr(stdio, "kur_ajan", lambda *a: sahte)
+    cikis = io.StringIO()
+    k = stdio.Kopru(cikis)
+    k.al({"tur": "sohbet", "istek": "h1", "metin": "merhaba"})
+    k.isci.join(5)
+    satirlar = [json.loads(s) for s in cikis.getvalue().splitlines() if s.strip()]
+    sonuc = [s for s in satirlar if s["tur"] == "sonuc"][0]
+    assert sonuc["hassas"] is True
+
+
+def test_stdio_sonuc_istisnada_hassas_true(monkeypatch):
+    import io
+    from types import SimpleNamespace
+    from yerelajan import stdio
+    sahte = SimpleNamespace(gecmis=[], oturum_gruplar=set(), ozel=False, ozel_gecmis=False, hafiza=None, bekle=lambda: None)
+
+    def calistir(metin, iptal):
+        raise RuntimeError("beklenmeyen")
+    sahte.calistir = calistir
+    monkeypatch.setattr(stdio, "kur_ajan", lambda *a: sahte)
+    cikis = io.StringIO()
+    k = stdio.Kopru(cikis)
+    k.al({"tur": "sohbet", "istek": "h1", "metin": "parolam abc"})
+    k.isci.join(5)
+    satirlar = [json.loads(s) for s in cikis.getvalue().splitlines() if s.strip()]
+    sonuc = [s for s in satirlar if s["tur"] == "sonuc"][0]
+    assert sonuc["durum"] == "hata" and sonuc["hassas"] is True
+
+
+def test_stdio_alt_surec_protokol_borusunu_gormez():
+    kod = (
+        "import subprocess\n"
+        "from types import SimpleNamespace\n"
+        "from yerelajan import stdio\n"
+        "def calistir(metin, iptal):\n"
+        "    subprocess.run(['/bin/echo', 'SIZINTI'])\n"
+        "    return {'durum': 'tamam', 'yanit': 'x'}\n"
+        "a = SimpleNamespace(gecmis=[], oturum_gruplar=set(), ozel=False, ozel_gecmis=False, hafiza=None, bekle=lambda: None, calistir=calistir)\n"
+        "stdio.kur_ajan = lambda *x: a\n"
+        "stdio.baslat()\n"
+    )
+    p = subprocess.run([sys.executable, "-c", kod], input='{"tur":"sohbet","istek":"s1","metin":"selam"}\n',
+                       capture_output=True, text=True, cwd=str(Path(__file__).resolve().parent.parent), timeout=60)
+    assert "SIZINTI" not in p.stdout
+    satirlar = [json.loads(s) for s in p.stdout.splitlines() if s.strip()]
+    assert any(s["tur"] == "sonuc" for s in satirlar)
+    assert "SIZINTI" in p.stderr
+
+
+def test_stdio_model_baslat_ve_omlx_surec(monkeypatch):
+    import io
+    import subprocess
+    from types import SimpleNamespace
+    from yerelajan import ayar, stdio
+    cagrilar = []
+    monkeypatch.setattr(stdio.subprocess, "Popen", lambda *a, **k: cagrilar.append((a, k)))
+    sahte_ajan = SimpleNamespace(gecmis=[], oturum_gruplar=set(), ozel_gecmis=False, bekle=lambda: None)
+    monkeypatch.setattr(stdio, "kur_ajan", lambda *a: sahte_ajan)
+    cikis = io.StringIO()
+    k = stdio.Kopru(cikis)
+    k.al({"tur": "model_baslat", "istek": "req-model"})
+    yanit = json.loads(cikis.getvalue().splitlines()[0])
+    assert yanit == {"tur": "model_baslat", "istek": "req-model"}
+    (arglar, kw), = cagrilar
+    assert arglar[0] == [str(ayar.V1 / "bin/ajan"), "start"]
+    assert kw["stdin"] == subprocess.DEVNULL and kw["stdout"] == subprocess.DEVNULL
+    assert kw["stderr"] == subprocess.DEVNULL and kw["start_new_session"] is True
+
+    komutlar = []
+    monkeypatch.setattr(stdio.subprocess, "run", lambda c, **kw: komutlar.append(c) or SimpleNamespace(returncode=0))
+    assert stdio._omlx_surec() is True and komutlar == [["pgrep", "-x", "omlx-server"]]
+    monkeypatch.setattr(stdio.subprocess, "run", lambda c, **kw: SimpleNamespace(returncode=1))
+    assert stdio._omlx_surec() is False
+
+    def patla(*a, **kw):
+        raise OSError("yok")
+    monkeypatch.setattr(stdio.subprocess, "run", patla)
+    assert stdio._omlx_surec() is False
+    monkeypatch.setattr(stdio.subprocess, "Popen", patla)
+    cikis.truncate(0); cikis.seek(0)
+    k.al({"tur": "model_baslat", "istek": "req-model2"})
+    assert json.loads(cikis.getvalue().splitlines()[0])["tur"] == "hata"
+
+
+def test_durum_otomatik_baslatma(tmp_path, monkeypatch):
+    import plistlib
+    from yerelajan import __main__ as M
+    monkeypatch.setattr(M, "AJAN_PLISTLERI", tmp_path)
+    assert not M.otomatik_baslatma_var()
+    ajan = tmp_path / "ajan"
+    ajan.write_text("#!/bin/sh\n")
+    (tmp_path / "tr.yerelajan.model.plist").write_bytes(plistlib.dumps({"ProgramArguments": [str(ajan), "start"]}))
+    assert not M.otomatik_baslatma_var()
+    (tmp_path / "tr.yerelajan.ui.plist").write_bytes(plistlib.dumps({"ProgramArguments": ["/usr/bin/open"]}))
+    assert M.otomatik_baslatma_var()
+    ajan.unlink()
+    assert not M.otomatik_baslatma_var()
+
+
+def test_istemci_args_overlay():
+    from yerelajan.araclar import bilgisayar as B
+    for uyg, surus in ((None, True), ("Safari", False), ("Safari", True)):
+        a = B._istemci_args(5555, uyg, surus)
+        assert "--overlay" in a and "ws://127.0.0.1:5555" in a
+    a = B._istemci_args(1, "Safari", True)
+    assert a[a.index("--target-app") + 1] == "Safari"
+    assert a[a.index("--interrupt-on-input") + 1] == "yes"
+
+
+def _ses_kopru(monkeypatch, tmp_path):
+    import io
+    import threading
+    from types import SimpleNamespace
+    from yerelajan import ayar, stdio
+    monkeypatch.setattr(ayar, "EV", tmp_path)
+    monkeypatch.setattr(stdio, "kur_ajan", lambda *a: SimpleNamespace(gecmis=[], bekle=lambda: None))
+    k = stdio.Kopru(io.StringIO())
+    return k, threading
+
+
+def _ses_olaylar(k, tur, bekle=3.0):
+    import json
+    import time
+    son = time.time() + bekle
+    while time.time() < son:
+        with k.kilit:
+            ol = [json.loads(s) for s in k.cikis.getvalue().splitlines()]
+        if any(o["tur"] == tur for o in ol):
+            return ol
+        time.sleep(0.02)
+    return ol
+
+
+def test_stdio_ses_gorev_surerken_calisir(monkeypatch, tmp_path):
+    from yerelajan.araclar import medya
+    k, _ = _ses_kopru(monkeypatch, tmp_path)
+    (tmp_path / "tmp").mkdir()
+    dosya = tmp_path / "tmp" / "ses-abc.wav"
+    dosya.write_bytes(b"RIFF")
+    monkeypatch.setattr(medya, "transkript", lambda p, dil=None: "merhaba")
+    k.istek = "gorev1"
+    k.al({"tur": "ses", "istek": "s1", "dosya": str(dosya)})
+    ol = _ses_olaylar(k, "ses_metin")
+    m = [o for o in ol if o["tur"] == "ses_metin"]
+    assert m and m[0]["metin"] == "merhaba" and m[0]["istek"] == "s1"
+    assert not any(o["tur"] == "hata" for o in ol)
+    import time
+    for _ in range(100):
+        if not dosya.exists():
+            break
+        time.sleep(0.02)
+    assert not dosya.exists()
+
+
+def test_stdio_ses_disaridaki_dosyayi_reddeder(monkeypatch, tmp_path):
+    from yerelajan.araclar import medya
+    k, _ = _ses_kopru(monkeypatch, tmp_path)
+    (tmp_path / "tmp").mkdir()
+    cagri = []
+    monkeypatch.setattr(medya, "transkript", lambda p, dil=None: cagri.append(p) or "x")
+    dis = tmp_path / "x.wav"
+    dis.write_bytes(b"RIFF")
+    kotu_ad = tmp_path / "tmp" / "baska.wav"
+    kotu_ad.write_bytes(b"RIFF")
+    link = tmp_path / "tmp" / "ses-link.wav"
+    link.symlink_to(dis)
+    for yol in ("/tmp/x.wav", str(dis), str(kotu_ad), str(link), 5):
+        k.cikis.truncate(0)
+        k.cikis.seek(0)
+        k.al({"tur": "ses", "istek": "s2", "dosya": yol})
+        ol = _ses_olaylar(k, "hata")
+        assert [o["kod"] for o in ol if o["tur"] == "hata"] == ["ses_yolu"], yol
+    assert not cagri and dis.exists() and kotu_ad.exists()
+
+
+def test_stdio_ses_istek_kimliksiz_aktif_gorevin_kimligini_almaz(monkeypatch, tmp_path):
+    from yerelajan.araclar import medya
+    k, _ = _ses_kopru(monkeypatch, tmp_path)
+    (tmp_path / "tmp").mkdir()
+    dosya = tmp_path / "tmp" / "ses-abc.wav"
+    dosya.write_bytes(b"RIFF")
+    cagri = []
+    monkeypatch.setattr(medya, "transkript", lambda p, dil=None: cagri.append(p) or "x")
+    k.istek = "gorev1"
+    for g in ({"tur": "ses", "dosya": str(dosya)}, {"tur": "ses", "istek": "kötü id!", "dosya": str(dosya)}):
+        k.cikis.truncate(0)
+        k.cikis.seek(0)
+        k.al(g)
+        ol = _ses_olaylar(k, "hata")
+        h = [o for o in ol if o["tur"] == "hata"]
+        assert len(h) == 1 and h[0]["kod"] == "gecersiz" and h[0]["istek"] != "gorev1"
+    import time
+    time.sleep(0.1)
+    assert not cagri and dosya.exists()
+
+
+def test_bugun_google_kapali(monkeypatch):
+    from yerelajan import bugun
+    from yerelajan.araclar import google, mac
+    monkeypatch.setattr(google, "bagli_mi", lambda: False)
+    monkeypatch.setattr(google, "istemci", lambda u: pytest.fail("Google çağrılmamalı"))
+    monkeypatch.setattr(mac, "hatirlatici_satirlari", lambda liste=None, bugune_kadar=False: ["Liste | Süt al | 22 Aralık 2026 09:00"])
+    o = bugun.bugun_ozeti()
+    assert o["takvim"]["durum"] == "kapali" and o["posta"]["durum"] == "kapali"
+    assert o["hatirlatici"] == {"durum": "tamam", "ogeler": [{"baslik": "Süt al", "tarih": "22 Aralık 2026 09:00"}]}
+
+
+def test_bugun_bolum_hatasi_digerlerini_bozmaz(monkeypatch):
+    from yerelajan import bugun
+    from yerelajan.araclar import google, mac
+
+    class Sahte:
+        def __init__(self, urun):
+            self.urun = urun
+
+        def cagir(self, ad, veri, **k):
+            if self.urun == "takvim":
+                raise RuntimeError("özel ayrıntı")
+            assert ad == "search_threads" and veri["query"] == "is:unread is:important newer_than:2d"
+            assert veri["view"] == "THREAD_VIEW_SUMMARY"
+            return {"threads": [{"id": f"t{i}", "messageCount": 1,
+                                 "messages": [{"sender": f"K{i} <k{i}@example.com>", "subject": f"Konu {i}"}]} for i in range(5)]}
+    monkeypatch.setattr(google, "bagli_mi", lambda: True)
+    monkeypatch.setattr(google, "istemci", Sahte)
+    monkeypatch.setattr(mac, "hatirlatici_satirlari", lambda liste=None, bugune_kadar=False: [])
+    o = bugun.bugun_ozeti()
+    assert o["takvim"] == {"durum": "hata"}
+    assert o["posta"]["durum"] == "tamam" and o["posta"]["sayi"] == 5 and len(o["posta"]["ilk"]) == 3
+    assert o["posta"]["ilk"][0] == {"gonderen": "K0 <k0@example.com>", "konu": "Konu 0"}
+    assert o["hatirlatici"] == {"durum": "tamam", "ogeler": []}
+
+
+def test_bugun_takvim_etkinlikleri(monkeypatch):
+    from yerelajan import bugun
+    from yerelajan.araclar import google, mac
+
+    class Sahte:
+        def __init__(self, urun):
+            self.urun = urun
+
+        def cagir(self, ad, veri, **k):
+            if self.urun == "takvim":
+                import re
+                for k in ("startTime", "endTime"):
+                    assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d", veri[k])
+                return {"events": [{"summary": "Plan", "start": {"dateTime": "2026-12-22T09:30:00+03:00"}, "location": "Ofis"},
+                                   {"summary": "Tatil", "start": {"date": "2026-12-22"}}]}
+            return {}
+    monkeypatch.setattr(google, "bagli_mi", lambda: True)
+    monkeypatch.setattr(google, "istemci", Sahte)
+    monkeypatch.setattr(mac, "hatirlatici_satirlari", lambda liste=None, bugune_kadar=False: [])
+    o = bugun.bugun_ozeti()
+    from datetime import datetime
+    beklenen = datetime.fromisoformat("2026-12-22T09:30:00+03:00").astimezone().strftime("%H:%M")
+    assert o["takvim"]["etkinlikler"] == [{"saat": beklenen, "baslik": "Plan", "yer": "Ofis"},
+                                          {"saat": "Tüm gün", "baslik": "Tatil", "yer": ""}]
+    assert o["posta"] == {"durum": "tamam", "sayi": 0, "ilk": []}
+
+
+def _gecmis_kopru(monkeypatch):
+    import io
+    from types import SimpleNamespace
+    from yerelajan import stdio
+    sahte = SimpleNamespace(gecmis=[{"role": "user", "content": "eski"}], oturum_gruplar={"x"}, ozel_gecmis=True,
+                            hafiza=None, bekle=lambda: None)
+    monkeypatch.setattr(stdio, "kur_ajan", lambda *a: sahte)
+    k = stdio.Kopru(io.StringIO())
+    return k, sahte
+
+
+def _satirlar(k):
+    with k.kilit:
+        return [json.loads(s) for s in k.cikis.getvalue().splitlines() if s.strip()]
+
+
+def test_stdio_gecmis_yukle(monkeypatch):
+    k, ajan = _gecmis_kopru(monkeypatch)
+    k.al({"tur": "gecmis_yukle", "istek": "g1", "turlar": [{"kullanici": "a", "asistan": "b"}, {"kullanici": "c", "asistan": "d"}]})
+    assert ajan.gecmis == [{"role": "user", "content": "a"}, {"role": "assistant", "content": "b"},
+                           {"role": "user", "content": "c"}, {"role": "assistant", "content": "d"}]
+    assert ajan.ozel_gecmis is False
+    assert _satirlar(k)[-1] == {"tur": "gecmis_yuklendi", "istek": "g1", "adet": 2}
+    onceki = list(ajan.gecmis)
+    k.al({"tur": "gecmis_yukle", "istek": "g2", "turlar": [{"kullanici": "a", "asistan": "b"}] * 13})
+    assert _satirlar(k)[-1]["tur"] == "hata" and ajan.gecmis == onceki
+    k.al({"tur": "gecmis_yukle", "istek": "g3", "turlar": [{"kullanici": "a" * 16001, "asistan": "b"}]})
+    assert _satirlar(k)[-1]["tur"] == "hata" and ajan.gecmis == onceki
+    k.istek = "gorev"
+    k.al({"tur": "gecmis_yukle", "istek": "g4", "turlar": []})
+    son = _satirlar(k)[-1]
+    assert son["tur"] == "hata" and son["kod"] == "mesgul_veya_gecersiz_kimlik" and ajan.gecmis == onceki
+
+
+def test_stdio_bugun_yan_kanal(monkeypatch):
+    from yerelajan import bugun
+    k, _ = _gecmis_kopru(monkeypatch)
+    monkeypatch.setattr(bugun, "bugun_ozeti", lambda: {"takvim": {"durum": "kapali"}})
+    k.istek = "gorev"
+    k.al({"tur": "bugun", "istek": "b1"})
+    ol = _ses_olaylar(k, "bugun")
+    assert {"tur": "bugun", "istek": "b1", "takvim": {"durum": "kapali"}} in ol
+    k.al({"tur": "bugun"})
+    assert _satirlar(k)[-1]["kod"] == "gecersiz"

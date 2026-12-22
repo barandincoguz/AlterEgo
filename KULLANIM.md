@@ -2,18 +2,82 @@
 
 Çıkarım Qwen4 ve oMLX üzerinde, konuşma tanıma yerel Whisper ile çalışır. Web araştırması
 dış sitelere ve seçilen arama sağlayıcılarına sorgu gönderir. Google araçları ayrı OAuth izni gerektirir.
-[Canlı uygulama denetimi](MVP.md) bu Mac üzerindeki son gözlemleri, [önceki rapor](DENETIM.md) ilk sürümü kapsar.
+[Önceki denetim raporu](DENETIM.md) ilk sürümü kapsar.
+
+## Arayüz
+
+Menü çubuğunda **YerelAjan** uygulaması çalışır (macOS 26+, yalnız Command Line Tools ile derlenir).
+Aynı `ajan stdio` oturumunu kullanır, ikinci bir model veya servis başlatmaz.
+
+**Kurulum:** `bin/ajan-ui --kur` uygulamayı derler, `~/Applications/YerelAjan.app` olarak kurar ve iki LaunchAgent
+ekler: `tr.yerelajan.model` (modeli oturum açılışında başlatır) ve `tr.yerelajan.ui` (uygulamayı arka planda başlatır).
+`bin/ajan-ui --kaldir` ikisini kaldırır, çalışan uygulamayı kapatır ve `~/Applications/YerelAjan.app`'i Finder ile Çöp Sepeti'ne taşır
+(`rm` kullanmaz). `~/.yerelajan` verisine dokunmaz. Tek kopya çalışır: `ajan-ui` kuruluysa kurulu kopyayı açar.
+Yalnız derlemek için `bin/ajan-ui --derle`, ana pencereyi açmak için `ajan-ui`.
+
+**Komut çubuğu (⌃Space):**
+- Kısa bas: çubuk açılır. `Esc` kapatır, `⌘O` konuşmayı ana pencerede açar.
+- 0,3 sn'den uzun basılı tut: bas-konuş. Konuşma yazıya dökülünce otomatik gönderilir. Bir görev sürüyorsa
+  veya model kapalıysa gönderilmez, taslak olarak çubukta kalır.
+- Menü çubuğundaki **Sesli yanıt** (varsayılan kapalı) açılırsa yanıtlar Yelda sesiyle okunur. Herhangi bir ⌃Space basışı konuşmayı durdurur.
+- Raycast'teki ⌃Space atamasıyla çakışırsa birini kaldır (Raycast artık gerekmez).
+- Klavye giriş kaynağı kısayolu da ⌃Space olabilir: Sistem Ayarları → Klavye → Klavye Kısayolları → Giriş Kaynakları'nda kapat ya da değiştir.
+- Model hazır değilse çubukta "Model başlatılıyor…" ya da "Model kapalı" + **Başlat** görünür; Enter reddedilirse nedeni çubukta yazar, metin silinmez.
+
+**Kapsül (sağ üst):** görevin geçerli adımını gösterir, `Durdur` düğmesi vardır.
+- Onaylar kartta tam ayrıntı ve 120 sn geri sayımla gösterilir. Kart aynı anda yalnız tek yüzeyde görünür:
+  komut çubuğu açıksa orada, değilse ana pencere önde ise sayfada, hiçbiri değilse kapsülde.
+- `Onayla` kart göründükten 1 sn sonra ve ayrıntı sonuna kadar okunduktan sonra etkinleşir (kısa metinde kaydırma gerekmez).
+  Return'e bağlı değildir. `Vazgeç` her zaman çalışır, `Esc` de vazgeçer. Süre dolarsa istek reddedilir.
+- Uygulama önde değilse macOS bildirimi gönderilir (içeriği genel: "Yerel Ajan onay bekliyor"; ayrıntı bildirime yazılmaz).
+- Kapsül Freefall'ın ekran görüntüsünden gizlenir. Ekran sürülürken Freefall kendi göstergesini çıkarır, `Esc×2` durdurur.
+
+**Kenar çubuğu:**
+- **Bugün** (açılışta): bugünkü takvim, son 2 günün önemli okunmamış 3 postası, vakti gelen/geçen anımsatıcılar.
+  Model çağırmaz. Görünürken 10 dk'da bir yenilenir.
+- **Sohbetler:** geçmiş konuşmalar `~/.yerelajan/sohbetler` altında tutulur. Hassas turlar kaydedilmez,
+  30 günden eski dosyalar silinir, **Geçmişi temizle** hepsini siler. Eski bir sohbeti açınca son 12 tur bağlam olarak sürer.
+- **Hafıza:** hafıza kayıtlarını arar, günceller, geçmişe alır. Yeni kayıt yalnız sohbetten yazılır.
+
+**Model kapalıysa** uygulama "Model kapalı" ve **Başlat** düğmesini gösterir.
+
+**Kısayollar:** `⌘N` yeni sohbet, `⌘.` görevi durdur, `⌘1` Bugün, `⌘2` Sohbet, `⌘3` Hafıza, `⌘R` bağlantıyı yenile,
+`⇧Return`/`⌥Return` yeni satır.
+
+**İzinler ve günlük:** uygulama Tam Disk Erişimi, Erişilebilirlik veya Ekran Kaydı istemez, ekranı backend'in
+Freefall kapısı sürer. Mikrofon bas-konuş için gerekir. `OSLog`'a kullanıcı metni, yanıt, belirteç veya ekran içeriği yazılmaz.
+Onaylar (özellikle Gmail/Takvim yazmaları) eksiksiz gösterilir, otomatik onaylanmaz.
+Görünüm: yoğun okuma yüzeyleri opak, cam efekti yalnız sistem katmanlarında ve yüzen girişte. Saydamlığı azalt, artan kontrast
+ve hareketi azalt ayarlarına uyar. Durumlar renkle birlikte simge ve metinle gösterilir.
+
+**Sorun giderme:**
+- *Bağlantı kesildi:* üst şeritte `Yeniden Bağlan` (`⌘R`). `ajan durum` ile oMLX'in `127.0.0.1:18588` üzerinde çalıştığını denetle.
+- *Hizmet kontrolü:* `ajan durum` otomatik başlatmayı da gösterir. Eksikse `bin/ajan-ui --kur`.
+- *Derleme:* `xcodebuild` gerekmez, Swift 6.3+ ve macOS 26 SDK yeterli. Testler `macos/scripts/test.sh`.
+- Arka planda yalnız iki servis çalışır (model ve uygulama). Günlük: `~/.yerelajan/ui-backend.log`.
+
+**`ajan stdio` protokolü (kendi arayüzünü yazmak için):** UTF-8, satır başına bir JSON, port açılmaz, aynı anda tek etkin iş.
+```json
+{"tur":"sohbet","istek":"kimlik","metin":"Haftalık notu hazırla"}
+{"tur":"iptal","istek":"kimlik"}
+{"tur":"onay","istek":"kimlik","soru":"tek-kullanımlık-soru","kabul":false}
+{"tur":"gecmis","istek":"kimlik"}   {"tur":"yeni","istek":"kimlik"}   {"tur":"hafiza","istek":"kimlik","sorgu":"Kuzey"}
+```
+Her yanıt boş olmayan `istek` taşır, `onay` olayı ayrıca `soru` taşır. Akış: `basladi` → `durum`/`arac`/`taslak`
+(geçici) → [`onay`] → `sonuc`. Yalnız `sonuc` içindeki `durum` ve `kanit` nihai durumdur. `onay` başlığı ve ayrıntısı
+eksiksiz gösterilmeli, cevapsız onay 120 sn'de reddedilir. Eski kimlikli ve iptal sonrası gelen yanıtlar geçersizdir.
+Girdi satırı en çok 64 KB. Geçmiş son 12 mesajı döndürür. Diğer türler: `hafiza_unut`, `hafiza_guncelle`, `sistem_durumu`.
 
 ## Nereden açılır
 
 | Yol | Nasıl | Onaylar |
 |---|---|---|
-| Native macOS arayüzü | `ajan-ui` (veya `~/YerelAjan-V3/bin/ajan-ui` / `macos/build/YerelAjan.app`) | Uygulama içi onay penceresi (`Vazgeç` / `Onayla`, 120 sn) |
+| Menü çubuğu uygulaması | ⌃Space komut çubuğu veya `ajan-ui` (ayrıntı: Arayüz) | Uygulama içi onay kartı (`Vazgeç` / `Onayla`, 120 sn) |
 | Bas-konuş | `ajan --ses` veya sohbette `/ses` | Önce duyulan metni, sonra gerekiyorsa eylemi onayla |
 | Ses dosyası | `ajan --ses-dosya ~/komut.wav` | Metni onaylamadan komut çalışmaz |
 | Terminal sohbeti | `ajan` | terminalde `e/H` |
 | Tek istek | `ajan "İndirilenler'deki PDF'leri Faturalar klasörüne taşı"` | terminalde |
-| Kısayol (⌃Space) | Raycast → Script Commands → Add Directory → `~/YerelAjan-V3/raycast`, "Ajan" komutuna ⌃Space ata (isteğe bağlı "Ajan Arayüzü" komutu native uygulamayı açar) | macOS penceresi |
+| Raycast (isteğe bağlı) | Raycast → Script Commands → Add Directory → `~/YerelAjan-V3/raycast`; "Ajan" komutu terminal penceresi, "Ajan Arayüzü" (`raycast/ajan-arayuz.sh`) uygulamayı açar. ⌃Space'i uygulama kullanıyorsa Raycast'e başka tuş ata | macOS penceresi |
 | Planlı | "her sabah 08:30'da gelen kutumu özetle" de | macOS penceresi (2 dk yanıt yoksa yapılmaz) |
 
 - **Ekran kontrolü** için “Bilgisayarımı kullan” diye başlayabilirsin. Qwen4 uygun uygulamayı seçer.
@@ -103,9 +167,9 @@ Terminal çekirdek (sandbox) kuralları, komut nasıl yazılırsa yazılsın (`b
    `ajan durum` kaydı denetler. Fiilî erişimi sınamak için bir okuma isteği gerekir.
    [Google kurulum kılavuzu](https://developers.google.com/workspace/guides/configure-mcp-servers)
    gerekli servisleri ve kişisel hesap adımlarını açıklar.
-2. **Raycast kısayolu**: yukarıdaki tablo. Ekran görevlerinin ⌃Space'ten de çalışması için Sistem Ayarları →
-   Gizlilik ve Güvenlik → **Erişilebilirlik** ve **Ekran ve Sistem Ses Kaydı** listelerinde Raycast'i aç (terminalden
-   kullanıyorsan aynı izinler terminal uygulamanda, ör. Ghostty, gerekir).
+2. **Ekran görevleri için izin**: Sistem Ayarları → Gizlilik ve Güvenlik → **Erişilebilirlik** ve **Ekran ve Sistem Ses Kaydı**
+   listelerinde ajanı başlatan uygulamayı aç (Raycast kullanıyorsan Raycast, terminalden kullanıyorsan terminal uygulaması, ör. Ghostty).
+   Menü çubuğu uygulamasının kendisi bu izinleri istemez.
 3. İsteğe bağlı `~/.yerelajan/ayar.json`:
    ```json
    {"hafiza_kasasi": "~/Obsidian/Kasa/Ajan",
@@ -123,45 +187,20 @@ Her konu bir not; gözlemler `- [kategori] olgu (tarih)`. Değişen bilginin esk
 Hassas bilgi filtresi kusursuz değildir. Parolaları ve anahtarları komuta yazma.
 Oturum geçmişi, görev kaydı ve kalıcı tercihler ayrıdır. Yeni oturumda yöntem adını kullanabilir
 veya önceki işi tarif edebilirsin. Öğrenme her görevde yapılmaz. Yöntem ve tercihler eylem izni vermez.
-Yerel arayüz bağlantısı için `ajan stdio` komutunun [ileti biçimine](MVP.md) bak.
-
-## Native macOS 26 arayüzü (`YerelAjan.app`)
-
-macOS 26+ (Tahoe) üzerinde çalışan, `bin/ajan stdio` JSONL köprüsüne doğrudan bağlanan yerel SwiftUI/AppKit arayüzüdür. Tasarım ve erişilebilirlik kararları [UI_DESIGN.md](UI_DESIGN.md), protokol ve süreç yaşam döngüsü [UI_ARCHITECTURE.md](UI_ARCHITECTURE.md), doğrulama sonuçları [UI_TEST_REPORT.md](UI_TEST_REPORT.md) dosyalarındadır.
-
-### Başlatma ve derleme
-- Açmak için: `ajan-ui` (veya `~/YerelAjan-V3/bin/ajan-ui`, ya da doğrudan `open ~/YerelAjan-V3/macos/build/YerelAjan.app`).
-- Yeniden derlemek için: `~/YerelAjan-V3/bin/ajan-ui --derle` (veya `~/YerelAjan-V3/macos/scripts/build-app.sh`).
-- Menü çubuğunda (`smallcircle.filled.circle` simgesi) aynı `ajan stdio` oturumunu paylaşan hızlı erişim paneli bulunur. Sistem geneli çakışan global kısayol kaydedilmez.
-- Kısayollar: `Return` gönder, `⇧Return` / `⌥Return` yeni satır, `⌘.` aktif görevi durdur, `⌘N` yeni sohbet, `⌘1` Sohbet, `⌘2` Hafıza, `⌘R` bağlantıyı yenile, onay penceresinde `Esc` Vazgeç.
-
-### Raycast uyumu
-- Mevcut `raycast/ajan.sh` ("Ajan", `⌃Space`) akışı **değiştirilmemiştir** ve aynen çalışmaya devam eder.
-- İsteğe bağlı olarak aynı `raycast/` klasöründeki `raycast/ajan-arayuz.sh` ("Ajan Arayüzü") komutuyla Raycast içinden native `YerelAjan.app` penceresi açılabilir (isteğe bağlı metin giriş alanına yerleştirilir, otomatik çalıştırılmaz).
-
-### İzinler ve güvenlik
-- `YerelAjan.app` kendi başına Tam Disk Erişimi, yardımcı servis (LaunchAgent), geniş sandbox istisnası veya Erişilebilirlik/Ekran Kaydı istemez; tüm ekran sürüşü backend'in Freefall güvenlik kapısı ve `freefall-client` üzerinden yürür.
-- Arayüz günlüklerine (`OSLog`) kullanıcı metni, model yanıtı, OAuth belirteci, ekran içeriği veya tam araç parametreleri yazılmaz.
-- Onay pencereleri (özellikle Gmail ve Takvim yazmaları) eksiksiz gösterilir, gizlenmez ve otomatik onaylanmaz.
-
-### Sorun giderme
-- **Bağlantı kesildi uyarısı:** Üst şeritteki `Yeniden Bağlan` düğmesine basın (`⌘R`). `bin/ajan durum` ile `oMLX` sunucusunun `127.0.0.1:18588` üzerinde çalıştığını denetleyin.
-- **Derleme hatası (Xcode yok):** Uygulama yalnız Apple Command Line Tools (Swift 6.3+, macOS 26 SDK) ile derlenir; `xcodebuild` gerekmez.
-- **Kaldırma / arayüzü geri alma:**
-  - Yalnız başlatıcı bağlantısını ve derlenmiş uygulamayı kaldırmak için:
-    `rm -f ~/.local/bin/ajan-ui && rm -rf ~/YerelAjan-V3/macos/build ~/YerelAjan-V3/macos/.build`
-  - Tüm UI + `stdio` değişikliklerini önceki V3 temel sürümüne (`169edaf`) döndürmek için:
-    `cd ~/YerelAjan-V3 && git status --short && git reset --hard 169edaf` (veriler `~/.yerelajan` altında korunur).
+Yerel arayüz bağlantısı için Arayüz bölümündeki `ajan stdio` protokolüne bak.
 
 ## Testler
-- `bin/gece-testi [tur]`: birim testleri + 22 uçtan uca senaryo (gerçek yerel model, sentetik veri, tüm onaylar
+- `bin/gece-testi [tur]`: birim testleri + 43 uçtan uca senaryo (gerçek yerel model, sentetik veri, tüm onaylar
   reddedilir, Google sahte sunucu, ekran yalnız FixtureApp içinde). Testler atlanırsa çıkış kodu 2 olur. Rapor: `tests/sonuclar/<zaman>/rapor.md`.
-- Hızlı: `.venv/bin/python -I -m pytest tests/test_birim.py -q`
+- Hızlı: `.venv/bin/python -I -m pytest tests/test_birim.py -q`. Swift: `macos/scripts/test.sh`.
+- Arayüz canlı testleri (`LiveMacVerificationTests`) `ajan` ikilisini depo içinden bulur, `YERELAJAN_BIN` ile değiştirilebilir.
 
 ## Geri dönüş
-Ajan ve Freefall için birlikte [geri dönüş adımları](MVP.md) uygulanır.
-V1 (`~/YerelAjan-20261221`), V2 (`~/YerelAjan-V2`) ve oMLX ayarlarına dokunulmadı. V3'ü kaldırmak için
-`~/.local/bin/ajan` bağlantısını sil; veriler `~/.yerelajan` altında.
+Arayüzü kaldırmak için `bin/ajan-ui --kaldir`. V1 (`~/YerelAjan-20261221`), V2 (`~/YerelAjan-V2`) ve oMLX ayarlarına
+dokunulmadı. V3'ü kaldırmak için `~/.local/bin/ajan` bağlantısını sil; veriler `~/.yerelajan` altında.
+Kod değişikliklerini geri almak için git geçmişini kullan (`git log`, `git revert`). Google yetkisini kaldırmak için
+[hesap bağlantılarından](https://myaccount.google.com/connections) uygulamanın erişimini kaldır.
+Kod geri dönüşü OAuth iznini veya kullanıcı verilerini değiştirmez.
 
 ## Bilinen sınırlar
 - Tek ekran: harici monitördeki pencereler görülmez (Freefall tek ekran yakalar).
@@ -179,9 +218,14 @@ V1 (`~/YerelAjan-20261221`), V2 (`~/YerelAjan-V2`) ve oMLX ayarlarına dokunulma
   ile "mevcut"u açılış anında ayırır); böyle araçlar `onayli` çalıştırma ister ya da çıktıyı geçici klasöre yazar.
 - Freefall odak bilinmediğinde Enter için gereksiz onay isteyebilir (beyin bu yüzden düğme adını tercih eder).
 - İptal (Ctrl-C) model akışını, terminal komutlarını ve ekran görevini durdurmayı dener. ffmpeg/Whisper/Kestirme/tarayıcı
-  gibi uzun araç adımları ise o adım bitince durur. Açık bir onay penceresi iptalle kapanmaz (2 dk sonra kendiliğinden
-  "Vazgeç" sayılır).
+  gibi uzun araç adımları ise o adım bitince durur. Uygulamada iptal bekleyen onayı hemen bırakır (Vazgeç sayılır); terminal
+  oturumunda açık onay 2 dk sonra kendiliğinden "Vazgeç" sayılır.
 - Google etiket listesi ve dar filtreli Takvim sorgusu canlı sınandı. Yazma testleri sentetik ve
   reddedilen isteklerle sınırlıdır. Gerçek gönderim, davet ve silme yapılmadı.
 - Zotero kurulu değil (araç hazır; Zotero açılınca çalışır). Docling eklenmedi (taranmış/karmaşık PDF'lerde
   MarkItDown zayıf kalabilir).
+- Ekran görevlerinde bir okuma değişiklik kanıtı sayılmaz. Doğrulama yeni karede beklenen değeri arar, bu yöntem
+  menülerin tüm yan etkilerini, dosyanın kalıcı kaydını veya ileti teslimini kanıtlamaz. Birden fazla belge açıksa
+  belge kimliğini ayrıca kontrol et. Özel mod bir uygulamanın birden çok penceresini yakalayabilir. Kritik hesap işlerini Google araçlarıyla yap.
+- Tek model, tek etkin görev. "Kaydetme" koşulu tanınırsa ekran değişikliği başlatılmaz,
+  ancak bu doğal dilin tüm biçimlerini kapsamaz.
