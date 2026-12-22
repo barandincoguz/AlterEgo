@@ -275,6 +275,41 @@ class Hafiza:
         self._yaz_dosya(yol, self._kapat(yol.read_text(encoding="utf-8"), bilgi.strip(), kategori))
         return {"durum": "gecmise_alindi", "bilgi": bilgi}
 
+    def guncelle(self, konu, kategori, eski_bilgi, yeni_bilgi):
+        # Yalnız mevcut tekil aktif bir kaydı günceller; UI tek başına yeni kalıcı kayıt üretemez.
+        if kategori not in ("tercih", "proje", "kisi", "karar", "bilgi"):
+            return {"durum": "reddedildi", "neden": "geçersiz kategori"}
+        konu = " ".join(str(konu).split())[:80]
+        eski = str(eski_bilgi).strip()
+        yeni = " ".join(str(yeni_bilgi).split())[:400]
+        if not konu or not eski or not yeni:
+            return {"durum": "reddedildi", "neden": "konu ve bilgi boş olamaz"}
+        if gizli_mi(yeni) or gizli_mi(konu):
+            return {"durum": "reddedildi", "neden": "parola/anahtar/kart gibi gizli bilgi hafızaya yazılmaz"}
+        self.esitle()
+        satirlar = list(self.db.execute(
+            "select dosya from gozlem where konu=? and kategori=? and icerik=? and bit is null",
+            (konu, kategori, eski)))
+        if len(satirlar) != 1:
+            return {"durum": "bulunamadi", "hata": "Güncellenecek tekil aktif kayıt bulunamadı."}
+        if yeni == eski:
+            return {"durum": "zaten_kayitli", "bilgi": yeni}
+        yol = Path(satirlar[0][0])
+        metin = self._kapat(yol.read_text(encoding="utf-8"), eski, kategori)
+        satir = f"- [{kategori}] {yeni} ({bugun()})"
+        if "## Gözlemler" in metin:
+            bas, son = metin.split("## Gözlemler", 1)
+            govde, kalan = (son.split("\n## ", 1) + [""])[:2]
+            metin = bas + "## Gözlemler" + govde.rstrip("\n") + "\n" + satir + "\n" + ("\n## " + kalan if kalan else "")
+        else:
+            metin = metin.rstrip("\n") + "\n\n## Gözlemler\n" + satir + "\n"
+        self._yaz_dosya(yol, metin)
+        var = self.db.execute(
+            "select 1 from gozlem where dosya=? and kategori=? and icerik=? and bit is null",
+            (str(yol), kategori, yeni)).fetchone()
+        return {"durum": "guncellendi" if var else "belirsiz", "dogrulandi": bool(var),
+                "konu": konu, "kategori": kategori, "bilgi": yeni, "gecmise_alinan": eski}
+
     def ara(self, sorgu, k=8, gecmis=False, tur=None):
         self._vektorle()
         kosul = "" if gecmis else " and g.bit is null"

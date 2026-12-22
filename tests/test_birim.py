@@ -949,3 +949,78 @@ def test_ekran_bozuk_oneri_yurutulmez(monkeypatch):
     a = _denetim_ajan(Izin(RetSorucu()), ("bilgisayar", {"gorev": "oku", "sadece_oku": "false"}))
     r = a.calistir("Bilgisayarımı kullan")
     assert not r["eylemler"] and r["durum"] == "dogrulanamadi" and a.llm.tur == 2
+
+
+def test_stdio_istek_kimligi_ve_hafiza_islemleri(monkeypatch, tmp_path):
+    import io
+    from types import SimpleNamespace
+    from yerelajan import stdio
+    from yerelajan.hafiza import Hafiza
+    h = Hafiza(llm=None, kasa=tmp_path / "kasa", arkaplan=False)
+    h.kaydet("Kullanıcı", "Özetleri madde madde ister.", "tercih")
+    sahte_ajan = SimpleNamespace(gecmis=[], oturum_gruplar=set(), ozel_gecmis=False, hafiza=h, bekle=lambda: None)
+    monkeypatch.setattr(stdio, "kur_ajan", lambda *a: sahte_ajan)
+    monkeypatch.setattr(stdio, "_sistem_durumu", lambda: {
+        "omlx": True, "model": "Qwen4-test", "freefall": True, "ocr": True, "whisper": True, "google": "okuma"
+    })
+    cikis = io.StringIO()
+    k = stdio.Kopru(cikis)
+    k.al({"tur": "gecmis", "istek": "req-gecmis"})
+    k.al({"tur": "sistem_durumu", "istek": "req-durum"})
+    k.al({"tur": "hafiza", "istek": "req-ara", "sorgu": "madde"})
+    k.al({"tur": "hafiza_guncelle", "istek": "req-yok", "konu": "Olmayan", "kategori": "tercih",
+          "eski_bilgi": "yok", "yeni_bilgi": "yeni"})
+    k.al({"tur": "hafiza_guncelle", "istek": "req-sir", "konu": "Kullanıcı", "kategori": "tercih",
+          "eski_bilgi": "Özetleri madde madde ister.", "yeni_bilgi": "şifrem: hunter2x"})
+    k.al({"tur": "hafiza_guncelle", "istek": "req-gunc", "konu": "Kullanıcı", "kategori": "tercih",
+          "eski_bilgi": "Özetleri madde madde ister.", "yeni_bilgi": "Özetleri kısa tablo olarak ister."})
+    k.al({"tur": "hafiza_unut", "istek": "req-unut", "konu": "Kullanıcı", "bilgi": "Özetleri kısa tablo olarak ister."})
+    k.al({"tur": "yeni", "istek": "req-yeni"})
+    satirlar = [json.loads(s) for s in cikis.getvalue().splitlines() if s.strip()]
+    assert len(satirlar) == 8
+    assert all(isinstance(s.get("istek"), str) and s["istek"] for s in satirlar)
+    by_id = {s["istek"]: s for s in satirlar}
+    assert by_id["req-gecmis"]["tur"] == "gecmis" and by_id["req-gecmis"]["ozel"] is False
+    assert by_id["req-durum"]["google"] == "okuma"
+    assert by_id["req-ara"]["veriler"] and "dosya" not in by_id["req-ara"]["veriler"][0]
+    assert by_id["req-yok"]["durum"] == "bulunamadi"
+    assert by_id["req-sir"]["durum"] == "reddedildi"
+    assert by_id["req-gunc"]["durum"] == "guncellendi" and by_id["req-gunc"]["dogrulandi"] is True
+    assert by_id["req-unut"]["durum"] == "gecmise_alindi"
+    assert by_id["req-yeni"]["tur"] == "yeni"
+
+
+def test_stdio_uzun_ve_bozuk_satir_cokmez(monkeypatch):
+    import io
+    from types import SimpleNamespace
+    from yerelajan import stdio
+    sahte_ajan = SimpleNamespace(gecmis=[], oturum_gruplar=set(), ozel_gecmis=False, hafiza=None, bekle=lambda: None)
+    monkeypatch.setattr(stdio, "kur_ajan", lambda *a: sahte_ajan)
+    giris = io.StringIO("x" * (stdio._MAX_SATIR + 10) + "\n{bozuk json\n{\"tur\":\"yeni\",\"istek\":\"ok1\"}\n")
+    cikis = io.StringIO()
+    monkeypatch.setattr(sys, "stdin", giris)
+    monkeypatch.setattr(sys, "stdout", cikis)
+    stdio.baslat()
+    satirlar = [json.loads(s) for s in cikis.getvalue().splitlines() if s.strip()]
+    assert [s["tur"] for s in satirlar] == ["hata", "hata", "yeni"]
+    assert satirlar[0]["kod"] == "cok_uzun" and satirlar[1]["kod"] == "gecersiz_json"
+    assert satirlar[2]["istek"] == "ok1"
+    assert all(isinstance(s.get("istek"), str) and s["istek"] for s in satirlar)
+
+
+def test_stdio_freefall_kullanici_devraldi_durumu(monkeypatch):
+    import io
+    from yerelajan import stdio
+    monkeypatch.setattr(A.KAYIT["bilgisayar"], "fn", lambda *a, **k: {"ekran_sonucu": "kullanici_devraldi"})
+    a = _denetim_ajan(Izin(RetSorucu()), ("bilgisayar", {"gorev": "tıkla", "uygulama": "Calculator"}))
+    monkeypatch.setattr(stdio, "kur_ajan", lambda *args: a)
+    cikis = io.StringIO()
+    k = stdio.Kopru(cikis)
+    a.ui = k
+    k.al({"tur": "sohbet", "istek": "req-ff", "metin": "Bilgisayarımı kullan"})
+    k.isci.join(5)
+    satirlar = [json.loads(s) for s in cikis.getvalue().splitlines() if s.strip()]
+    sonuc = [s for s in satirlar if s["tur"] == "sonuc"][-1]
+    assert sonuc["istek"] == "req-ff"
+    assert sonuc["durum"] == "durduruldu"
+    assert sonuc["ekran_sonucu"] == "kullanici_devraldi"

@@ -75,6 +75,8 @@ EKRAN_ISI = re.compile(
     r"(?:düğme|buton|button|arama kutusu).{0,60}(?:bas|yaz|tıkla|press|type)|"
     r"(?:mesaj\w*.{0,50}gönder|send (?:a |the )?message)", re.I)
 EKRAN_ARACLARI = {"bilgisayar", "ekran_oku", "uygulama_ac", "hafiza_ara"}
+EKRAN_DURUMLARI = {"done", "kullanici_devraldi", "onay_verilmedi", "kesildi", "odak_yok",
+                   "pencere_gorunmuyor", "kisit_engelledi", "zaman_asimi", "eslesmedi", "okunamadi", "zaten_gorunuyor"}
 TEK_PENCERE = re.compile(r"^([\w][\w .-]{0,60}) uygulamasında\s+(.+)$", re.I)
 
 
@@ -356,7 +358,9 @@ class Ajan:
             if not hassas and bitis == "tamam" and len(basarili) == len(eylemler) and len(basarili) >= 3 and len({e["ad"] for e in basarili}) >= 2 and not eylemler[-1].get("hata"):
                 self._ogrenme = threading.Thread(target=self._is_akisi_ogren, args=(istek, eylemler, self._kimlik), daemon=True)
                 self._ogrenme.start()
-        return {"gorev": self._kimlik, "kanit": kanit, "yanit": yanit, "durum": bitis, "eylemler": eylemler, "sure": round(time.time() - t0, 1)}
+        ekran_sonucu = next((e["ekran_sonucu"] for e in reversed(eylemler) if "ekran_sonucu" in e), None)
+        return {"gorev": self._kimlik, "kanit": kanit, "yanit": yanit, "durum": bitis,
+                "eylemler": eylemler, "sure": round(time.time() - t0, 1), "ekran_sonucu": ekran_sonucu}
 
     # ---- araç çalıştırma: doğrulama, tekrar koruması, dinamik grup yükleme ----
     def _arac(self, b, c, onceki, eylemler):
@@ -451,6 +455,8 @@ class Ajan:
             e["hata"] = str(sonuc.get("hata") or sonuc.get("mesaj") or "")[:200] if isinstance(sonuc, dict) else "?"
         if isinstance(sonuc, dict) and sonuc.get("durum") in ("reddedildi", "belirsiz", "durduruldu"):
             e["izin"] = sonuc["durum"]
+        if isinstance(sonuc, dict) and sonuc.get("ekran_sonucu") in EKRAN_DURUMLARI:
+            e["ekran_sonucu"] = sonuc["ekran_sonucu"]
         eylemler.append(e)
         self.ui.arac_sonuc(ad, ok, dog, sure)
         self._iz("arac", **{k: v for k, v in e.items() if k != "ozet"})
