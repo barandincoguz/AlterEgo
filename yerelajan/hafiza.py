@@ -9,7 +9,7 @@ Dizin: SQLite (FTS5 + E5 vektörleri). Kullanıcı Obsidian'da düzenlerse dizin
 - Görev günlüğü: ham konuşma değil, tek satırlık görev özetleri (gorevler/YYYY-MM.md).
 - Sır süzgeci: parola, anahtar, kart, IBAN vb. içeren bilgi hafızaya yazılmaz.
 """
-import datetime as dt, hashlib, json, re, sqlite3, threading, unicodedata
+import datetime as dt, hashlib, json, os, re, sqlite3, tempfile, threading, unicodedata
 from pathlib import Path
 import numpy as np
 from . import ayar
@@ -185,7 +185,15 @@ class Hafiza:
 
     def _yaz_dosya(self, yol, metin):
         metin = re.sub(r"^updated: .*$", f"updated: {bugun()}", metin, count=1, flags=re.M)
-        yol.write_text(metin, encoding="utf-8")
+        with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=yol.parent, delete=False) as f:
+            gecici = Path(f.name)
+            try:
+                f.write(metin)
+                f.flush()
+                os.fsync(f.fileno())
+                os.replace(gecici, yol)
+            finally:
+                gecici.unlink(missing_ok=True)
         with self.kilit:
             self._dizinle(yol, yol.stat().st_mtime)
             self.db.commit()
@@ -200,6 +208,8 @@ class Hafiza:
         yol = self._dosya(konu, "kisi" if kategori in ("kisi", "tercih") else "not")
         mevcut = [r for r in self.db.execute(
             "select id, icerik, vektor from gozlem where dosya=? and kategori=? and bit is null", (str(yol), kategori))]
+        if any(icerik == bilgi for _, icerik, _ in mevcut):
+            return {"durum": "zaten_kayitli", "bilgi": bilgi}
         kapatilan = None
         e = self.e5()
         if mevcut and e is not None:
@@ -210,8 +220,6 @@ class Hafiza:
                 skorlar.append((float(v @ yv), gid, icerik))
             skorlar.sort(reverse=True)
             en, gid, eski = skorlar[0]
-            if en >= 0.97 or eski.strip().lower() == bilgi.lower():
-                return {"durum": "zaten_kayitli", "bilgi": eski}
             if en >= 0.80 and self.llm is not None:
                 try:
                     k = self.llm.json_sor(
@@ -225,9 +233,11 @@ class Hafiza:
                 if karar == "ayni":
                     return {"durum": "zaten_kayitli", "bilgi": eski}
                 if karar == "celisiyor":
-                    self._kapat(yol, eski)
                     kapatilan = eski
         metin = yol.read_text(encoding="utf-8")
+        if kapatilan:
+            # İki değişiklik tek Markdown sürümünde yayımlanır.
+            metin = self._kapat(metin, kapatilan, kategori)
         satir = f"- [{kategori}] {bilgi} ({bugun()})"
         if "## Gözlemler" in metin:
             bas, son = metin.split("## Gözlemler", 1)
@@ -238,23 +248,29 @@ class Hafiza:
         self._yaz_dosya(yol, metin)
         return {"durum": "kaydedildi", "dosya": str(yol), **({"gecmise_alinan": kapatilan} if kapatilan else {})}
 
-    def _kapat(self, yol, eski):
-        metin = yol.read_text(encoding="utf-8")
+    @staticmethod
+    def _kapat(metin, eski, kategori):
         for satir in metin.splitlines():
             m = GOZLEM.match(satir.strip())
-            if m and not m["bit"] and m["metin"].strip() == eski:
+            if m and m["kat"] == kategori and not m["bit"] and m["metin"].strip() == eski:
                 yeni = f"- [{m['kat']}] ~~{eski}~~ ({m['bas']} → {bugun()})"
-                metin = metin.replace(satir, yeni, 1)
-                break
-        self._yaz_dosya(yol, metin)
+                return metin.replace(satir, yeni, 1)
+        raise ValueError("Hafıza değişti. Önce yeniden oku.")
 
     def unut(self, konu, bilgi):
-        sonuc = self.ara(f"{konu} {bilgi}", k=3)
-        for s in sonuc:
-            if s["gecerli"] and s["konu"].lower() == konu.lower():
-                self._kapat(Path(s["dosya"]), s["bilgi"])
-                return {"durum": "gecmise_alindi", "bilgi": s["bilgi"]}
-        return {"durum": "bulunamadi", "adaylar": [s["bilgi"] for s in sonuc]}
+        # Arama benzerlik kullanabilir. Geçersiz kılma yalnız tek bir tam eşleşmede yapılır.
+        self.esitle()
+        satir = list(self.db.execute(
+            "select dosya, kategori, bit from gozlem where konu=? and icerik=?",
+            (konu.strip(), bilgi.strip())))
+        aktif = [(Path(d), k) for d, k, bit in satir if not bit]
+        if satir and not aktif:
+            return {"durum": "zaten_gecmiste", "bilgi": bilgi}
+        if len(aktif) != 1:
+            return {"durum": "bulunamadi", "hata": "Tek bir tam eşleşme yok. hafiza_ara ile konu ve bilgiyi aynen al."}
+        yol, kategori = aktif[0]
+        self._yaz_dosya(yol, self._kapat(yol.read_text(encoding="utf-8"), bilgi.strip(), kategori))
+        return {"durum": "gecmise_alindi", "bilgi": bilgi}
 
     def ara(self, sorgu, k=8, gecmis=False, tur=None):
         self._vektorle()

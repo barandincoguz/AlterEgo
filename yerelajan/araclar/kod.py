@@ -37,8 +37,15 @@ def kod_calisma_alani(b, depo, ad):
     s = re.sub(r"[^a-z0-9-]+", "-", ad.lower()).strip("-")[:40] or "gorev"
     dal = f"ajan/{s}"
     hedef = kok.parent / f"{kok.name}-ajan-{s}"
-    if hedef.exists():
-        kaydet_calisma_alani(hedef)
+    if hedef.exists() or hedef.is_symlink():
+        # Yol benzerliği tek başına mevcut bir depoya yazma yetkisi vermez.
+        from ..terminal import calisma_izni
+        if (hedef.is_symlink() or not calisma_izni(hedef)
+                or Path(git(hedef, "rev-parse", "--show-toplevel")).resolve() != hedef.resolve()
+                or git(hedef, "branch", "--show-current") != dal
+                or git(hedef, "rev-parse", "--path-format=absolute", "--git-common-dir")
+                != git(kok, "rev-parse", "--path-format=absolute", "--git-common-dir")):
+            raise AracHatasi("Bu hedef kayıtlı çalışma ağacı değil. Farklı bir ad seç.")
         b.dizin = hedef
         b.ek.setdefault("worktreeler", {})[str(kok.resolve())] = str(Path(hedef).resolve())
         return {"worktree": str(hedef), "dal": git(hedef, "branch", "--show-current"), "not": "zaten vardı", "dogrulandi": True}

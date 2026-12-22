@@ -19,7 +19,8 @@ class TerminalUI:
         return f"{kod}{s}{SIFIR}" if self.r else s
 
     def durum(self, s):
-        print(self._c(DIM, "   " + s), flush=True)
+        from .izin import temiz
+        print(self._c(DIM, "   " + temiz(s)), flush=True)
 
     def dusunuyor(self, p):
         pass
@@ -28,7 +29,8 @@ class TerminalUI:
         if not self.yaziyor:
             self.yaziyor = True
             sys.stdout.write("\n")
-        sys.stdout.write(s)
+        from .izin import temiz
+        sys.stdout.write(temiz(s, len(s)))
         sys.stdout.flush()
 
     def arac(self, ad, args):
@@ -91,6 +93,10 @@ def oturum_yukle(a):
 
 def oturum_kaydet(a):
     p = ayar.EV / "oturum.json"
+    if getattr(a, "ozel", False) or getattr(a, "ozel_gecmis", False):
+        a.ozel_gecmis = True
+        p.unlink(missing_ok=True)
+        return
     gecici = p.with_suffix(f".{os.getpid()}.tmp")
     gecici.write_text(json.dumps({"zaman": time.time(), "gecmis": a.gecmis[-12:], "gruplar": sorted(a.oturum_gruplar)},
                                  ensure_ascii=False))
@@ -100,13 +106,20 @@ def oturum_kaydet(a):
 def calistir_kesilebilir(a, istek):
     """Ctrl-C görevi durdurur (bilgisayar kontrolü dahil), programı değil."""
     sonuc = {}
-    t = threading.Thread(target=lambda: sonuc.update(a.calistir(istek)), daemon=True)
+    iptal = threading.Event()
+    def calis():
+        try:
+            sonuc.update(a.calistir(istek, iptal=iptal))
+        except Exception as e:
+            sonuc.update(durum="hata", yanit=f"Görev kesildi ({type(e).__name__}). İşlem sonucunu kontrol edin.")
+            a.ui.akis(sonuc["yanit"] + "\n")
+    t = threading.Thread(target=calis, daemon=True)
     t.start()
     try:
         while t.is_alive():
             t.join(0.2)
     except KeyboardInterrupt:
-        a.iptal.set()
+        iptal.set()
         print("\n⏹ durduruluyor…", flush=True)
         try:
             t0 = time.time()
@@ -117,12 +130,38 @@ def calistir_kesilebilir(a, istek):
     return sonuc
 
 
+def sesli_istek(dosya, sorucu):
+    import tempfile
+    from .araclar.medya import transkript
+    from .baglam import AracHatasi
+    from .izin import temiz
+    from .hafiza import gizli_mi
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            if dosya:
+                ses = Path(dosya).expanduser()
+            else:
+                ses = Path(d) / "komut.wav"
+                r = subprocess.run([str(ayar.V1 / "bin/ptt"), str(ses)], timeout=150)
+                if r.returncode or not ses.exists():
+                    return None
+            metin = " ".join(transkript(ses).split())
+        if not metin or len(metin) > 900 or gizli_mi(metin) or temiz(metin, 900) != metin:
+            print("Komut belirsiz, uzun veya hassas. Yazılı olarak kısaltın.")
+            return None
+        if sorucu("Bu sesli komut çalıştırılsın mı?", metin):
+            return metin
+    except (AracHatasi, OSError, subprocess.TimeoutExpired, KeyboardInterrupt):
+        print("Sesli komut alınamadı. Yerel Whisper, ses dosyası ve mikrofon iznini kontrol edin.")
+    return None
+
+
 def repl():
     from .izin import TerminalSorucu
     ui = TerminalUI()
     a = kur_ajan("etkilesimli", ui, TerminalSorucu())
     oturum_yukle(a)
-    print(f"{KALIN}Yerel Ajan{SIFIR} {DIM}· Ctrl-C görevi durdurur · /yeni yeni oturum · /cik çıkış{SIFIR}")
+    print(f"{KALIN}Yerel Ajan{SIFIR} {DIM}· Ctrl-C görevi durdurur · /ses bas-konuş · /yeni yeni oturum · /cik çıkış{SIFIR}")
     while True:
         try:
             istek = input(f"\n{KALIN}›{SIFIR} ").strip()
@@ -134,9 +173,14 @@ def repl():
         if istek in ("/cik", "/çık", "exit", "quit"):
             break
         if istek == "/yeni":
-            a.gecmis, a.oturum_gruplar = [], set()
+            a.gecmis, a.oturum_gruplar, a.ozel_gecmis = [], set(), False
+            (ayar.EV / "oturum.json").unlink(missing_ok=True)
             print(DIM + "yeni oturum" + SIFIR)
             continue
+        if istek == "/ses":
+            istek = sesli_istek(None, a.izin.sorucu)
+            if not istek:
+                continue
         calistir_kesilebilir(a, istek)
         oturum_kaydet(a)
     a.bekle()
@@ -152,7 +196,7 @@ def tek(istek, pencere=False):
     if pencere:
         print(s.get("yanit", ""))
     a.bekle()
-    return 0 if s.get("durum") == "tamam" else 1
+    return 0 if s.get("durum") in ("tamam", "yanit") else 1
 
 
 def zamanli(gid):
@@ -180,7 +224,7 @@ def zamanli(gid):
     yol.write_text(f"# {k['istek']}\n\n{s['yanit']}\n", encoding="utf-8")
     try:
         osa('on run argv\ndisplay notification (item 2 of argv) with title (item 1 of argv)\nend run',
-            "Yerel Ajan · planlı görev" + ("" if s["durum"] == "tamam" else " (tamamlanamadı)"), (s["yanit"] or "")[:200])
+            "Yerel Ajan · planlı görev" + ("" if s["durum"] in ("tamam", "yanit") else " (tamamlanamadı)"), (s["yanit"] or "")[:200])
     except Exception:
         pass
     if k.get("tarih"):
@@ -189,14 +233,14 @@ def zamanli(gid):
             subprocess.run(["launchctl", "bootout", f"gui/{os.getuid()}/com.yerelajan.gorev.{gid}"], capture_output=True)
         except Exception:
             pass
-    return 0 if s["durum"] == "tamam" else 1
+    return 0 if s["durum"] in ("tamam", "yanit") else 1
 
 
 def durum():
     import httpx
     ok = lambda b: f"{YESIL}✓{SIFIR}" if b else f"{KIRMIZI}✗{SIFIR}"  # noqa: E731
     try:
-        r = httpx.get(ayar.OMLX + "/models", headers={"Authorization": "Bearer " + ayar.anahtar()}, timeout=5)
+        r = httpx.get(ayar.OMLX + "/models", headers={"Authorization": "Bearer " + ayar.anahtar()}, timeout=5, trust_env=False)
         print(ok(r.status_code == 200), "oMLX", ayar.OMLX, "·", ", ".join(m["id"].split(":")[-1] for m in r.json()["data"]))
     except Exception as e:
         print(ok(False), "oMLX:", type(e).__name__)
@@ -236,9 +280,18 @@ def main():
     p.add_argument("--pencere", action="store_true", help="onaylar macOS penceresiyle (Raycast/kısayol)")
     p.add_argument("--zamanli")
     p.add_argument("--yeni", action="store_true", help="önceki oturumu devam ettirme")
+    ses = p.add_mutually_exclusive_group()
+    ses.add_argument("--ses", action="store_true", help="bas-konuş ve yerel Whisper ile komut")
+    ses.add_argument("--ses-dosya", metavar="WAV", help="ses kaydındaki komutu doğrula ve çalıştır")
     a = p.parse_args()
+    if (a.ses or a.ses_dosya) and (a.zamanli or a.istek):
+        p.error("Sesli komut yazılı komutla birlikte kullanılamaz.")
     if a.yeni:
         (ayar.EV / "oturum.json").unlink(missing_ok=True)
+    if a.ses or a.ses_dosya:
+        from .izin import PencereSorucu, TerminalSorucu
+        istek = sesli_istek(a.ses_dosya, PencereSorucu() if a.pencere else TerminalSorucu())
+        return tek(istek, a.pencere) if istek else 1
     if a.zamanli:
         return zamanli(a.zamanli)
     if a.istek[:1] == ["durum"]:
@@ -247,7 +300,14 @@ def main():
         return kur()
     if a.istek[:1] == ["google-bagla"]:
         from .araclar import google
-        print(google.bagla(os.path.expanduser(a.istek[1])))
+        if len(a.istek) != 2:
+            p.error("google-bagla için Desktop OAuth JSON dosyasının yolunu verin.")
+        try:
+            print(google.bagla(os.path.expanduser(a.istek[1])))
+        except Exception as exc:
+            from .baglam import AracHatasi
+            print(str(exc) if isinstance(exc, AracHatasi) else "Google bağlantısı kurulamadı. " + type(exc).__name__)
+            return 1
         return 0
     if a.istek:
         return tek(" ".join(a.istek), a.pencere)

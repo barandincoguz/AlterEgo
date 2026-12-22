@@ -5,6 +5,24 @@ from . import araclar as A, ayar
 from .araclar import google as G
 from .baglam import AracHatasi, Baglam
 from .llm import Iptal, LLMHatasi
+from .izin import harici
+from .hafiza import gizli_mi
+
+
+def _nesne(ciftler):
+    d = dict(ciftler)
+    if len(d) != len(ciftler):
+        raise ValueError("tekrarlanan alan")
+    return d
+
+
+def _gecersiz_sayi(_):
+    raise ValueError("geçersiz sayı")
+
+
+class _Dur(Exception):
+    """Araç zincirinden yeni model çağrısı yapmadan çık."""
+
 
 SISTEM = """Sen kullanıcının Mac'inde (macOS, M4 Max) çalışan kişisel yerel asistansın. Varsayılan dilin Türkçe.
 
@@ -37,6 +55,16 @@ HIZLI = re.compile(r"^(aç|kapat|göster|ara|bul|listele|oku|saat|hava|ne zaman|
                    r"\b(aç|göster|listele)\b")
 UST = {"hizli": "genel", "genel": "derin", "derin": "derin"}
 OZET_ESIK = 20000
+# Kullanıcının belirttiği doğrudan arayüz işi hiçbir adımda genel amaçlı kabuk yetkisi kazanmaz.
+EKRAN_ISI = re.compile(
+    r"\b(?:uygulamasında|uygulamasinda|penceresinde|ekranda|ekrandaki|tıkla\w*|tikla\w*|sürükle\w*|"
+    r"click|double.click|drag|on screen|in the app)\b|"
+    r"(?:düğme|buton|button|arama kutusu).{0,60}(?:bas|yaz|tıkla|press|type)|"
+    r"(?:mesaj\w*.{0,50}gönder|send (?:a |the )?message)", re.I)
+EKRAN_ARACLARI = {"bilgisayar", "ekran_oku", "uygulama_ac", "hafiza_ara"}
+TEK_PENCERE = re.compile(r"^([\w][\w .-]{0,60}) uygulamasında\s+(.+)$", re.I)
+
+
 
 
 def profil_sec(istek):
@@ -59,8 +87,17 @@ class Ajan:
         self.oturum_gruplar = set()
         self.iptal = threading.Event()
         self._ogrenme = None
+        self._mesgul = threading.Lock()
 
     def _iz(self, olay, **k):
+        # Arayüz ve disk izleri aynı kimliği kullanır. Özel metin taşınmaz.
+        k = {ad: v for ad, v in k.items() if ad not in ("hata", "baslik", "komut", "ozet", "neden")}
+        k["gorev"] = getattr(self, "_kimlik", None)
+        if hasattr(self.ui, "olay"):
+            try:
+                self.ui.olay(olay, dict(k))
+            except Exception:
+                pass
         try:
             d = ayar.EV / "iz"
             d.mkdir(exist_ok=True)
@@ -77,28 +114,53 @@ class Ajan:
             try:
                 h = self.hafiza.baglam(istek)
                 if h:
-                    parca.append(h)
+                    parca.append(harici("hafıza", h))
             except Exception as e:
                 self._iz("hafiza_hata", hata=str(e)[:200])
         return "<baglam>\n" + "\n\n".join(parca) + "\n</baglam>\n\n"
 
-    def calistir(self, istek):
+    def calistir(self, istek, iptal=None):
+        if not self._mesgul.acquire(blocking=False):
+            return dict(durum="mesgul", yanit="Önceki görev henüz durmadı.", eylemler=[], sure=0)
+        try:
+            return self._calistir(istek, iptal or threading.Event())
+        finally:
+            self._mesgul.release()
+
+    def _calistir(self, istek, iptal):
+        import uuid
+        self._kimlik = uuid.uuid4().hex
         t0 = time.time()
         # Her görevin kendi iptal olayı: Ctrl-C ile bırakılan eski görev, yenisi başlarken iptalini kaybetmez.
-        iptal = threading.Event()
-        self.iptal = iptal
+        self.iptal = self.izin.iptal = iptal
         self.llm.iptal.clear()
-        self.ek["istek"] = istek
-        self.ek["harici_okundu"] = False
+        ek = dict(self.ek, istek=istek, harici_okundu=False)
         self.izin.iz = self._iz
         b = Baglam(izin=self.izin, llm=self.llm, hafiza=self.hafiza, mod=self.mod, dizin=self.dizin, iz=self._iz,
-                   durum=self.ui.durum, iptal=iptal, gruplar=A.sec(istek, self.oturum_gruplar), ek=self.ek)
+                   durum=self.ui.durum, iptal=iptal, gruplar=A.sec(istek, self.oturum_gruplar), ek=ek)
         profil = profil_sec(istek)
         self._iz("istek", uzunluk=len(istek), profil=profil, gruplar=sorted(b.gruplar))
         mesajlar = [{"role": "system", "content": SISTEM}] + self.gecmis[-12:] + [
             {"role": "user", "content": self._baglam_metni(istek) + istek}]
         eylemler, onceki, ardisik_hata, yanit = [], {}, 0, ""
         bitis = "tamam"
+        hassas = gizli_mi(istek) or getattr(self, "ozel_gecmis", False)
+        # Hesap işlemlerinde alternatif tarayıcı, masaüstü ve kabuk yoluyla yetki genişletme yok.
+        hesap = b.mod != "test" and G.hesap_istegi(istek)
+        b.ek["hesap"] = hesap
+        ekran = not hesap and bool(EKRAN_ISI.search(istek))
+        b.ek["ekran"] = ekran
+        if ekran:
+            b.gruplar.add("mac")
+            mesajlar[0]["content"] += "\nEkran görevi. Yalnız belirtilen uygulamada çalış. Kabuk ve dosya araçları kapalı."
+        if hesap:
+            b.gruplar.add("google")
+            mesajlar[0]["content"] += "\nGoogle sadece okuma. Eksik erişimi bildir. Taslağı yalnız yanıtta hazırla."
+        hedef = TEK_PENCERE.fullmatch(istek.strip()) if ekran else None
+        # Açıkça tek uygulamaya devredilen iş için kullanıcı metnini başka bir modele
+        # yeniden yazdırma. Freefall tek planlayıcı, denetleyici doğrulayıcıdır.
+        dogrudan = hedef and not re.search(r"(?i)uygulamasına|uygulamasında|terminale|dosyaya|ardından aç", hedef[2])
+        acik_hata = set()
         try:
             for adim in range(1, 26):
                 if iptal.is_set():
@@ -107,31 +169,81 @@ class Ajan:
                 if time.time() - t0 > 600:
                     bitis = "sure"
                     break
+                if dogrudan:
+                    c = dict(ad="bilgisayar", id="pencere", arguman=json.dumps(
+                        {"uygulama": hedef[1].strip(), "gorev": istek}, ensure_ascii=False))
+                    sonuc, ok = self._arac(b, c, onceki, eylemler)
+                    hassas = True
+                    if iptal.is_set():
+                        raise Iptal()
+                    if not ok:
+                        durum = sonuc.get("durum") or ("dogrulanamadi" if "ekran_sonucu" in sonuc else "durduruldu")
+                        raise _Dur(durum, sonuc.get("mesaj") or sonuc.get("not") or sonuc.get("hata") or "Ekran işlemi durdu.")
+                    yanit = f"{hedef[1]} içinde beklenen değişiklik erişilebilirlik öğesinden doğrulandı."
+                    break
                 semalar = A.semalar(b.gruplar, G.semalar() if "google" in b.gruplar else ())
+                if b.ek["hesap"]:
+                    semalar = [s for s in semalar if G.hesap_araci(s["function"]["name"])]
+                elif b.ek["ekran"]:
+                    semalar = [s for s in semalar if s["function"]["name"] in EKRAN_ARACLARI]
+                hassas = hassas or "google" in b.gruplar
                 self._bagami_kis(mesajlar)
                 self.ui.dusunuyor(profil)
                 try:
-                    y = self.llm.sohbet(mesajlar, semalar, profil, akis=self.ui.akis, iptal=iptal)
+                    y = self.llm.sohbet(mesajlar, semalar, profil, iptal=iptal, hassas=hassas)
                 except LLMHatasi as e:
                     if "oMLX 400" not in str(e) and "oMLX 413" not in str(e):
                         raise
                     self._bagami_kis(mesajlar, zorla=True)  # büyük olasılıkla bağlam sınırı: sert kısalt, bir kez daha dene
-                    y = self.llm.sohbet(mesajlar, semalar, profil, akis=self.ui.akis, iptal=iptal)
+                    y = self.llm.sohbet(mesajlar, semalar, profil, iptal=iptal, hassas=hassas)
                 self._iz("model", adim=adim, profil=profil, **{k: y["kullanim"].get(k) for k in ("prompt_tokens", "completion_tokens", "sure")},
                          onbellek=(y["kullanim"].get("prompt_tokens_details") or {}).get("cached_tokens"), cagrilar=[c["ad"] for c in y["cagrilar"]],
                          decode=y["kullanim"].get("generation_tokens_per_second"), ttft=y["kullanim"].get("time_to_first_token"))
                 self._son_prompt = y["kullanim"].get("prompt_tokens") or 0
+                if iptal.is_set():
+                    raise Iptal()
                 if not y["cagrilar"]:
                     yanit = y["icerik"]
                     if y["bitis"] == "length":
-                        yanit = (yanit + "\n" if yanit else "") + "ⓘ (yanıt uzunluk sınırına takıldı; eksik olabilir)"
+                        bitis = "eksik"
+                    elif hesap and not any(e["ok"] and e["ad"].startswith("g_") for e in eylemler):
+                        bitis = "dogrulanamadi"
+                        yanit = "Google hesabında doğrulanmış işlem yok. " + (
+                            "Bağlantı yok. ajan google-bagla <Desktop OAuth JSON> ile bağlanın."
+                            if not G.bagli_mi() else "Yalnız Gmail ve Takvim okuma açık.")
+                    elif not yanit or acik_hata or (eylemler and not eylemler[-1]["ok"]):
+                        bitis = "dogrulanamadi"
+                        son = next((e for e in reversed(eylemler) if not e["ok"]), {})
+                        yanit = f"Görev doğrulanamadı. {son.get('ad', '')} {son.get('hata', '')}".strip()
                     break
                 mesajlar.append({"role": "assistant", "content": y["icerik"] or None, "tool_calls": [
                     {"id": c["id"], "type": "function", "function": {"name": c["ad"], "arguments": c["arguman"] or "{}"}}
                     for c in y["cagrilar"]]})
                 adim_hata = False
                 for c in y["cagrilar"]:
+                    if iptal.is_set():
+                        raise Iptal()
+                    if adim_hata:
+                        mesajlar.append({"role": "tool", "tool_call_id": c["id"],
+                                         "content": "Önceki adım başarısız olduğu için çalıştırılmadı."})
+                        continue
                     sonuc, ok = self._arac(b, c, onceki, eylemler)
+                    if iptal.is_set():
+                        raise Iptal()
+                    if isinstance(sonuc, dict):
+                        durum = sonuc.get("durum")
+                        if durum in ("reddedildi", "belirsiz", "durduruldu"):
+                            raise _Dur(durum, sonuc.get("mesaj") or sonuc.get("neden") or "İşlem onaylanmadı.")
+                        if sonuc.get("dogrulandi") is False or ("cikis_kodu" in sonuc and sonuc["cikis_kodu"] is None):
+                            raise _Dur("dogrulanamadi", sonuc.get("not") or "Sonuç doğrulanamadı. İşlem tekrarlanmadı.")
+                        if not ok and c["ad"] == "bilgisayar":
+                            raise _Dur("durduruldu", sonuc.get("hata") or "Ekran kontrolü durdu.")
+                    if c["ad"].startswith("g_") or c["ad"] in ("ekran_oku", "bilgisayar", "hafiza_ara", "hafiza_kaydet", "hafiza_unut"):
+                        hassas = True
+                    if ok:
+                        acik_hata.discard(c["ad"])
+                    elif c["ad"] in A.KAYIT and A.KAYIT[c["ad"]].yazar:
+                        acik_hata.add(c["ad"])
                     adim_hata = adim_hata or not ok
                     mesajlar.append({"role": "tool", "tool_call_id": c["id"],
                                      "content": json.dumps(sonuc, ensure_ascii=False, default=str)[:14000]})
@@ -145,18 +257,21 @@ class Ajan:
                     break
             else:
                 bitis = "adim_siniri"
-            if bitis != "tamam" and not iptal.is_set():
-                mesajlar.append({"role": "user", "content": "[sistem] Durma noktası (" + bitis + "). Araç kullanmadan, kullanıcıya "
-                                 "dürüstçe: ne yapıldı, ne yapılamadı, neden ve sıradaki adım ne — kısaca yaz."})
-                self.ui.dusunuyor("genel")
-                yanit = self.llm.sohbet(mesajlar, None, "genel", akis=self.ui.akis, max_tokens=800, iptal=iptal)["icerik"]
+            if bitis in ("hata", "sure", "adim_siniri", "eksik"):
+                yanit = f"Görev tamamlanamadı ({bitis}). Yapılan adımları kontrol edin."
+        except _Dur as e:
+            bitis, neden = e.args
+            yanit = f"Görev durdu. {neden}"
         except Iptal:
             bitis = "iptal"
         except LLMHatasi as e:
             bitis = "hata"
             yanit = f"Model hatası: {e}"
-        if bitis == "iptal":
-            yanit = (yanit + "\n" if yanit else "") + "⏹ Durduruldu."
+        if iptal.is_set() or bitis == "iptal":
+            bitis, yanit = "iptal", "⏹ Durduruldu. Önceden başlayan işlemlerin sonucunu kontrol edin."
+        if bitis == "tamam" and not eylemler:
+            bitis = "yanit"
+        self.ui.akis(yanit)
         dipnot = self._dipnot(eylemler, yanit)
         if dipnot:
             self.ui.akis("\n" + dipnot)
@@ -168,45 +283,72 @@ class Ajan:
         sonuclar = [f"{e['ad']} → {e['ozet']}" for e in eylemler if e.get("yazar") and e["ok"] and e.get("ozet")][-6:]
         not_ = (f"\n[kullanılan araçlar: {', '.join(dict.fromkeys(araclar))}]" if araclar else "") + \
                ("\n[sonuçlar: " + " | ".join(sonuclar) + "]" if sonuclar else "")
-        self.gecmis += [{"role": "user", "content": istek}, {"role": "assistant", "content": (yanit or "") + not_}]
-        self.oturum_gruplar |= b.gruplar - {"cekirdek"}
-        self._iz("bitti", durum=bitis, sure=round(time.time() - t0, 1), araclar=araclar)
+        hassas = hassas or gizli_mi(yanit + not_) or any(ad.startswith("g_") or ad in ("bilgisayar", "ekran_oku") for ad in araclar)
+        self.ozel = hassas
+        if not (gizli_mi(istek) or gizli_mi(yanit + not_)):
+            self.gecmis += [{"role": "user", "content": istek}, {"role": "assistant", "content": (yanit or "") + not_}]
+        self.oturum_gruplar |= b.gruplar - {"cekirdek", "google"}
+        # “tamam” döngünün bitişidir. Arayüz doğrulama bilgisini ayrıca gösterir.
+        yazilar = [e for e in eylemler if e.get("yazar")]
+        kanit = ("yok" if not yazilar else "dogrulandi" if bitis == "tamam" and all(
+            e.get("dogrulandi") is True for e in yazilar) else "eksik")
+        self._iz("bitti", kanit=kanit, durum=bitis, sure=round(time.time() - t0, 1), araclar=araclar)
         if self.hafiza:
             try:
-                self.hafiza.gorev_kaydet(istek.splitlines()[0][:160], bitis if bitis != "tamam" else "tamam", araclar)
+                self.hafiza.gorev_kaydet("Görev", bitis, araclar)
             except Exception:
                 pass
             basarili = [e for e in eylemler if e["ok"]]
-            if bitis == "tamam" and len(basarili) >= 3 and len({e["ad"] for e in basarili}) >= 2 and not eylemler[-1].get("hata"):
-                self._ogrenme = threading.Thread(target=self._is_akisi_ogren, args=(istek, eylemler), daemon=True)
+            if not hassas and bitis == "tamam" and len(basarili) == len(eylemler) and len(basarili) >= 3 and len({e["ad"] for e in basarili}) >= 2 and not eylemler[-1].get("hata"):
+                self._ogrenme = threading.Thread(target=self._is_akisi_ogren, args=(istek, eylemler, self._kimlik), daemon=True)
                 self._ogrenme.start()
-        return {"yanit": yanit, "durum": bitis, "eylemler": eylemler, "sure": round(time.time() - t0, 1)}
+        return {"gorev": self._kimlik, "kanit": kanit, "yanit": yanit, "durum": bitis, "eylemler": eylemler, "sure": round(time.time() - t0, 1)}
 
     # ---- araç çalıştırma: doğrulama, tekrar koruması, dinamik grup yükleme ----
     def _arac(self, b, c, onceki, eylemler):
         ad = c["ad"]
         try:
-            args = json.loads(c["arguman"] or "{}")
+            args = json.loads(c["arguman"], object_pairs_hook=_nesne, parse_constant=_gecersiz_sayi)
             if not isinstance(args, dict):
                 raise ValueError
-        except ValueError:
+        except (ValueError, TypeError):
             eylemler.append({"ad": ad, "ok": False, "hata": "json"})
             return {"hata": "Argümanlar geçerli JSON nesnesi değil. Düzeltip tekrar çağır."}, False
         anahtar = ad + json.dumps(args, sort_keys=True, ensure_ascii=False)
         arac = A.KAYIT.get(ad)
         google = ad.startswith("g_")
+        if b.ek.get("ekran") and ad not in EKRAN_ARACLARI:
+            eylemler.append({"ad": ad, "ok": False, "izin": "durduruldu"})
+            return {"durum": "durduruldu", "mesaj": "Ekran görevinde uygulama dışı araç kullanılamaz."}, False
+        if (b.ek.get("hesap") and not G.hesap_araci(ad)) or (
+                b.mod != "test" and ad in ("bilgisayar", "uygulama_ac", "terminal", "kestirme_calistir")
+                and G.hesap_istegi(" ".join(map(str, args.values())))):
+            eylemler.append({"ad": ad, "ok": False, "izin": "durduruldu"})
+            return {"durum": "durduruldu", "mesaj": "Hesap işlemi için yalnız yetkili Google okuma araçları kullanılabilir."}, False
+        if ad in ("bilgisayar", "ekran_oku"):
+            b.ek["ekran"] = True
+        if google and b.mod != "test":
+            b.ek["hesap"] = True
         if arac is None and not google:
             benzer = [k for k in A.KAYIT if k.startswith(ad[:5])][:5]
             eylemler.append({"ad": ad, "ok": False, "hata": "bilinmeyen"})
             return {"hata": f"'{ad}' diye bir araç yok." + (f" Benzerleri: {benzer}" if benzer else "")}, False
+        if arac is not None:
+            from jsonschema import Draft202012Validator
+            sema = dict(arac.sema()["function"]["parameters"], additionalProperties=False)
+            if not Draft202012Validator(sema).is_valid(args):
+                eylemler.append({"ad": ad, "ok": False, "hata": "şema"})
+                return {"hata": "Alan, tip veya zorunlu parametre şemayla uyumsuz. Argümanları düzelt."}, False
         if arac is not None and arac.grup not in b.gruplar:
             b.gruplar.add(arac.grup)  # model doğru aracı biliyorsa grubu kendiliğinden aç
-        yazar = google or (arac is not None and arac.yazar)
+        yazar = (google and not G.OKUMA.match(ad.split("__")[-1])) or (arac is not None and arac.yazar)
         if anahtar in onceki:
             kayit = onceki[anahtar]
-            if yazar and kayit["ok"]:
+            if yazar and kayit["ok"] and ad != "uygulama_ac":
                 return {"hata": f"Bu eylem bu görevde zaten başarıyla yapıldı (adım {kayit['sira']}); tekrarlanmadı.",
                         "onceki_sonuc": kayit["ozet"]}, True
+            if not kayit["ok"] and yazar and ad == "terminal" and kayit.get("sira") == len(eylemler):
+                return {"hata": "Başarısız komut değişiklik olmadan tekrarlanmadı."}, False
             if not yazar and kayit["sayi"] >= 2:
                 return {"not": "Aynı çağrı üçüncü kez; sonuç değişmez. Farklı bir şey dene.", "onceki_sonuc": kayit["ozet"]}, False
         self.ui.arac(ad, args)
@@ -215,13 +357,19 @@ class Ajan:
             if b.iptal.is_set():
                 raise Iptal()
             sonuc = G.calistir(b, ad, args) if google else arac.fn(b, **args)
+            if isinstance(sonuc, dict) and sonuc.get("durum") == "reddedildi" and "mesaj" not in sonuc:
+                sonuc["mesaj"] = sonuc.get("not") or sonuc.get("neden") or "İşlem onaylanmadı."
             ok = True
-            if isinstance(sonuc, dict) and sonuc.get("durum") in ("reddedildi", "durduruldu", "belirsiz"):
-                ok = sonuc["durum"] == "reddedildi"  # ret bir hata değildir; model başka yol aramamalı
-            if isinstance(sonuc, dict) and "ekran_sonucu" in sonuc:  # ekranda yarım/başarısız iş başarı sayılmaz
-                ok = sonuc["ekran_sonucu"] in ("done", "onay_verilmedi")
-                if sonuc["ekran_sonucu"] == "onay_verilmedi":
+            if isinstance(sonuc, dict):
+                if sonuc.get("ekran_sonucu") == "onay_verilmedi":
                     sonuc["durum"] = "reddedildi"
+                if sonuc.get("ekran_sonucu") == "kullanici_devraldi":
+                    sonuc.update(durum="durduruldu", mesaj="Kontrol kullanıcıya geçti.")
+                if "cikis_kodu" in sonuc and sonuc["cikis_kodu"] != 0:
+                    sonuc["hata"] = f"Komut çıkış kodu {sonuc['cikis_kodu']}. " + str(sonuc.get("not", ""))[:160]
+                ok = (sonuc.get("durum") not in ("reddedildi", "durduruldu", "belirsiz")
+                      and sonuc.get("dogrulandi") is not False and not sonuc.get("hata")
+                      and sonuc.get("ekran_sonucu", "done") == "done")
             if ad not in ("araclari_yukle", "hafiza_kaydet", "hafiza_unut", "zamanli_listele", "google_durum"):
                 b.ek["harici_okundu"] = True  # bu görevde dışarıdan metin (web, e-posta, dosya, ekran) girdi
         except Iptal:
@@ -283,7 +431,7 @@ class Ajan:
             notlar.append("doğrulanamadı: " + ", ".join(dict.fromkeys(dogrulanmayan)))
         return ("ⓘ " + " · ".join(notlar)) if notlar else ""
 
-    def _is_akisi_ogren(self, istek, eylemler):
+    def _is_akisi_ogren(self, istek, eylemler, kimlik):
         """Başarılı çok adımlı görevden yeniden kullanılabilir, genelleştirilmiş bir iş akışı çıkar (gizli/kişisel veri olmadan)."""
         try:
             adimlar = "\n".join(f"{i}. {e['ad']}" + (" (hata)" if not e["ok"] else "") for i, e in enumerate(eylemler, 1))
@@ -293,10 +441,11 @@ class Ajan:
                 "Tek seferlik/önemsiz görevse genel=false.",
                 f"İstek: {istek[:400]}\nKullanılan araçlar sırayla:\n{adimlar}", profil="hizli", max_tokens=500)
             if d.get("genel") and d.get("baslik") and d.get("adimlar"):
-                self.hafiza.is_akisi_kaydet(d["baslik"][:60], istek[:200], str(d["adimlar"])[:1200])
-                self._iz("is_akisi", baslik=d["baslik"][:60])
+                self.hafiza.is_akisi_kaydet(d["baslik"][:60], d["baslik"][:60], str(d["adimlar"])[:1200])
+                if kimlik == self._kimlik:
+                    self._iz("is_akisi")
         except Exception as e:
-            self._iz("is_akisi_hata", hata=str(e)[:200])
+            self._iz("is_akisi_hata", tur=type(e).__name__)
 
     def bekle(self):
         if self._ogrenme is not None:

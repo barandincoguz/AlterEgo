@@ -58,7 +58,7 @@ def olusturdu(b, p: Path):
 
 def yedekle(b, p: Path):
     if p.exists() and p.is_file() and not kendi_mi(b, p):
-        hedef = ayar.EV / "yedek" / time.strftime("%Y%m%d") / (time.strftime("%H%M%S_") + p.name)
+        hedef = ayar.EV / "yedek" / time.strftime("%Y%m%d") / (str(time.time_ns()) + "_" + p.name)
         hedef.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(p, hedef)
         return str(hedef)
@@ -145,13 +145,14 @@ def dosya_yaz(b, yol, icerik, ekle=False):
 
     def yap():
         vardi = p.exists()
+        beklenen = (p.read_bytes() if ekle and vardi else b"") + icerik.encode("utf-8")
         yedek = yedekle(b, p) if vardi else None
         p.parent.mkdir(parents=True, exist_ok=True)
         with open(p, "a" if ekle else "w", encoding="utf-8") as f:
             f.write(icerik)
         if not vardi:
             olusturdu(b, p)
-        ok = p.read_text(encoding="utf-8").endswith(icerik) if ekle else p.read_text(encoding="utf-8") == icerik
+        ok = p.read_bytes() == beklenen
         return {"dosya": str(p), "boyut": p.stat().st_size, "yedek": yedek, "dogrulandi": ok}
     return yazma_denetimi(b, p, "Dosya yazılıyor", yap)
 
@@ -161,7 +162,9 @@ def dosya_yaz(b, yol, icerik, ekle=False):
       yeni=("string", "yeni metin"), hepsi=("boolean", "tüm geçişleri değiştir", False))
 def dosya_duzenle(b, yol, eski, yeni, hepsi=False):
     p = globals()["yol"](b, yol, var=True)
-    s = p.read_text(encoding="utf-8")
+    if not eski:
+        raise AracHatasi("Değiştirilecek metin boş olamaz.")
+    s = p.read_bytes().decode("utf-8")
     n = s.count(eski)
     if n == 0:
         raise AracHatasi("Eski metin dosyada yok (boşluk/girinti dahil birebir olmalı). Önce dosya_oku ile bak.")
@@ -169,9 +172,12 @@ def dosya_duzenle(b, yol, eski, yeni, hepsi=False):
         raise AracHatasi(f"Eski metin {n} kez geçiyor; daha fazla bağlam ekle ya da hepsi=true kullan.")
 
     def yap():
+        if p.read_bytes() != s.encode("utf-8"):
+            raise AracHatasi("Dosya değişti. Önce yeniden oku.")
         yedek = yedekle(b, p)
-        p.write_text(s.replace(eski, yeni) if hepsi else s.replace(eski, yeni, 1), encoding="utf-8")
-        return {"dosya": str(p), "degisen": n if hepsi else 1, "yedek": yedek, "dogrulandi": yeni in p.read_text(encoding="utf-8")}
+        beklenen = s.replace(eski, yeni, -1 if hepsi else 1).encode("utf-8")
+        p.write_bytes(beklenen)
+        return {"dosya": str(p), "degisen": n if hepsi else 1, "yedek": yedek, "dogrulandi": p.read_bytes() == beklenen}
     return yazma_denetimi(b, p, "Dosya düzenleniyor", yap)
 
 
@@ -244,7 +250,7 @@ def terminal(b, komut, dizin=None, zaman_asimi=120, onayli=False):
             d, yonlendi = Path(wt) / ic, wt
         break
     karar, neden = T.degerlendir(komut, str(d))
-    b.iz("terminal_karar", komut=komut[:300], karar=karar, neden=neden, onayli=bool(onayli))
+    b.iz("terminal_karar", karar=karar, onayli=bool(onayli))
     zaman_asimi = max(5, min(int(zaman_asimi or 120), 1800))
     if karar == "red":
         raise AracHatasi(f"Bu komut çalıştırılmadı: {neden}")
@@ -276,9 +282,14 @@ def komut_goster(b, komut, n=1100):
 
 @arac("cekirdek", "Uygulama, web adresi ya da dosyayı varsayılan programla açar (ör. 'Safari', 'https://…', '~/x.pdf'). "
       "Sekme açmak için URL ver; tarayıcı=Chrome/Safari/Firefox seçilebilir.",
-      hedef=("string", "uygulama adı, URL ya da dosya yolu"), tarayici=("string", "URL için tarayıcı", False))
+      yazar=True, hedef=("string", "uygulama adı, URL ya da dosya yolu"), tarayici=("string", "URL için tarayıcı", False))
 def uygulama_ac(b, hedef, tarayici=None):
     h = hedef.strip()
+    if b.ek.get("ekran"):
+        from .bilgisayar import ekran_kilitli
+        if (ekran_kilitli() or b.ek.get("ekran_kilitli_test") or h.startswith(("-", ".", "~"))
+                or any(x in h for x in ("/", ":", "\n", "\r"))):
+            return {"durum": "durduruldu", "mesaj": "Ekran görevi için uygulama açılamıyor."}
     if b.mod == "test":  # gözetimsiz testte gerçek uygulama/sekme açılmaz
         b.ek.setdefault("acilan", []).append(h)
         return {"acildi": h, "test": True, "dogrulandi": True}
@@ -306,7 +317,16 @@ def _ac(b, h, tarayici=None):
     r = subprocess.run(args, capture_output=True, text=True, timeout=30)
     if r.returncode != 0:
         raise AracHatasi((r.stderr or "açılamadı").strip()[:200])
-    return {"acildi": h, "dogrulandi": True}
+    if args[1] == "-a" and len(args) == 3:
+        for _ in range(10):
+            if b.iptal.is_set():
+                break
+            bilgi = subprocess.run(["/usr/bin/lsappinfo", "find", "name=" + h], capture_output=True, text=True, timeout=3)
+            if bilgi.stdout.strip().startswith("ASN:"):
+                return {"acildi": h, "dogrulandi": True}
+            time.sleep(0.15)
+        return {"acma_istegi": h, "dogrulandi": False, "not": "Uygulamanın çalıştığı doğrulanamadı."}
+    return {"acma_istegi": h, "not": "macOS açma isteğini aldı. Sekme veya dosya içeriği doğrulanmadı."}
 
 
 @arac("cekirdek", "Kişisel hafızada arar: tercihler, projeler, kişiler, kararlar, geçmiş görevler, öğrenilmiş iş akışları. "
@@ -318,13 +338,13 @@ def hafiza_ara(b, sorgu, gecmis=False):
     return {"sonuclar": b.hafiza.ara(sorgu, k=8, gecmis=bool(gecmis))}
 
 
-HATIRLA = re.compile(r"(?i)hatırla|hatirla|unutma|aklında tut|aklinda tut|kaydet|not al|bundan sonra|"
+HATIRLA = re.compile(r"(?i)hatırla|hatirla|unutma|aklında tut|aklinda tut|hafıza\w* (kaydet|güncelle)|bundan sonra|"
                                    r"artık|her zaman|remember|benim .{0,40}(adresim|numaram|doğum|adım)")
 
 
 @arac("cekirdek", "Kalıcı hafızaya bilgi kaydeder: kullanıcı tercihi, proje bilgisi, kişi bilgisi, önemli karar. "
       "Yalnız kalıcı değeri olan, kısa, tek bir olgu yaz (ham konuşma, parola, kimlik bilgisi YOK). "
-      "Eski bir bilgiyle çelişirse eskisi otomatik olarak geçmişe alınır.", yazar=True,
+      "Güncellerken aynı konuyu ve kategoriyi kullan. Çelişen eski bilgi otomatik geçmişe alınır, ayrıca hafiza_unut çağırma.", yazar=True,
       konu=("string", "kime/neye ait (ör. 'Kullanıcı', 'Proje X', 'Ahmet Yılmaz')"),
       bilgi=("string", "tek cümlelik olgu"),
       kategori={"type": "string", "enum": ["tercih", "proje", "kisi", "karar", "bilgi"], "description": "tür"})
@@ -342,9 +362,12 @@ def hafiza_kaydet(b, konu, bilgi, kategori):
     return kaydet()
 
 
-@arac("cekirdek", "Hafızadaki bir bilginin geçerliliğini bitirir (artık doğru değilse). Geçmişte kayıtlı kalır.", yazar=True,
+@arac("cekirdek", "Hafızadaki bir bilginin geçerliliğini bitirir (artık doğru değilse). Geçmişte kayıtlı kalır. Önce hafiza_ara ile kayıtlı konu ve bilgiyi bul, birebir ver.", yazar=True,
       konu=("string", "konu"), bilgi=("string", "artık geçerli olmayan bilgi"))
 def hafiza_unut(b, konu, bilgi):
     if not b.hafiza:
         raise AracHatasi("Hafıza kapalı.")
+    if b.ek.get("harici_okundu") and not re.search(r"(?i)unut|geçersiz|güncelle|forget|update", b.ek.get("istek", "")):
+        if not b.izin.sor("hafiza", "Bellek kaydı geçmişe alınsın mı?", f"{konu} · {bilgi}"):
+            return {"durum": "reddedildi"}
     return b.hafiza.unut(konu, bilgi)

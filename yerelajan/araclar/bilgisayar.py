@@ -5,7 +5,7 @@ başlatılır. Freefall'ın güvenlik kapısı (gönder/sil/öde/kimlik bilgisi)
 mekanizmasına bağlanır: onay soruları tek yerden sorulur.
 Kullanıcı fareyi/klavyeyi kullanırsa Freefall durur (kontrol kullanıcıya geçer).
 """
-import asyncio, json, os, re, subprocess, threading, time
+import asyncio, json, os, re, subprocess, tempfile, threading, time
 from pathlib import Path
 from . import arac
 from .. import ayar
@@ -47,6 +47,7 @@ class Kopru:
         from freefall.config import load_config
         self.cfg = load_config(path=cfgp)
         self.cfg.max_turns = 15
+        self.istemci = None
         self.sorucu = None  # (tur, baslik, ayrinti) -> bool ; görev başında ayarlanır
         self.sonuclar = {}
         self.onaylar = []
@@ -57,16 +58,26 @@ class Kopru:
         asyncio.run_coroutine_threadsafe(self._sunucu(), self.loop).result(15)
 
     def _yamala(self):
+        from freefall.providers.openai_compatible import OpenAICompatibleProvider
         from freefall.server import dispatch
         from freefall.brain import loop as L
         kopru = self
+        ilk_baslik = OpenAICompatibleProvider.headers
+
+        def yerel_baslik(saglayici):
+            if saglayici.base_url.rstrip("/") != ayar.OMLX:
+                raise AracHatasi("Freefall yalnız yerel oMLX kullanabilir.")
+            return {**ilk_baslik(saglayici), "X-oMLX-Cache": "off"}
+
+        OpenAICompatibleProvider.headers = yerel_baslik
 
         async def ask(gate, cmd, verdict):
             ozet = temiz(f"{cmd.raw}", 300)
             neden = temiz(getattr(verdict, "reason", "") or "", 300)
             kayit = {"komut": ozet, "neden": neden, "onay": False}
             kopru.onaylar.append(kayit)
-            if kopru.sorucu is None:
+            olay = kopru.iptal
+            if kopru.sorucu is None or olay.is_set():
                 return False
             t = time.time()
             try:
@@ -74,7 +85,7 @@ class Kopru:
                                                              f"Freefall bu adımı riskli buldu: {neden}"))
             finally:
                 kopru.onay_suresi += time.time() - t  # kullanıcının düşündüğü süre görev süresinden düşmez
-            return kayit["onay"]
+            return kayit["onay"] and kopru.iptal is olay and not olay.is_set()
 
         dispatch.WireGate.ask = ask
         orijinal = L.Brain.run
@@ -90,8 +101,24 @@ class Kopru:
         from websockets.asyncio.server import serve
         from freefall.server import Hub
         self.hub = Hub(self.cfg)
-        self.server = await serve(self.hub.websocket, "127.0.0.1", 0, max_size=8 << 20, origins=[None])
+        self.server = await serve(self._baglan, "127.0.0.1", 0, max_size=8 << 20, origins=[None])
         self.port = self.server.sockets[0].getsockname()[1]
+
+    async def _baglan(self, ws):
+        # CLI ownerToken sunmadığı için iki uçtaki port ve başlattığımız Swift PID eşleşmeli.
+        proc = self.istemci
+        if proc and proc.returncode is None:
+            port = ws.remote_address[1]
+            try:
+                r = await asyncio.to_thread(subprocess.run, ["/usr/sbin/lsof", "-nP", "-a", "-p", str(proc.pid),
+                                             "-iTCP", "-Fn"], capture_output=True, text=True, timeout=3)
+                beklenen = f"n127.0.0.1:{port}->127.0.0.1:{self.port}"
+                if (beklenen in r.stdout.splitlines() and self.istemci is proc and proc.returncode is None
+                        and not self.hub.sessions and not self.iptal.is_set()):
+                    return await self.hub.websocket(ws)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+        await ws.close(1008, "client unavailable")
 
     async def _gorev(self, metin, uygulama, zaman_asimi, iptal, surus=False):
         args = [str(ayar.FREEFALL_CLIENT), "connect", "--brain", f"ws://127.0.0.1:{self.port}", "--confirm", "no", "--fps", "4"]
@@ -102,25 +129,25 @@ class Kopru:
         else:  # sürüş: gerçek fare/klavye; kullanıcı dokunursa durur (kontrol kullanıcıya geçer), Esc×2 her şeyi durdurur
             args += ["--mode", "drive", "--drive-consent", "--capture", "screen", "--full-display", "--interrupt-on-input", "yes"]
         once = set(self.hub.sessions)
-        logp = ayar.EV / "freefall" / "istemci.log"
-        bas = logp.stat().st_size if logp.exists() else 0
-        log = open(logp, "a")
-        log.write(f"\n===== {time.strftime('%F %T')} {metin[:200]}\n")
-        log.flush()
-        proc = await asyncio.create_subprocess_exec(*args, stdout=log, stderr=subprocess.STDOUT)
+        log = tempfile.TemporaryFile()
+        def oku():
+            n = os.fstat(log.fileno()).st_size
+            return os.pread(log.fileno(), min(n, 262144), max(0, n-262144)).decode(errors="replace")
+
+        env = {k: os.environ[k] for k in ("LANG", "PATH", "HOME", "TMPDIR", "USER") if k in os.environ}
+        proc = self.istemci = await asyncio.create_subprocess_exec(*args, stdout=log, stderr=subprocess.STDOUT, env=env)
         s = None
         try:
             for _ in range(100):
                 await asyncio.sleep(0.1)
+                if iptal.is_set() or proc.returncode is not None:
+                    break
                 yeni = set(self.hub.sessions) - once
                 if yeni:
                     s = yeni.pop()
                     break
             if s is None or not await s.ring.wait_first(8):
-                log.flush()
-                with open(logp, errors="replace") as fh:
-                    fh.seek(bas)
-                    kayit = fh.read()
+                kayit = oku()
                 if "error capture_start" in kayit:  # hiçbir komut çalışmadı; pencere görünmüyor
                     return {"ekran_sonucu": "pencere_gorunmuyor", "yakalama_yok": True, "eylemler": [],
                             "neden": ["Uygulama penceresi ekranda görünmüyor (küçültülmüş, başka masaüstünde ya da başka ekranda)."]}
@@ -129,6 +156,8 @@ class Kopru:
             asil = s.emit
 
             async def emit(t, **kw):
+                if t == "computer.commands" and (iptal.is_set() or any(not o["onay"] for o in self.onaylar)):
+                    raise asyncio.CancelledError()
                 if t in ("error", "task.updated", "answer", "say"):
                     olaylar.append((t, json.dumps(kw, ensure_ascii=False, default=str)[:400]))
                 return await asil(t, **kw)
@@ -136,6 +165,8 @@ class Kopru:
             s.emit = emit
             t0 = time.time()
             tc = s.clock.now()
+            if iptal.is_set():
+                return {"ekran_sonucu": "kesildi"}
             await s.receive(json.dumps({"type": "input.text.append", "data": {"text": metin}}))
             while time.time() - t0 < zaman_asimi + self.onay_suresi:
                 if iptal.is_set():
@@ -149,13 +180,10 @@ class Kopru:
             sonuc, said = self.sonuclar.pop(metin, (None, []))
             eylemler = [str(a[2])[:120] for a in list(s.acted) if a[0] >= tc]
             durum = getattr(sonuc, "status", "zaman_asimi" if time.time() - t0 >= zaman_asimi + self.onay_suresi else "kesildi")
-            log.flush()
-            with open(logp, errors="replace") as fh:
-                fh.seek(bas)
-                bu_gorev = fh.read()
+            bu_gorev = oku()
             if any(not o.get("onay") for o in self.onaylar):
                 durum = "onay_verilmedi"  # reddedilen adım yapılmadı: model "done" dese de iş tamamlanmış sayılmaz
-            elif "nack user-input" in bu_gorev and durum in ("stopped", "kesildi"):
+            elif "nack user-input" in bu_gorev:
                 durum = "kullanici_devraldi"
             neden = [x.split("] ", 1)[-1] for x in bu_gorev.splitlines() if " FAIL " in x or "Blocked by" in x or "error " in x]
             out = {"ekran_sonucu": durum,
@@ -178,26 +206,50 @@ class Kopru:
                     await s.stop(False)
                 except Exception:
                     pass
+            self.istemci = None
             try:
-                proc.terminate()
-                await asyncio.wait_for(proc.wait(), 5)
-            except Exception:
+                if proc.returncode is None:
+                    proc.terminate()
+                    await asyncio.wait_for(proc.wait(), 3)
+            except asyncio.TimeoutError:
                 proc.kill()
-            log.close()
+                await proc.wait()
+            except ProcessLookupError:
+                pass
+            finally:
+                log.close()
 
     def gorev(self, metin, sorucu, uygulama=None, zaman_asimi=180, iptal=None, surus=False):
+        if self.istemci is not None:
+            raise AracHatasi("Önceki ekran oturumu henüz kapanmadı.")
         self.sorucu = sorucu
         self.onaylar = []
         self.onay_suresi = 0.0
-        iptal = iptal or threading.Event()
+        self.iptal = iptal = iptal or threading.Event()
         try:
             f = asyncio.run_coroutine_threadsafe(self._gorev(metin, uygulama, zaman_asimi, iptal, surus), self.loop)
-            r = f.result(zaman_asimi + 30)
+            try:
+                r = f.result(zaman_asimi + 30)
+            except TimeoutError:
+                iptal.set()
+                f.cancel()
+                raise AracHatasi("Freefall süre sınırını aştı. Kontrol durduruldu.") from None
         finally:
             self.sorucu = None
         if self.onaylar:
             r["onay_istenen"] = self.onaylar
         return r
+
+
+def _ax_deger(uygulama, kimlik):
+    if not uygulama or not kimlik:
+        return None
+    try:
+        r = subprocess.run([str(ayar.FREEFALL_CLIENT), "read", "--app", uygulama, "--id", kimlik],
+                           capture_output=True, text=True, timeout=6)
+        return r.stdout.strip() if r.returncode == 0 else None
+    except (OSError, subprocess.TimeoutExpired):
+        return None
 
 
 def ekran_kilitli():
@@ -207,7 +259,7 @@ def ekran_kilitli():
             return True
         return subprocess.run(["pgrep", "-x", "ScreenSaverEngine"], capture_output=True).returncode == 0
     except Exception:
-        return False
+        return True
 
 
 @arac("cekirdek", "Bilgisayarı gerçekten kullanır: ekranı görür, fare ve klavyeyle herhangi bir uygulamada işlem yapar "
@@ -220,8 +272,12 @@ def ekran_kilitli():
       "ağacından bulunur, daha isabetlidir. Gönder/sil/öde gibi adımlar onaya tabidir.",
       yazar=True, gorev=("string", "ekranda yapılacak iş (tek hedef)"),
       uygulama=("string", "yalnız bu uygulamada arka planda çalış (isteğe bağlı)", False),
+      sonuc_ogesi=("string", "biliniyorsa sonucu gösteren AX öğesinin kimliği veya tam başlığı", False),
+      beklenen=("string", "sonuç öğesinin işlemden sonraki beklenen tam değeri", False),
       zaman_asimi=("integer", "saniye (varsayılan 180)", False))
-def bilgisayar(b, gorev, uygulama=None, zaman_asimi=180):
+def bilgisayar(b, gorev, uygulama=None, zaman_asimi=180, sonuc_ogesi=None, beklenen=None):
+    if b.iptal.is_set():
+        return {"durum": "durduruldu"}
     if ekran_kilitli() or (b.mod == "test" and b.ek.get("ekran_kilitli_test")):
         raise AracHatasi("Ekran kilitli ya da ekran koruyucu açık: ekranda işlem yapılamaz. Başka yoldan (terminal/AppleScript) "
                          "deneme; kullanıcıya bildir.")
@@ -229,6 +285,19 @@ def bilgisayar(b, gorev, uygulama=None, zaman_asimi=180):
         uygulama = "FixtureApp"  # test donanımı: ekran yalnız FixtureApp
     if b.mod != "test":
         uygulama = uygulama or hedef_uygulama(gorev)
+        if uygulama and uygulama.strip().casefold() in {"terminal", "iterm", "iterm2", "script editor", "betik düzenleyici"}:
+            return {"durum": "durduruldu", "mesaj": "Komutları korumalı terminal aracıyla ayrı bir görev olarak çalıştırın."}
+        if uygulama and (not uygulama.strip() or uygulama.startswith("-") or temiz(uygulama, 120) != uygulama
+                         or "\n" in uygulama or "\t" in uygulama):
+            raise AracHatasi("Uygulama adı geçersiz.")
+        if not uygulama and not b.izin.sor("tam_ekran", "Tüm ekran ve gerçek fare kullanılsın mı?", gorev):
+            return {"durum": "reddedildi", "mesaj": "Tam ekran izni verilmedi."}
+    if b.iptal.is_set():
+        return {"durum": "durduruldu"}
+    if b.ek.get("ax_sonuc"):
+        sonuc_ogesi, beklenen = b.ek["ax_sonuc"]
+    if bool(sonuc_ogesi) != bool(beklenen) or (sonuc_ogesi and not uygulama):
+        raise AracHatasi("AX doğrulaması için uygulama, sonuç öğesi ve beklenen değer birlikte gerekli.")
     # Varsayılan: Drive (gerçek fare/klavye). Hedef uygulama biliniyorsa tıklama noktaları o uygulamanın
     # erişilebilirlik ağacından ve yalnız onun penceresinden (yüksek çözünürlük) bulunur; bilinmiyorsa tam ekran.
     # ayar.json'da "bilgisayar_arkaplan": true → imleç oynamadan arka planda çalışır.
@@ -249,6 +318,9 @@ def bilgisayar(b, gorev, uygulama=None, zaman_asimi=180):
         kilit.close()
         raise AracHatasi("Ekran şu an başka bir ajan görevinde kullanılıyor; o bitince tekrar dene ya da kullanıcıya söyle.")
     try:
+        onceki = _ax_deger(uygulama, sonuc_ogesi)
+        if b.iptal.is_set():
+            return {"durum": "durduruldu"}
         sure = max(30, min(int(zaman_asimi or 180), 600))
         r = Kopru.al().gorev(gorev, b.izin.sor, uygulama, sure, b.iptal, surus=surus)
         if r.pop("yakalama_yok", False) and uygulama and not (b.iptal and b.iptal.is_set()):
@@ -257,11 +329,17 @@ def bilgisayar(b, gorev, uygulama=None, zaman_asimi=180):
             r = Kopru.al().gorev(gorev, b.izin.sor, uygulama, sure, b.iptal, surus=surus)
             r.pop("yakalama_yok", None)
             r["yeniden_deneme"] = "pencere görünmüyordu; uygulama öne getirilip bir kez daha denendi"
+        sonraki = _ax_deger(uygulama, sonuc_ogesi) if not b.iptal.is_set() and r["ekran_sonucu"] == "done" else None
     finally:
         fcntl.flock(kilit, fcntl.LOCK_UN)
         kilit.close()
     r["mod"] = ("sürüş" if surus else "arka plan") + (f" · {uygulama}" if uygulama else " · tam ekran")
-    r["dogrulandi"] = r["ekran_sonucu"] == "done"
+    r["dogrulandi"] = bool(beklenen and onceki is not None and onceki != sonraki and sonraki == beklenen)
+    if r["ekran_sonucu"] == "done" and not r["dogrulandi"]:
+        r["not"] = "Freefall tamamlandığını bildirdi. Beklenen ekran değişimi bağımsız doğrulanamadı. Lütfen kontrol edin."
+    if r["ekran_sonucu"] == "kullanici_devraldi" and b.mod == "test":
+        with (ayar.EV / "freefall" / "istemci.log").open("a") as log:
+            log.write("nack user-input\n")
     if r["ekran_sonucu"] == "onay_verilmedi":
         r["dogrulandi"] = False
         r["not"] = "Kritik adım için kullanıcı onay vermedi; o adım yapılmadı. Tekrar deneme, başka yoldan da yapma."
@@ -343,8 +421,10 @@ def ocr_png(png: bytes):
       bolge=("string", "isteğe bağlı 'x,y,genişlik,yükseklik' (nokta)", False))
 def ekran_oku(b, bolge=None):
     import tempfile
-    if b.mod == "test" and not b.ek.get("bilgisayar_test"):
-        raise AracHatasi("Test modunda ekran okunmaz.")
+    if b.mod == "test" or ekran_kilitli():
+        raise AracHatasi("Test modunda veya kilitliyken ekran okunmaz.")
+    if not b.izin.sor("ekran_oku", "Ekran metni okunsun mu?", bolge or "Tüm ekran"):
+        return {"durum": "reddedildi"}
     with tempfile.NamedTemporaryFile(suffix=".png") as f:
         args = ["screencapture", "-x", "-t", "png"]
         if bolge:

@@ -443,12 +443,14 @@ def test_sir_suzgeci(metin, gizli):
 
 
 # ---- model istemcisi: sahte SSE sunucusu ----
-def _sse_sunucu(govde_uret):
+def _sse_sunucu(govde_uret, gecikme=0):
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
     class H(BaseHTTPRequestHandler):
         def do_POST(self):
             self.rfile.read(int(self.headers.get("content-length", 0)))
+            if gecikme:
+                time.sleep(gecikme)
             self.send_response(200)
             self.send_header("content-type", "text/event-stream")
             self.end_headers()
@@ -486,13 +488,14 @@ def test_llm_bozuk_satiri_atlar_yarim_akisi_hata_sayar():
     s.shutdown()
 
 
-def test_llm_sessiz_sunucuda_iptal():
+@pytest.mark.parametrize("gecikme", [0, 10])
+def test_llm_sessiz_sunucuda_iptal(gecikme):
     from yerelajan.llm import Iptal
 
     def sessiz():
         time.sleep(30)
         yield "data: [DONE]\n\n"
-    s, u = _sse_sunucu(sessiz)
+    s, u = _sse_sunucu(sessiz, gecikme)
     olay = threading.Event()
     threading.Timer(0.5, olay.set).start()
     t0 = time.time()
@@ -609,3 +612,166 @@ def test_zincir_bolme():
 def test_ag_araci_ayar_dosyalari_yazilamaz():
     assert any(str(p).endswith(".curlrc") for p in ayar.kalicilik())
     assert T.ag_izni("pip install -r gereksinim.txt") is False and T.ag_izni("pip install --find-links ./x p") is False
+
+
+def _denetim_ajan(izin, *cagrilar):
+    from yerelajan.ajan import Ajan
+
+    class Model:
+        iptal = threading.Event()
+        tur = 0
+
+        def sohbet(self, *a, **kw):
+            self.tur += 1
+            araclar = [{"id": str(i), "ad": ad, "arguman": json.dumps(args)} for i, (ad, args) in enumerate(cagrilar)]
+            return dict(icerik="Her şey tamamlandı.", kullanim={}, bitis="stop", cagrilar=araclar if self.tur == 1 else [])
+
+    return Ajan(Model(), izin, mod="test", dizin=IS)
+
+
+def test_ret_ayni_turdaki_sonraki_eylemi_durdurur():
+    p = IS / "ret-sonrasi.txt"
+    a = _denetim_ajan(Izin(RetSorucu()), ("terminal", {"komut": "echo deneme", "onayli": True}),
+                      ("dosya_yaz", {"yol": str(p), "icerik": "olmamalı"}))
+    r = a.calistir("deneme")
+    assert not p.exists() and r["durum"] == "reddedildi"
+    assert not r["eylemler"][0]["ok"] and "Her şey" not in r["yanit"]
+
+
+def test_onay_beklerken_iptal():
+    cagrildi = []
+    iz = Izin(lambda *args: (iz.iptal.set(), True)[1])
+    iz.iptal = threading.Event()
+    r = iz.kritik("gec", "deneme", "", {}, lambda: cagrildi.append(1))
+    assert not cagrildi and r["durum"] == "durduruldu"
+
+
+def test_sifir_olmayan_cikis_basarili_degil():
+    r = _denetim_ajan(Izin(RetSorucu()), ("terminal", {"komut": "false"})).calistir("deneme")
+    assert r["durum"] != "tamam" and not r["eylemler"][0]["ok"]
+    assert "Her şey" not in r["yanit"]
+
+
+def test_yarim_arac_cagrisi():
+    from yerelajan.llm import LLMHatasi
+    paket = {"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "a", "function": {
+        "name": "terminal", "arguments": '{"komut":"echo x"}'}}]}, "finish_reason": "length"}]}
+    s, u = _sse_sunucu(lambda: iter(["data: " + json.dumps(paket) + "\n\n", "data: [DONE]\n\n"]))
+    try:
+        with pytest.raises(LLMHatasi):
+            _llm(u).sohbet([{"role": "user", "content": "x"}])
+    finally:
+        s.shutdown()
+
+
+def test_unut_yakin_kaydi_gecmise_atmaz(tmp_path):
+    from yerelajan.hafiza import Hafiza
+    kasa = tmp_path / "denetim"
+    h = Hafiza(SahteLLM("celisiyor"), kasa=kasa, arkaplan=False)
+    eski, yeni = "Raporun başlığı Mercan-47 olur.", "Raporun başlığı Zümrüt-82 olur."
+    h.kaydet("Kehribar", eski, "tercih")
+    h.kaydet("Kehribar", yeni, "tercih")
+    assert h.unut("Kehribar", eski)["durum"] == "zaten_gecmiste"
+    assert h.unut("Kehribar", "Raporun başlığı")["durum"] == "bulunamadi"
+    h2 = Hafiza(None, kasa=kasa, arkaplan=False)
+    assert [s["bilgi"] for s in h2.ara("Kehribar")] == [yeni]
+
+
+def test_iki_onay_tek_baslatma():
+    esik = threading.Barrier(2, timeout=5)
+    izinler = [Izin(lambda *_: (esik.wait(), True)[1]) for _ in range(2)]
+    cagrilar, sonuclar = [], []
+
+    def calis(iz):
+        sonuclar.append(iz.kritik("yarisan", "deneme", "", {}, lambda: cagrilar.append(1))["durum"])
+    t = [threading.Thread(target=calis, args=(iz,)) for iz in izinler]
+    for x in t:
+        x.start()
+    for x in t:
+        x.join(10)
+    assert cagrilar == [1] and sorted(sonuclar) == ["durduruldu", "tamam"]
+
+
+def test_yanlis_tip_yazma_yapmaz():
+    r = _denetim_ajan(Izin(RetSorucu()), ("dosya_yaz", {"yol": "yanlis-tip", "icerik": "x", "ekle": "false"})).calistir("x")
+    assert r["durum"] != "tamam" and not (IS / "yanlis-tip").exists()
+
+
+def test_dogrulanamayan_ekranda_tekrar_yok(monkeypatch):
+    monkeypatch.setattr(A.KAYIT["bilgisayar"], "fn", lambda *a, **kw: {"ekran_sonucu": "done", "dogrulandi": False})
+    r = _denetim_ajan(Izin(RetSorucu()), ("bilgisayar", {"gorev": "test"}),
+                      ("dosya_yaz", {"yol": "ikinci", "icerik": "x"})).calistir("x")
+    assert r["durum"] == "dogrulanamadi" and not (IS / "ikinci").exists()
+
+
+def test_yerel_model_adresi_ve_gizli_yollar():
+    from yerelajan.llm import LLM
+    with pytest.raises(ValueError):
+        LLM("https://example.com/v1")
+    assert ayar.sir_mi(ayar.HOME / "YerelAjan-V2/audit/snapshot/v1/private/client")
+    assert ayar.sir_mi(ayar.HOME / "Downloads/client_secret_001.json")
+
+
+def test_google_canli_yazma_ve_uydurma_uc_kapali(monkeypatch):
+    from yerelajan.araclar import google as g
+    monkeypatch.setattr(ayar, "ayarlar", lambda: {"google": {"uclar": {"gmail": "https://example.com"}}})
+    assert g.uclar() == {"gmail": "https://gmailmcp.googleapis.com/mcp/v1",
+                         "takvim": "https://calendarmcp.googleapis.com/mcp/v1"}
+    assert {s.rsplit("/", 1)[1] for s in g.KAPSAMLAR} == {"gmail.readonly", "calendar.events.readonly"}
+    monkeypatch.setattr(g, "bagli_mi", lambda: True)
+    monkeypatch.setattr(g, "araclar", lambda: {"g_s": ("gmail", "send_message", "", {}),
+                                              "g_r": ("gmail", "search_threads", "", {})})
+    monkeypatch.setattr(g, "istemci", lambda *_: pytest.fail("ağ çağrısı"))
+    assert [t["function"]["name"] for t in g.semalar()] == ["g_r"]
+    b = bag(EvetSorucu())
+    b.mod = "etkilesimli"
+    assert g.calistir(b, "g_s", {})["durum"] == "durduruldu"
+
+
+def test_google_pkce_ve_keychain_yerel_taklit(monkeypatch, tmp_path):
+    import keyring
+    from google_auth_oauthlib.flow import InstalledAppFlow
+    from yerelajan.araclar import google as g
+    p = tmp_path / "desktop.json"
+    a = dict(client_id="deneme", client_secret="deneme", auth_uri="https://accounts.google.com/o/oauth2/auth",
+             token_uri="https://oauth2.googleapis.com/token")
+    p.write_text(json.dumps({"installed": a}))
+    kayit = []
+    monkeypatch.setattr(keyring, "set_password", lambda *a: kayit.append(a[:2]))
+
+    def yerel(f, **kw):
+        from urllib.parse import parse_qs, urlsplit
+        assert kw["host"] == "127.0.0.1" and kw["port"] == 0 and kw["access_type"] == "offline"
+        f.redirect_uri = "http://127.0.0.1:9955/"
+        q = parse_qs(urlsplit(f.authorization_url()[0]).query)
+        assert q["code_challenge_method"] == ["S256"] and q["state"]
+        assert set(q["scope"][0].split()) == set(g.KAPSAMLAR)
+        from types import SimpleNamespace
+        return SimpleNamespace(granted_scopes=g.KAPSAMLAR, to_json=lambda: json.dumps(
+            dict(scopes=g.KAPSAMLAR, refresh_token="sentetik")))
+    monkeypatch.setattr(InstalledAppFlow, "run_local_server", yerel)
+    assert g.bagla(p) == "bağlandı" and kayit == [(g.SERVIS, "google")]
+    a["token_uri"] = "https://example.com/token"
+    p.write_text(json.dumps({"installed": a}))
+    with pytest.raises(AracHatasi):
+        g.bagla(p)
+
+
+def test_iptal_sonrasi_model_eylemi_yurutulmez():
+    a = _denetim_ajan(Izin(RetSorucu()), ("dosya_yaz", {"yol": "gecikmis", "icerik": "x"}))
+    ilk = a.llm.sohbet
+
+    def gec(*args, **kw):
+        kw["iptal"].set()
+        return ilk(*args, **kw)
+
+    a.llm.sohbet = gec
+    assert a.calistir("deneme")["durum"] == "iptal"
+    assert not (IS / "gecikmis").exists()
+
+
+def test_ekran_gorevinde_terminal_daha_ilk_adimda_engellenir(monkeypatch):
+    monkeypatch.setattr(A.KAYIT["terminal"], "fn", lambda *a, **kw: pytest.fail("terminal çalışmamalı"))
+    a = _denetim_ajan(Izin(EvetSorucu()), ("terminal", {"komut": "echo x"}))
+    r = a.calistir("Deneme penceresinde mesajı gönder")
+    assert r["durum"] == "durduruldu" and r["kanit"] != "dogrulandi"

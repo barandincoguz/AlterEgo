@@ -1,9 +1,5 @@
-"""Google Workspace: Google'ın resmî uzak MCP sunucuları (Gmail, Takvim, Drive, Docs, Sheets, Kişiler).
-
-1 Şubat 2027'den itibaren Google, yapay zekâ ajanlarının Workspace'e MCP/CLI üzerinden erişmesini istiyor;
-bu yüzden araçlar sunucudan dinamik okunur (tools/list) ve modele `g_<ürün>__<araç>` adıyla verilir.
-İzin politikası araç adına göre merkezi izin mekanizmasından geçer: taslak/okuma/arama serbest;
-gönderme, iletme, yanıtlama, paylaşma, silme/Çöp, davetli etkinlik, etkinlik güncelleme onaylı; bilinmeyen araç onaylı.
+"""Google Workspace. Canlı bağlantıda yalnız Gmail ve Takvim okuma.
+Yazma politikası yalnız izole, yerel sahte sunucuda sınanır.
 """
 import json, re, time
 from . import arac
@@ -15,16 +11,11 @@ SERVIS = "YerelAjan.V3"
 URUNLER = {
     "gmail": "https://gmailmcp.googleapis.com/mcp/v1",
     "takvim": "https://calendarmcp.googleapis.com/mcp/v1",
-    "drive": "https://drivemcp.googleapis.com/mcp/v1",
-    "docs": "https://docsmcp.googleapis.com/mcp/v1",
-    "sheets": "https://sheetsmcp.googleapis.com/mcp/v1",
-    "kisiler": "https://peoplemcp.googleapis.com/mcp/v1",
 }
-KAPSAMLAR = [
-    "https://www.googleapis.com/auth/gmail.modify", "https://www.googleapis.com/auth/calendar",
-    "https://www.googleapis.com/auth/drive", "https://www.googleapis.com/auth/documents",
-    "https://www.googleapis.com/auth/spreadsheets", "https://www.googleapis.com/auth/contacts.readonly",
-]
+KAPSAMLAR = ["https://www.googleapis.com/auth/gmail.readonly",
+             "https://www.googleapis.com/auth/calendar.events.readonly"]
+OKUMA_LISTESI = {"gmail": {"get_message", "get_thread", "search_threads", "get_draft", "list_drafts", "list_labels"},
+                 "takvim": {"get_event", "list_events", "search_events"}}
 SERBEST = re.compile(r"^(get|list|search|read|download|suggest|query|find|export|create_draft|update_draft|"
                      r"create_label|label_|unlabel_|update_message_labels|create_file|copy_file|update_doc|"
                      r"append|update_values|batch_update|create_spreadsheet|create_document|get_)")
@@ -65,21 +56,42 @@ def onay_metni(args, n=1300):
 _istemciler: dict = {}
 
 
-def uclar():
+def hesap_istegi(metin):
+    return bool(re.search(
+        r"(?i)\b(gmail|google\s*(?:calendar|takvim|drive|docs|sheets)|(?:mail|calendar|drive)\.google\.com"
+        r"|gelen kutu|inbox|takvimim|posta kutu|maillerim|e-?postalarım|my calendar|my emails)", metin))
+
+
+def hesap_araci(ad):
+    return ad.startswith("g_") or ad in {"google_durum", "hafiza_ara"}
+
+
+def _test():
     g = ayar.ayarlar().get("google", {})
-    return dict(g.get("uclar", {})) if g.get("sadece") else {**URUNLER, **g.get("uclar", {})}
+    if not g.get("test_token"):
+        return None
+    if not g.get("sadece") or not g.get("uclar") or not all(
+            re.fullmatch(r"http://127\.0\.0\.1:\d+/[a-z]+", u) for u in g["uclar"].values()):
+        raise AracHatasi("Sahte Google için yalnız yerel test sunucusu kullanılabilir.")
+    return g
+
+
+def uclar():
+    g = _test()
+    return g["uclar"] if g else URUNLER.copy()
+
+
+def _kapsam(kayit):
+    return set(kayit.get("scopes") or ()) == set(KAPSAMLAR) and bool(kayit.get("refresh_token"))
 
 
 def _token():
     import keyring
     from google.oauth2.credentials import Credentials
     from google.auth.transport.requests import Request
-    test = ayar.ayarlar().get("google", {}).get("test_token")
-    if test:
-        return test
     s = keyring.get_password(SERVIS, "google")
-    if not s:
-        raise AracHatasi("Google bağlı değil. Terminalde: ajan google-bagla <Desktop OAuth JSON yolu>")
+    if not s or not _kapsam(json.loads(s)):
+        raise AracHatasi("Google okuma bağlantısı gerekli. ajan google-bagla <Desktop OAuth JSON yolu>")
     c = Credentials.from_authorized_user_info(json.loads(s), KAPSAMLAR)
     if not c.valid:
         c.refresh(Request())
@@ -90,28 +102,45 @@ def _token():
 def bagla(json_yolu):
     import keyring
     from google_auth_oauthlib.flow import InstalledAppFlow
-    f = InstalledAppFlow.from_client_secrets_file(json_yolu, KAPSAMLAR)
+    from pathlib import Path
+    dosya = Path(json_yolu).expanduser()
+    config = json.loads(dosya.read_text())
+    app = config.get("installed", {})
+    if (set(config) != {"installed"} or app.get("auth_uri") not in
+            {"https://accounts.google.com/o/oauth2/auth", "https://accounts.google.com/o/oauth2/v2/auth"}
+            or app.get("token_uri") != "https://oauth2.googleapis.com/token"):
+        raise AracHatasi("Google tarafından verilen Desktop OAuth JSON gerekli.")
+    f = InstalledAppFlow.from_client_config(config, KAPSAMLAR, autogenerate_code_verifier=True)
     c = f.run_local_server(host="127.0.0.1", port=0, prompt="consent", access_type="offline",
-                           success_message="Yerel Ajan Google bağlantısı tamam. Terminale dönebilirsiniz.")
+                           include_granted_scopes="false", timeout_seconds=300,
+                           authorization_prompt_message="Tarayıcıda yalnız Gmail ve Takvim okuma izinlerini denetleyin.",
+                           success_message="Yanıt alındı. Bağlantı sonucunu terminalden kontrol edin.")
+    if set(c.granted_scopes or c.scopes or ()) != set(KAPSAMLAR) or not _kapsam(json.loads(c.to_json())):
+        raise AracHatasi("Beklenen iki okuma kapsamı veya yenileme anahtarı eksik ya da izinler fazla. Kaydedilmedi.")
     keyring.set_password(SERVIS, "google", c.to_json())
     return "bağlandı"
 
 
 def bagli_mi():
-    if ayar.ayarlar().get("google", {}).get("test_token"):
+    if _test():
         return True
     try:
         import keyring
-        return bool(keyring.get_password(SERVIS, "google"))
+        return _kapsam(json.loads(keyring.get_password(SERVIS, "google") or "{}"))
     except Exception:
         return False
 
 
 def istemci(urun):
     from ..mcp_istemci import MCPIstemci
-    if urun not in _istemciler:
-        _istemciler[urun] = MCPIstemci(uclar()[urun], token_fn=_token, zaman_asimi=60)
-    return _istemciler[urun]
+    # Test ve canlı istemciler aynı süreçte asla belirteç paylaşmaz.
+    test = _test()
+    url = uclar()[urun]
+    k = (url, bool(test))
+    if k not in _istemciler:
+        token = (lambda: test["test_token"]) if test else _token
+        _istemciler[k] = MCPIstemci(url, token_fn=token, zaman_asimi=60)
+    return _istemciler[k]
 
 
 def _onbellek():
@@ -150,7 +179,7 @@ def semalar():
     except AracHatasi:
         return []
     return [{"type": "function", "function": {"name": ad, "description": f"[Google {u}] {acik}", "parameters": sema}}
-            for ad, (u, _, acik, sema) in sorted(a.items())]
+            for ad, (u, adi, acik, sema) in sorted(a.items()) if _test() or adi in OKUMA_LISTESI.get(u, ())]
 
 
 def politika(mcp_adi, args):
@@ -196,10 +225,17 @@ def _belirsiz_mi(e):
 
 
 def calistir(b, ad, args):
+    if not bagli_mi() or bool(_test()) != (b.mod == "test"):
+        return {"durum": "durduruldu", "mesaj": "Google okuma bağlantısı etkin değil."}
     a = araclar()
     if ad not in a:
         raise AracHatasi("Bilinmeyen Google aracı")
     urun, mcp_adi, _, _ = a[ad]
+    if not _test() and mcp_adi not in OKUMA_LISTESI.get(urun, ()):
+        return {"durum": "durduruldu", "mesaj": "Google yalnız okuma modunda."}
+    from jsonschema import Draft202012Validator
+    if not Draft202012Validator(a[ad][3]).is_valid(args):
+        raise AracHatasi("Google parametreleri araç şemasına uymuyor.")
     onay, neden = politika(mcp_adi, args)
     if not onay and (OKUMA.match(mcp_adi.lower()) or mcp_adi.lower() in SALT_OKUMA):
         b.ek["harici_okundu"] = True
@@ -226,4 +262,4 @@ def calistir(b, ad, args):
 def google_durum(b):
     if not bagli_mi():
         return {"bagli": False, "nasil": "Kullanıcı terminalde bir kez `ajan google-bagla <Desktop OAuth JSON>` çalıştırmalı."}
-    return {"bagli": True, "araclar": sorted(araclar())}
+    return {"bagli": not bool(_test()), "test": bool(_test()), "araclar": [s["function"]["name"] for s in semalar()]}

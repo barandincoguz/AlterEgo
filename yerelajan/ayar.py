@@ -6,7 +6,15 @@ ROOT = Path(__file__).resolve().parents[1]
 HOME = Path.home()
 EV = Path(os.environ.get("YERELAJAN_EV") or HOME / ".yerelajan")
 V1 = HOME / "YerelAjan-20261221"
-OMLX = os.environ.get("YERELAJAN_OMLX", "http://127.0.0.1:18588/v1")
+def yerel_url(url):
+    from urllib.parse import urlsplit
+    u = urlsplit(url)
+    if not (re.fullmatch(r"http://127\.0\.0\.1:[0-9]{1,5}(/v1)?/?", url) and u.port):
+        raise ValueError("oMLX yalnız 127.0.0.1 üzerinde çalışabilir")
+    return url.rstrip("/")
+
+
+OMLX = yerel_url(os.environ.get("YERELAJAN_OMLX", "http://127.0.0.1:18588/v1"))
 MODEL = "Qwen4-35B-A3B-oQ4h-mtp"
 CALISMA = Path(os.environ.get("YERELAJAN_CALISMA") or HOME)  # terminalin varsayılan dizini
 WHISPER = V1 / "data/build/bin/whisper-cli"
@@ -23,7 +31,8 @@ SIRLAR = [
     HOME / "Library/Application Support/Firefox/Profiles",
     HOME / "Library/Application Support/Bitwarden", HOME / "Library/Group Containers/2BUA8C4S2C.com.1password",
     HOME / "Library/Containers/com.apple.Safari/Data/Library/Cookies",
-    V1 / "private", HOME / "YerelAjan-V2/private", EV / "gizli",
+    V1 / "private", HOME / "YerelAjan-V2/private", HOME / "YerelAjan-V2/audit/snapshot", EV / "gizli",
+    EV / "ayar.json", EV / "oturum.json", EV / "eylemler.db", EV / "hafiza.db", EV / "iz", EV / "freefall",
     HOME / ".git-credentials", HOME / ".pypirc", HOME / ".kube", HOME / ".config/gcloud", HOME / ".password-store",
     HOME / ".config/op", HOME / ".zsh_history", HOME / ".bash_history", HOME / ".zsh_sessions",
     HOME / "Library/Application Support/1Password", HOME / "Library/Safari",
@@ -31,6 +40,7 @@ SIRLAR = [
 # Tarayıcı profillerindeki çerez/parola veritabanları (her profil: Default, Profile 1, …).
 # Dosya ADINA göre (üst klasör yeniden adlandırılsa da eşleşir; APFS büyük/küçük harf duyarsız, çekirdek gerçek adı görür)
 SIR_DESEN = [
+    r"/(client_secret[^/]*\.json|credentials\.json|google[-_]?oauth[^/]*\.json)$",
     r"/(Cookies|Login Data|Login Data For Account|Web Data|Local State)(-journal|-wal|-shm)?$",
     r"/(cookies\.sqlite|logins\.json|key[34]\.db|signons\.sqlite|cert9\.db)(-wal|-shm)?$",
     r"/Library/Application Support/(Google/Chrome[^/]*|BraveSoftware/Brave-Browser[^/]*|Microsoft Edge[^/]*|Arc/User Data|"
@@ -77,7 +87,7 @@ def sir_mi(p) -> bool:
 
 
 # Ajanın kendi kodu, ayarları, defteri, yedekleri: terminal/python asla yazamaz (onaylı komut dahil).
-DAIMA_KORUNAN = [ROOT, EV / "ayar.json", EV / "eylemler.db", EV / "hafiza.db", EV / "iz", EV / "gizli", EV / "yedek",
+DAIMA_KORUNAN = [ROOT, EV / "oturum.json", EV / "hafiza", EV / "google_araclar.json", EV / "ayar.json", EV / "eylemler.db", EV / "hafiza.db", EV / "iz", EV / "gizli", EV / "yedek",
                  EV / "zamanli", EV / "calisma_alanlari.json", EV / "freefall", HOME / ".local/bin"]
 
 
@@ -114,4 +124,4 @@ def kalicilik():
     return out
 
 
-EV.mkdir(parents=True, exist_ok=True)
+EV.mkdir(parents=True, exist_ok=True, mode=0o700)

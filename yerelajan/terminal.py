@@ -709,6 +709,8 @@ def calistir_adim_adim(komut, dizin, zaman_asimi=120, iptal=None):
 def calistir(komut, dizin, zaman_asimi=120, iptal=None, onayli=False):
     """Sandbox içinde çalıştırır; çıktıyı (kısaltılmış) ve çıkış kodunu döndürür. Arka plana atılan (&) süreçler
     beklenmez: kabuk bitince en çok 1 sn daha çıktı toplanır."""
+    if iptal and iptal.is_set():
+        return {"cikis_kodu": None, "cikti": "", "not": "iptal edildi"}
     if not onayli:
         r = calistir_adim_adim(komut, dizin, zaman_asimi, iptal)
         if r is not None:
@@ -725,8 +727,11 @@ def calistir(komut, dizin, zaman_asimi=120, iptal=None, onayli=False):
         env["PIP_CONFIG_FILE"] = os.devnull  # sanal ortama bırakılmış pip.conf (find-links → yerel setup.py) okunmasın
         if re.search(r"\byt-dlp\b", komut) and (Path(dizin) / "yt-dlp.conf").exists():
             ag = False  # klasördeki yt-dlp.conf --exec ile komut çalıştırabilir
+    koruma = profil(dizin, onayli=onayli, ag=ag, yeni=() if onayli else klon_hedefleri(komut, dizin))
+    if iptal and iptal.is_set():
+        return {"cikis_kodu": None, "cikti": "", "not": "iptal edildi"}
     p = subprocess.Popen(
-        ["/usr/bin/sandbox-exec", "-p", profil(dizin, onayli=onayli, ag=ag, yeni=() if onayli else klon_hedefleri(komut, dizin)), "/bin/zsh", "-c", komut], cwd=dizin, env=env,
+        ["/usr/bin/sandbox-exec", "-p", koruma, "/bin/zsh", "-c", komut], cwd=dizin, env=env,
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True,
     )
     parcalar, boyut = [], [0]

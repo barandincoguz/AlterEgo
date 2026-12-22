@@ -1,5 +1,5 @@
 """oMLX (OpenAI uyumlu) istemcisi: akış, araç çağrıları, profil (hızlı/genel/derin), iptal."""
-import json, socket, threading, time
+import asyncio, json, threading, time
 import httpx
 from . import ayar
 
@@ -16,19 +16,43 @@ class LLMHatasi(Exception):
 
 class LLM:
     def __init__(self, base=None):
-        self.base = base or ayar.OMLX
+        self.base = ayar.yerel_url(base or ayar.OMLX)
         self.iptal = threading.Event()
-        self._c = httpx.Client(
+        self._istemci = dict(
             base_url=self.base, timeout=httpx.Timeout(600, connect=5),
             headers={"Authorization": "Bearer " + ayar.anahtar()}, trust_env=False,
         )
         self.son_kullanim = {}
 
-    def sohbet(self, mesajlar, araclar=None, profil="genel", max_tokens=4096, akis=None, sicaklik=None, iptal=None):
+    def sohbet(self, mesajlar, araclar=None, profil="genel", max_tokens=4096, akis=None, sicaklik=None, iptal=None, hassas=False):
         """Bir model çağrısı. Dönüş: dict(icerik, cagrilar=[{id,ad,arguman(str)}], kullanim, bitis).
         `akis(parca)` görünür metin parçalarını alır. `iptal` (threading.Event) kurulunca akış hemen kapatılır;
         sunucu hiç veri göndermiyorken (kuyruk, uzun ön doldurma) bile."""
         olay = iptal or self.iptal
+        if olay.is_set():
+            raise Iptal()
+        return asyncio.run(self._istek(olay, mesajlar, araclar, profil, max_tokens, akis, sicaklik, hassas))
+
+    async def _istek(self, olay, *args):
+        # Başlık beklerken de akışı okurken de aynı döngüde iptal et. Başka iş parçacığından
+        # soketi kapatmak macOS'ta bekleyen recv çağrısını her zaman uyandırmıyor.
+        gorev = asyncio.current_task()
+
+        async def bekci():
+            while not olay.is_set():
+                await asyncio.sleep(0.05)
+            gorev.cancel()
+
+        kontrol = asyncio.create_task(bekci())
+        try:
+            async with httpx.AsyncClient(**self._istemci) as istemci:
+                return await self._akis(istemci, olay, *args)
+        except asyncio.CancelledError:
+            raise Iptal() from None
+        finally:
+            kontrol.cancel()
+
+    async def _akis(self, istemci, olay, mesajlar, araclar, profil, max_tokens, akis, sicaklik, hassas):
         veri = dict(
             model=f"{ayar.MODEL}:{profil}", messages=mesajlar, max_tokens=max_tokens, stream=True,
             stream_options={"include_usage": True},
@@ -43,68 +67,51 @@ class LLM:
             if olay.is_set():
                 raise Iptal()
             try:
-                with self._c.stream("POST", "/chat/completions", json=veri) as r:
-                    bitti = threading.Event()
-
-                    def bekci():
-                        while not bitti.is_set():
-                            if olay.wait(0.2):
-                                # Başka iş parçacığında bekleyen recv, close() ile uyanmaz (macOS): soketi kes.
-                                try:
-                                    ns = r.extensions.get("network_stream")
-                                    sk = ns.get_extra_info("socket") if ns is not None else None
-                                    if sk is not None:
-                                        sk.shutdown(socket.SHUT_RDWR)
-                                except Exception:
-                                    pass
-                                try:
-                                    r.close()
-                                except Exception:
-                                    pass
-                                return
-                    threading.Thread(target=bekci, daemon=True).start()
-                    try:
-                        if r.status_code != 200:
-                            r.read()
-                            raise LLMHatasi(f"oMLX {r.status_code}: {r.text[:300]}")
-                        for satir in r.iter_lines():
-                            if olay.is_set():
-                                raise Iptal()
-                            if not satir.startswith("data:"):
-                                continue
-                            satir = satir[5:].strip()
-                            if satir == "[DONE]":
-                                tamam = True
-                                break
-                            try:
-                                x = json.loads(satir)
-                            except ValueError:
-                                bozuk += 1
-                                if bozuk > 3:
-                                    raise LLMHatasi("oMLX bozuk akış satırları gönderiyor")
-                                continue
-                            if "error" in x:
-                                raise LLMHatasi(str(x["error"])[:300])
-                            if x.get("usage"):
-                                kullanim = x["usage"]
-                            for ch in x.get("choices", []):
-                                d = ch.get("delta") or {}
-                                if d.get("content"):
-                                    icerik.append(d["content"])
-                                    if akis:
-                                        akis(d["content"])
-                                for it in d.get("tool_calls") or []:
-                                    rec = cagrilar.setdefault(it.get("index", 0), {"id": "", "ad": "", "arguman": ""})
-                                    f = it.get("function") or {}
-                                    rec["id"] += it.get("id") or ""
-                                    rec["ad"] += f.get("name") or ""
-                                    rec["arguman"] += f.get("arguments") or ""
-                                if ch.get("finish_reason"):
-                                    bitis = ch["finish_reason"]
-                    finally:
-                        bitti.set()
+                baslik = {"X-oMLX-Cache": "off"} if hassas else {}
+                async with istemci.stream("POST", "/chat/completions", json=veri, headers=baslik) as r:
+                    if r.status_code != 200:
+                        await r.aread()
+                        raise LLMHatasi(f"oMLX {r.status_code}: {r.text[:300]}")
+                    async for satir in r.aiter_lines():
+                        if olay.is_set():
+                            raise Iptal()
+                        if not satir.startswith("data:"):
+                            continue
+                        satir = satir[5:].strip()
+                        if satir == "[DONE]":
+                            tamam = True
+                            break
+                        try:
+                            x = json.loads(satir)
+                        except ValueError:
+                            bozuk += 1
+                            if bozuk > 3:
+                                raise LLMHatasi("oMLX bozuk akış satırları gönderiyor")
+                            continue
+                        if "error" in x:
+                            raise LLMHatasi(str(x["error"])[:300])
+                        if x.get("usage"):
+                            kullanim = x["usage"]
+                        for ch in x.get("choices", []):
+                            d = ch.get("delta") or {}
+                            if d.get("content"):
+                                icerik.append(d["content"])
+                                if akis:
+                                    akis(d["content"])
+                            for it in d.get("tool_calls") or []:
+                                rec = cagrilar.setdefault(it.get("index", 0), {"id": "", "ad": "", "arguman": ""})
+                                f = it.get("function") or {}
+                                rec["id"] += it.get("id") or ""
+                                rec["ad"] += f.get("name") or ""
+                                rec["arguman"] += f.get("arguments") or ""
+                            if ch.get("finish_reason"):
+                                bitis = ch["finish_reason"]
                 if olay.is_set():
                     raise Iptal()
+                if cagrilar and (not tamam or bozuk or bitis not in ("tool_calls", "stop")
+                                or any(not c["ad"] or not c["id"] or not c["arguman"] for c in cagrilar.values())
+                                or len({c["id"] for c in cagrilar.values()}) != len(cagrilar)):
+                    raise LLMHatasi("Eksik veya bozuk araç çağrısı. Hiçbir adım çalıştırılmadı.")
                 if not tamam and bitis is None:
                     raise LLMHatasi("model yanıtı yarıda kesildi (akış bitiş işareti gelmedi)")
                 break
@@ -114,7 +121,7 @@ class LLM:
                 # Yalnız bağlantı hiç kurulamadıysa bir kez yeniden dene (oMLX yeniden başlıyor olabilir). Okuma zaman
                 # aşımında yeniden deneme yok: tek model yuvasına ikinci yük bindirir.
                 if deneme == 0 and isinstance(e, (httpx.ConnectError, httpx.ConnectTimeout)):
-                    time.sleep(3)
+                    await asyncio.sleep(3)
                     continue
                 raise LLMHatasi(f"oMLX bağlantısı koptu: {type(e).__name__}") from e
         self.son_kullanim = dict(kullanim, sure=round(time.monotonic() - t0, 2))
@@ -127,7 +134,7 @@ class LLM:
     def json_sor(self, sistem, soru, profil="hizli", max_tokens=400):
         """Kısa, yapılandırılmış yan sorular (çelişki kontrolü, iş akışı özeti...)."""
         y = self.sohbet([{"role": "system", "content": sistem}, {"role": "user", "content": soru}],
-                        profil=profil, max_tokens=max_tokens, sicaklik=0)
+                        profil=profil, max_tokens=max_tokens, sicaklik=0, hassas=True)
         t = y["icerik"]
         a, b = t.find("{"), t.rfind("}")
         if a < 0 or b < 0:

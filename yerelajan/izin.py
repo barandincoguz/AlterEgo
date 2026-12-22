@@ -103,6 +103,8 @@ class Izin:
         self.sorucu = sorucu
         self.iz = iz or (lambda *a, **k: None)
         self._kilit = threading.Lock()
+        self._db_kilit = threading.RLock()
+        self.iptal = threading.Event()
         self.db = sqlite3.connect(ayar.EV / "eylemler.db", check_same_thread=False, timeout=30)
         self.db.execute("pragma journal_mode=wal")  # aynı anda çalışan iki `ajan` birbirini kilitlemesin
         self.db.execute(
@@ -112,8 +114,10 @@ class Izin:
 
     def sor(self, tur, baslik, ayrinti=""):
         with self._kilit:
-            ok = bool(self.sorucu(temiz(baslik, 300), temiz(ayrinti, 1500)))
-        self.iz("izin", tur=tur, baslik=temiz(baslik, 200), onay=ok)
+            olay = self.iptal
+            ok = (not olay.is_set() and bool(self.sorucu(temiz(baslik, 300), temiz(ayrinti, 1500)))
+                  and not olay.is_set() and self.iptal is olay)
+        self.iz("izin", tur=tur, onay=ok)
         return ok
 
     @staticmethod
@@ -121,19 +125,26 @@ class Izin:
         return hashlib.sha256((tur + json.dumps(_normal(veri), sort_keys=True, ensure_ascii=False, default=str)).encode()).hexdigest()[:32]
 
     def _son(self, anahtar):
-        return self.db.execute(
-            "select durum, zaman from eylem where anahtar=? order by zaman desc limit 1", (anahtar,)
-        ).fetchone()
+        with self._db_kilit:
+            return self.db.execute(
+                "select durum, zaman, rowid from eylem where anahtar=? and durum not in ('reddedildi','iptal') "
+                "order by rowid desc limit 1", (anahtar,)
+            ).fetchone()
 
     def _yaz(self, anahtar, tur, ozet, durum, ayrinti=""):
-        self.db.execute("insert into eylem values(?,?,?,?,?,?)", (anahtar, tur, temiz(ozet, 300), durum, time.time(), temiz(ayrinti, 500)))
-        self.db.commit()
+        # Başlık, komut, hedef ve içerik kalıcı deftere girmez.
+        with self._db_kilit, self.db:
+            self.db.execute("insert into eylem values(?,?,?,?,?,?)", (anahtar, tur, "", durum, time.time(), ""))
 
     def kritik(self, tur, baslik, ayrinti, veri, fn, onay_gerekli=True):
         """Onaylı, tekrar korumalı kritik eylem. Dönüş: dict(durum=..., sonuc|hata|mesaj)."""
         k = self.anahtar(tur, veri)
+        olay = self.iptal
+        dur = {"durum": "durduruldu", "mesaj": "İptal veya eşzamanlı işlem nedeniyle çalıştırılmadı."}
+        if olay.is_set():
+            return dur
         son = self._son(k)
-        if son and (son[0] == "belirsiz" or (son[0] == "basladi" and time.time() - son[1] < 86400)):
+        if son and son[0] in ("belirsiz", "basladi"):
             # "basladi" en son kayıtsa önceki deneme yarıda kesilmiş (süreç öldü, başka süreçte hâlâ sürüyor):
             # yan etki olmuş olabilir.
             return {"durum": "durduruldu", "mesaj": "Aynı işlem daha önce denendi ve sonucu belirsiz kaldı (ya da yarıda "
@@ -143,9 +154,19 @@ class Izin:
         if tekrar:
             baslik = "TEKRAR: bu işlem " + time.strftime("%H:%M", time.localtime(son[1])) + " saatinde zaten yapıldı. " + baslik
         if (onay_gerekli or tekrar) and not self.sor(tur, baslik, ayrinti):
+            if olay.is_set() or self.iptal is not olay:
+                return dur
             self._yaz(k, tur, baslik, "reddedildi")
             return {"durum": "reddedildi", "mesaj": "Kullanıcı onaylamadı; işlem yapılmadı. Tekrar deneme, başka yol arama."}
-        self._yaz(k, tur, baslik, "basladi")
+        # Onay beklerken veritabanını kilitleme. Başlatma hakkını tek işlemde al.
+        with self._db_kilit, self.db:
+            self.db.execute("begin immediate")
+            if self._son(k) != son or olay.is_set() or self.iptal is not olay:
+                return dur
+            self.db.execute("insert into eylem values(?,?,?,?,?,?)", (k, tur, "", "basladi", time.time(), ""))
+        if olay.is_set() or self.iptal is not olay:
+            self._yaz(k, tur, baslik, "iptal_oncesi")
+            return dur
         try:
             sonuc = fn()
         except BelirsizSonuc as e:
@@ -154,6 +175,10 @@ class Izin:
         except Exception as e:
             self._yaz(k, tur, baslik, "hata", f"{type(e).__name__}: {e}")
             raise
+        if isinstance(sonuc, dict) and (sonuc.get("dogrulandi") is False or
+                                       ("cikis_kodu" in sonuc and sonuc["cikis_kodu"] is None)):
+            self._yaz(k, tur, baslik, "belirsiz")
+            return {"durum": "belirsiz", "mesaj": "Sonuç doğrulanamadı. Tekrar çalıştırılmayacak."}
         self._yaz(k, tur, baslik, "tamam")
         return {"durum": "tamam", "sonuc": sonuc}
 

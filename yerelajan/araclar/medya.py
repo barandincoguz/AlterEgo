@@ -2,22 +2,40 @@
 import json, re, subprocess, tempfile
 from pathlib import Path
 from . import arac
-from .cekirdek import yol as _yol
+from .cekirdek import yol as _yol, yazma_denetimi, olusturdu
 from .. import ayar
 from ..baglam import AracHatasi
 from ..izin import harici
 
 
 @arac("medya", "Ses/video dosyasını yerel Whisper (large-v3-turbo) ile yazıya döker; tam metni dosya yanına .txt olarak da kaydeder.",
-      dosya=("string", "ses/video dosyası"), dil=("string", "dil kodu (tr, en…; boşsa otomatik)", False))
+      yazar=True, dosya=("string", "ses/video dosyası"), dil=("string", "dil kodu (tr, en…; boşsa otomatik)", False))
 def ses_yaziya_dok(b, dosya, dil=None):
     p = _yol(b, dosya, var=True)
+    b.durum("🎙  yazıya dökülüyor…")
+    metin = transkript(p, dil)
+    hedef = p.with_suffix(".txt") if not p.with_suffix(".txt").exists() else p.with_name(p.stem + "-transkript.txt")
+
+    def yaz():
+        if b.iptal.is_set():
+            return {"durum": "durduruldu"}
+        with hedef.open("x", encoding="utf-8") as f:
+            f.write(metin)
+        olusturdu(b, hedef)
+        return {"metin": harici("ses", metin, 12000), "tam_metin_dosyasi": str(hedef), "karakter": len(metin),
+                "dogrulandi": hedef.read_bytes() == metin.encode("utf-8")}
+    return yazma_denetimi(b, hedef, "Ses dökümü", yaz)
+
+
+def transkript(p, dil=None):
+    """Sesli komut için kalıcı dosya üretmez."""
+    if not p.is_file() or ayar.sir_mi(p):
+        raise AracHatasi("Ses dosyası kullanılamıyor.")
     if not ayar.WHISPER.exists() or not ayar.WHISPER_MODEL.exists():
         raise AracHatasi("Whisper kurulu değil.")
-    b.durum("🎙  yazıya dökülüyor…")
     with tempfile.TemporaryDirectory() as t:
         wav = Path(t) / "a.wav"
-        r = subprocess.run(["ffmpeg", "-nostdin", "-y", "-i", str(p), "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le", str(wav)],
+        r = subprocess.run(["ffmpeg", "-nostdin", "-y", "-protocol_whitelist", "file,pipe", "-i", str(p.resolve()), "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le", str(wav)],
                            capture_output=True, timeout=600)
         if r.returncode != 0:
             raise AracHatasi("ffmpeg dönüştüremedi: " + r.stderr.decode(errors="replace")[-300:])
@@ -26,10 +44,9 @@ def ses_yaziya_dok(b, dosya, dil=None):
         if r.returncode != 0:
             raise AracHatasi("Whisper hata verdi: " + r.stderr.decode(errors="replace")[-300:])
         metin = (Path(t) / "out.txt").read_text(encoding="utf-8", errors="replace").strip()
-    hedef = p.with_suffix(".txt") if not p.with_suffix(".txt").exists() else p.with_name(p.stem + "-transkript.txt")
-    hedef.write_text(metin, encoding="utf-8")
-    b.olusturulan.add(str(hedef))
-    return {"metin": metin[:12000], "tam_metin_dosyasi": str(hedef), "karakter": len(metin)}
+    if not metin:
+        raise AracHatasi("Konuşma algılanamadı.")
+    return metin
 
 
 @arac("medya", "ffmpeg ile ses/video dönüştürür, keser, sıkıştırır, sesi ayırır. secenekler ffmpeg argümanlarıdır "
