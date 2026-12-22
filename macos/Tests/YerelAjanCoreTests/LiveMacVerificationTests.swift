@@ -48,6 +48,14 @@ private final class LockedBox<T>: @unchecked Sendable {
     func set(_ newValue: T) { lock.lock(); defer { lock.unlock() }; value = newValue }
 }
 
+/// Depo kökü: bu dosya macos/Tests/YerelAjanCoreTests/ altında.
+private func defaultAjanBin(_ file: String = #filePath) -> String {
+    URL(fileURLWithPath: file)
+        .deletingLastPathComponent().deletingLastPathComponent()
+        .deletingLastPathComponent().deletingLastPathComponent()
+        .appendingPathComponent("bin/ajan").path
+}
+
 @Suite("Live Real-Mac End-to-End Verification (Real ajan stdio + Qwen4)", .serialized)
 struct LiveMacVerificationTests {
     @Test("Scenarios 1, 2, 3A, 4, 6, 7 against real ajan stdio in isolated sandbox")
@@ -55,7 +63,7 @@ struct LiveMacVerificationTests {
         guard liveEnvEnabled() else { return }
 
         let env = ProcessInfo.processInfo.environment
-        let binURL = URL(fileURLWithPath: env["YERELAJAN_BIN"] ?? "/Users/barandincoguz/YerelAjan-V3-ui/bin/ajan")
+        let binURL = URL(fileURLWithPath: env["YERELAJAN_BIN"] ?? defaultAjanBin())
         let baseDir = URL(fileURLWithPath: env["YERELAJAN_LIVE_BASE"] ?? "/Users/barandincoguz/YerelAjanTest/ui-jarvis-20261222/live")
         let evDir = baseDir.appendingPathComponent("ev")
         let workDir = baseDir.appendingPathComponent("is")
@@ -303,7 +311,7 @@ struct LiveMacVerificationTests {
         guard liveEnvEnabled() else { return }
 
         let env = ProcessInfo.processInfo.environment
-        let binURL = URL(fileURLWithPath: env["YERELAJAN_BIN"] ?? "/Users/barandincoguz/YerelAjan-V3-ui/bin/ajan")
+        let binURL = URL(fileURLWithPath: env["YERELAJAN_BIN"] ?? defaultAjanBin())
         let baseDir = URL(fileURLWithPath: env["YERELAJAN_LIVE_BASE"] ?? "/Users/barandincoguz/YerelAjanTest/ui-jarvis-20261222/live")
             .appendingPathComponent("ff")
         let evDir = baseDir.appendingPathComponent("ev")
