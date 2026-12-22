@@ -1382,3 +1382,24 @@ def test_stdio_ses_disaridaki_dosyayi_reddeder(monkeypatch, tmp_path):
         ol = _ses_olaylar(k, "hata")
         assert [o["kod"] for o in ol if o["tur"] == "hata"] == ["ses_yolu"], yol
     assert not cagri and dis.exists() and kotu_ad.exists()
+
+
+def test_stdio_ses_istek_kimliksiz_aktif_gorevin_kimligini_almaz(monkeypatch, tmp_path):
+    from yerelajan.araclar import medya
+    k, _ = _ses_kopru(monkeypatch, tmp_path)
+    (tmp_path / "tmp").mkdir()
+    dosya = tmp_path / "tmp" / "ses-abc.wav"
+    dosya.write_bytes(b"RIFF")
+    cagri = []
+    monkeypatch.setattr(medya, "transkript", lambda p, dil=None: cagri.append(p) or "x")
+    k.istek = "gorev1"
+    for g in ({"tur": "ses", "dosya": str(dosya)}, {"tur": "ses", "istek": "kötü id!", "dosya": str(dosya)}):
+        k.cikis.truncate(0)
+        k.cikis.seek(0)
+        k.al(g)
+        ol = _ses_olaylar(k, "hata")
+        h = [o for o in ol if o["tur"] == "hata"]
+        assert len(h) == 1 and h[0]["kod"] == "gecersiz" and h[0]["istek"] != "gorev1"
+    import time
+    time.sleep(0.1)
+    assert not cagri and dosya.exists()

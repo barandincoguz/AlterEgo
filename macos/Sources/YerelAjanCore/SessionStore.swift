@@ -87,6 +87,7 @@ public final class SessionStore {
         await stopCurrentTransport(markDisconnected: false)
         connectionState = .connecting
         statusNotice = nil
+        pendingVoiceRequests.removeAll()
 
         let transport = transportFactory()
         activeTransport = transport
@@ -229,7 +230,7 @@ public final class SessionStore {
     }
 
     private func handleVoiceText(istek: String, metin: String) async {
-        pendingVoiceRequests.remove(istek)
+        guard pendingVoiceRequests.remove(istek) != nil else { return }
         let text = metin.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else {
             statusNotice = "Ses anlaşılamadı"
@@ -624,6 +625,8 @@ public final class SessionStore {
 
         case .yeni(let istek):
             pendingUtilityRequests.removeValue(forKey: istek)
+            pendingVoiceRequests.removeAll()
+            voiceDraft = nil
             turns.removeAll()
             isPrivateSession = false
             pendingApproval = nil

@@ -140,6 +140,9 @@ class Kopru(Sessiz):
                 self.istek = None
 
     def _ses(self, g, k_istek):
+        if k_istek is None:
+            self.yayin("hata", istek=uuid.uuid4().hex, kod="gecersiz")
+            return
         yol = _ses_yolu(g.get("dosya"))
         if yol is None:
             self.yayin("hata", istek=k_istek, kod="ses_yolu")

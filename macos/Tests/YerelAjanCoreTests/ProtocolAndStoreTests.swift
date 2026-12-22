@@ -447,14 +447,43 @@ struct SessionStoreTests {
 
     @Test @MainActor func voiceWhenIdleSendsMessage() async {
         let (store, mock) = await makeConnectedStore()
-        await mock.emit(.event(.sesMetin(istek: "ses-x", metin: "saat kaç")))
+        await store.submitVoice(fileURL: URL(fileURLWithPath: "/tmp/ses-yok.wav"))
+        guard case .ses(let reqID, _)? = await mock.recordedCommands().last else {
+            Issue.record("ses komutu beklenirdi")
+            return
+        }
+        await mock.emit(.event(.sesMetin(istek: reqID, metin: "saat kaç")))
         #expect(await waitUntil { store.isBusy })
-        let cmds = await mock.recordedCommands()
-        guard case .sohbet(_, let metin)? = cmds.last else {
+        guard case .sohbet(_, let metin)? = await mock.recordedCommands().last else {
             Issue.record("sohbet beklenirdi")
             return
         }
         #expect(metin == "saat kaç")
+        #expect(store.voiceDraft == nil)
+    }
+
+    @Test @MainActor func unregisteredVoiceTextIsIgnored() async {
+        let (store, mock) = await makeConnectedStore()
+        await mock.emit(.event(.sesMetin(istek: "ses-eski", metin: "saat kaç")))
+        try? await Task.sleep(for: .milliseconds(100))
+        #expect(!store.isBusy)
+        #expect(store.voiceDraft == nil)
+        let sohbet = await mock.recordedCommands().filter { if case .sohbet = $0 { return true }; return false }.count
+        #expect(sohbet == 0)
+    }
+
+    @Test @MainActor func newSessionClearsPendingVoice() async {
+        let (store, mock) = await makeConnectedStore()
+        await store.submitVoice(fileURL: URL(fileURLWithPath: "/tmp/ses-yok.wav"))
+        guard case .ses(let reqID, _)? = await mock.recordedCommands().last else {
+            Issue.record("ses komutu beklenirdi")
+            return
+        }
+        await mock.emit(.event(.yeni(istek: "y1")))
+        try? await Task.sleep(for: .milliseconds(50))
+        await mock.emit(.event(.sesMetin(istek: reqID, metin: "geç kalan")))
+        try? await Task.sleep(for: .milliseconds(100))
+        #expect(!store.isBusy)
         #expect(store.voiceDraft == nil)
     }
 
