@@ -10,6 +10,7 @@ public enum ClientCommand: Sendable, Equatable {
     case hafizaGuncelle(istek: String, konu: String, kategori: String, eskiBilgi: String, yeniBilgi: String)
     case yeni(istek: String)
     case sistemDurumu(istek: String)
+    case modelBaslat(istek: String)
 
     public var requestID: String {
         switch self {
@@ -21,7 +22,8 @@ public enum ClientCommand: Sendable, Equatable {
              .hafizaUnut(let istek, _, _),
              .hafizaGuncelle(let istek, _, _, _, _),
              .yeni(let istek),
-             .sistemDurumu(let istek):
+             .sistemDurumu(let istek),
+             .modelBaslat(let istek):
             return istek
         }
     }
@@ -37,6 +39,7 @@ public enum ClientCommand: Sendable, Equatable {
         case .hafizaGuncelle: return "hafiza_guncelle"
         case .yeni: return "yeni"
         case .sistemDurumu: return "sistem_durumu"
+        case .modelBaslat: return "model_baslat"
         }
     }
 
@@ -68,6 +71,8 @@ public enum ClientCommand: Sendable, Equatable {
             payload = ["tur": "yeni", "istek": istek]
         case .sistemDurumu(let istek):
             payload = ["tur": "sistem_durumu", "istek": istek]
+        case .modelBaslat(let istek):
+            payload = ["tur": "model_baslat", "istek": istek]
         }
         var data = try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
         data.append(0x0A)
@@ -136,16 +141,24 @@ public enum GoogleConnectionMode: String, Sendable, Equatable {
     }
 }
 
+public enum ModelState: Sendable, Equatable {
+    case hazir
+    case baslatiliyor
+    case kapali
+}
+
 public struct SystemHealthStatus: Sendable, Equatable {
     public let omlx: Bool
+    public let omlxSurec: Bool
     public let model: String
     public let freefall: Bool
     public let ocr: Bool
     public let whisper: Bool
     public let google: GoogleConnectionMode
 
-    public init(omlx: Bool, model: String, freefall: Bool, ocr: Bool, whisper: Bool, google: GoogleConnectionMode) {
+    public init(omlx: Bool, model: String, freefall: Bool, ocr: Bool, whisper: Bool, google: GoogleConnectionMode, omlxSurec: Bool = false) {
         self.omlx = omlx
+        self.omlxSurec = omlxSurec
         self.model = model
         self.freefall = freefall
         self.ocr = ocr

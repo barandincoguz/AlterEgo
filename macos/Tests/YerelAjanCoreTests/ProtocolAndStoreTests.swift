@@ -6,9 +6,11 @@ private actor MockStdioTransport: StdioTransportProtocol {
     var sentCommands: [ClientCommand] = []
     private var continuation: AsyncStream<TransportOutput>.Continuation?
     var shutdownCalled = false
+    var startCount = 0
 
     func start() async throws -> AsyncStream<TransportOutput> {
-        AsyncStream<TransportOutput>(bufferingPolicy: .unbounded) { cont in
+        startCount += 1
+        return AsyncStream<TransportOutput>(bufferingPolicy: .unbounded) { cont in
             self.continuation = cont
         }
     }
@@ -303,11 +305,12 @@ struct SessionStoreTests {
         #expect(handedOff)
     }
 
-    @Test("Marks in-flight task as error on unexpected EOF and recovers on reconnect")
+    @Test("Marks in-flight task as error on unexpected EOF, auto-reconnects once, then stays disconnected")
     func unexpectedEOFAndReconnect() async {
         let firstMock = MockStdioTransport()
         let secondMock = MockStdioTransport()
-        let box = LockedTransportQueue([firstMock, secondMock])
+        let thirdMock = MockStdioTransport()
+        let box = LockedTransportQueue([firstMock, secondMock, thirdMock])
         let store = await MainActor.run {
             SessionStore { box.next() }
         }
@@ -325,32 +328,115 @@ struct SessionStoreTests {
         await firstMock.emit(.event(.basladi(istek: reqID)))
         #expect(await waitUntil { store.turns.count == 1 })
 
-        // Simulate abrupt backend death.
         await firstMock.finishStream(exitCode: 15)
+        #expect(await waitUntil { box.taken == 2 })
+        let turnStatus = await MainActor.run { store.turns.last?.status }
+        #expect(turnStatus == .error)
+
+        // Second unexpected end: no more automatic attempts.
+        for _ in 0..<150 where await secondMock.startCount == 0 {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(await secondMock.startCount == 1)
+        await secondMock.finishStream(exitCode: 15)
         let disconnected = await waitUntil {
             if case .disconnected = store.connectionState { return true }
             return false
         }
         #expect(disconnected)
-        let turnStatus = await MainActor.run { store.turns.last?.status }
-        #expect(turnStatus == .error)
+        try? await Task.sleep(for: .milliseconds(100))
+        #expect(box.taken == 2)
 
-        // Reconnect spawns second transport and recovers cleanly.
+        // Manual reconnect still works.
         await store.reconnect()
-        await secondMock.emit(.event(.gecmis(istek: "g2", veriler: [], ozel: false)))
+        await thirdMock.emit(.event(.gecmis(istek: "g3", veriler: [], ozel: false)))
         #expect(await waitUntil { store.connectionState.isReady })
+    }
+
+    @Test("Backend end clears a pending approval")
+    @MainActor func transportEndClearsPendingApproval() async {
+        let (store, mock) = await makeConnectedStore()
+        _ = await store.sendMessage("Dosyayı sil")
+        guard case .sohbet(let reqID, _) = await mock.recordedCommands().last else {
+            Issue.record("Expected sohbet command")
+            return
+        }
+        await mock.emit(.event(.basladi(istek: reqID)))
+        await mock.emit(.event(.onay(istek: reqID, soru: "s1", baslik: "Sil", ayrinti: "x")))
+        #expect(await waitUntil { store.pendingApproval != nil })
+        await mock.finishStream(exitCode: 9)
+        #expect(await waitUntil { store.pendingApproval == nil })
+    }
+
+    private func status(omlx: Bool, surec: Bool) -> ServerEvent {
+        .sistemDurumu(istek: "d", status: SystemHealthStatus(
+            omlx: omlx, model: "Qwen4", freefall: true, ocr: true, whisper: true, google: .kapali, omlxSurec: surec))
+    }
+
+    @Test("Model off disables sending")
+    @MainActor func modelOffDisablesSend() async {
+        let (store, mock) = await makeConnectedStore()
+        await mock.emit(.event(status(omlx: false, surec: false)))
+        #expect(await waitUntil { store.modelState == .kapali })
+        #expect(store.canSendMessage == false)
+        #expect(await store.sendMessage("Merhaba") == false)
+    }
+
+    @Test("Model loading shows starting")
+    @MainActor func modelLoadingShowsStarting() async {
+        let (store, mock) = await makeConnectedStore()
+        await mock.emit(.event(status(omlx: false, surec: true)))
+        #expect(await waitUntil { store.modelState == .baslatiliyor })
+        #expect(store.canSendMessage == false)
+    }
+
+    @Test("startModel sends model_baslat and then follows status to ready")
+    @MainActor func startModelSetsStarting() async {
+        let (store, mock) = await makeConnectedStore()
+        await mock.emit(.event(status(omlx: false, surec: false)))
+        #expect(await waitUntil { store.modelState == .kapali })
+        await store.startModel()
+        #expect(store.modelState == .baslatiliyor)
+        let sent = await mock.recordedCommands().contains { $0.typeLabel == "model_baslat" }
+        #expect(sent)
+        // Process not visible yet: still starting (grace period).
+        await mock.emit(.event(status(omlx: false, surec: false)))
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(store.modelState == .baslatiliyor)
+        await mock.emit(.event(status(omlx: true, surec: true)))
+        #expect(await waitUntil { store.modelState == .hazir })
+        #expect(store.canSendMessage)
     }
 }
 
 private final class LockedTransportQueue: @unchecked Sendable {
     private let lock = NSLock()
     private var items: [any StdioTransportProtocol]
+    private(set) var taken = 0
     init(_ items: [any StdioTransportProtocol]) {
         self.items = items
     }
     func next() -> any StdioTransportProtocol {
         lock.lock()
         defer { lock.unlock() }
+        taken += 1
         return items.removeFirst()
+    }
+}
+
+@Suite("Backend stderr log")
+struct StderrLogTests {
+    @Test("Keeps only the last lines and uses 0600 permissions")
+    func keepsTailWithPrivatePermissions() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ya-log-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("ui-backend.log")
+        let tail = StderrLogTail(url: url, maxLines: 5)
+        tail.append(Data((1...8).map { "satir \($0)\n" }.joined().utf8))
+        tail.append(Data("yarım".utf8))
+        let text = try String(contentsOf: url, encoding: .utf8)
+        #expect(text == "satir 4\nsatir 5\nsatir 6\nsatir 7\nsatir 8\n")
+        let perms = try FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? Int
+        #expect(perms == 0o600)
     }
 }

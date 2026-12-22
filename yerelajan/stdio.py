@@ -2,6 +2,7 @@
 import json
 import os
 import re
+import subprocess
 import sys
 import threading
 import uuid
@@ -17,6 +18,19 @@ _MAX_SATIR = 65536
 def _kimlik(g):
     v = g.get("istek")
     return v if isinstance(v, str) and _ISTEK_RE.fullmatch(v) else None
+
+
+def _omlx_surec():
+    try:
+        return subprocess.run(["pgrep", "-x", "omlx-server"], stdin=subprocess.DEVNULL,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=2).returncode == 0
+    except Exception:
+        return False
+
+
+def _model_baslat():
+    subprocess.Popen([str(ayar.V1 / "bin/ajan"), "start"], stdin=subprocess.DEVNULL,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
 
 
 def _sistem_durumu():
@@ -37,6 +51,7 @@ def _sistem_durumu():
     google_durum = "yazma" if (bagli and google.yazma_acik()) else "okuma" if bagli else "kapali"
     return {
         "omlx": omlx,
+        "omlx_surec": omlx or _omlx_surec(),
         "model": ayar.MODEL,
         "freefall": ayar.FREEFALL_CLIENT.exists(),
         "ocr": (ayar.ROOT / "bin/ocr").exists(),
@@ -155,6 +170,12 @@ class Kopru(Sessiz):
                 self.yayin("yeni", istek=k_istek)
             elif tur == "sistem_durumu":
                 self.yayin("sistem_durumu", istek=k_istek, **_sistem_durumu())
+            elif tur == "model_baslat":
+                try:
+                    _model_baslat()
+                    self.yayin("model_baslat", istek=k_istek)
+                except Exception:
+                    self.yayin("hata", istek=k_istek, kod="model_baslatilamadi")
             else:
                 self.yayin("hata", istek=k_istek, kod="gecersiz")
 

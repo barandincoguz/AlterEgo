@@ -23,18 +23,33 @@ enum SidebarSection: String, Hashable, Identifiable {
     }
 }
 
+@MainActor
+enum AppModel {
+    static let store = SessionStore.makeDefault()
+}
+
 final class AppLifecycleDelegate: NSObject, NSApplicationDelegate {
-    var onTerminate: (() -> Void)?
     var onOpenPrompt: ((String) -> Void)?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        signal(SIGPIPE, SIG_IGN)
         NSApp.setActivationPolicy(.regular)
         applyRequestedAppearanceIfSpecified()
-        NSApp.activate(ignoringOtherApps: true)
+        if !CommandLine.arguments.contains("--arkaplan") {
+            NSApp.activate(ignoringOtherApps: true)
+        }
+        // Bağlantı pencereden bağımsızdır: pencere açılmasa da arka plan süreci kurulur.
+        Task { @MainActor in
+            await AppModel.store.connect()
+        }
     }
 
-    func applicationWillTerminate(_ notification: Notification) {
-        onTerminate?()
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        Task { @MainActor in
+            await AppModel.store.shutdown()
+            NSApp.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
@@ -65,14 +80,11 @@ final class AppLifecycleDelegate: NSObject, NSApplicationDelegate {
 @main
 struct YerelAjanApp: App {
     @NSApplicationDelegateAdaptor(AppLifecycleDelegate.self) private var delegate
-    @ViewState private var store: SessionStore
+    private let store = AppModel.store
     @ViewState private var selectedSection: SidebarSection = .chat
     @ViewState private var draftInput: String
-    @ViewState private var hasConnected = false
 
     init() {
-        let session = SessionStore.makeDefault()
-        _store = ViewState(initialValue: session)
         let initialPrompt = Self.parseInitialPromptArgument()
         _draftInput = ViewState(initialValue: initialPrompt)
     }
@@ -86,25 +98,14 @@ struct YerelAjanApp: App {
             )
             .frame(minWidth: 760, minHeight: 520)
             .task {
-                delegate.onTerminate = {
-                    let s = store
-                    let sem = DispatchSemaphore(value: 0)
-                    Task.detached {
-                        await s.shutdown()
-                        sem.signal()
-                    }
-                    _ = sem.wait(timeout: .now() + 3.5)
-                }
                 delegate.onOpenPrompt = { prompt in
                     // Never auto-submit external URLs; place into composer for explicit user review.
                     draftInput = prompt
                     selectedSection = .chat
                 }
-                guard !hasConnected else { return }
-                hasConnected = true
-                await store.connect()
             }
         }
+        .defaultLaunchBehavior(CommandLine.arguments.contains("--arkaplan") ? .suppressed : .automatic)
         .defaultSize(width: 960, height: 660)
         .commands {
             CommandGroup(replacing: .newItem) {

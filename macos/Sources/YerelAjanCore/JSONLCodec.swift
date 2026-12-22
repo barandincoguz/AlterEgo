@@ -242,7 +242,8 @@ public enum StdioDecoder {
                     freefall: freefall,
                     ocr: ocr,
                     whisper: whisper,
-                    google: google
+                    google: google,
+                    omlxSurec: (object["omlx_surec"] as? Bool) ?? false
                 )
             ))
 

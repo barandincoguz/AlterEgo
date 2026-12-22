@@ -21,6 +21,14 @@ struct WorkspaceView: View {
                     topStatusOverlays
                 }
         }
+        .task {
+            // Durum yenileme yalnız pencere görünürken döner; pencere kapanınca görev iptal olur.
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(30))
+                if Task.isCancelled { break }
+                await store.refreshSystemStatus()
+            }
+        }
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Button {
@@ -102,6 +110,28 @@ struct WorkspaceView: View {
                     .buttonStyle(.borderless)
                     .font(.caption.weight(.medium))
                     .accessibilityIdentifier("sidebar-reconnect-button")
+                }
+            }
+
+            if store.connectionState.isReady, store.modelState != .hazir {
+                HStack(spacing: Spacing.xs + 2) {
+                    if store.modelState == .baslatiliyor {
+                        ProgressView().controlSize(.small)
+                        Text("Model başlatılıyor…")
+                            .font(.callout)
+                    } else {
+                        Image(systemName: "exclamationmark.circle")
+                            .foregroundStyle(Color(nsColor: .systemOrange))
+                        Text("Model kapalı")
+                            .font(.callout)
+                        Spacer()
+                        Button("Başlat") {
+                            Task { await store.startModel() }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        .accessibilityIdentifier("sidebar-model-start-button")
+                    }
                 }
             }
 

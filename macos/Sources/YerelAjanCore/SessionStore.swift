@@ -15,6 +15,7 @@ public final class SessionStore {
     public var pendingApproval: PendingApproval?
     public var freefallState: FreefallIndicatorState = .idle
     public var statusNotice: String?
+    public private(set) var modelState: ModelState = .hazir
 
     // Memory pane state
     public var memoryQuery: String = ""
@@ -42,6 +43,12 @@ public final class SessionStore {
     private var isCancelingActiveTask: Bool = false
     private var pendingNewSessionAfterCancel: Bool = false
 
+    private var autoReconnectUsed = false
+    private var lastReadyAt: Date?
+    private var modelStartRequestedAt: Date?
+    private var modelPollTask: Task<Void, Never>?
+    private static let modelStartGrace: TimeInterval = 60
+
     private var closedRequestIDs: Set<String> = []
     private var consumedApprovalIDs: Set<String> = []
     private var pendingUtilityRequests: [String: String] = [:]
@@ -55,7 +62,7 @@ public final class SessionStore {
     }
 
     public var canSendMessage: Bool {
-        connectionState.isReady && !isBusy && pendingApproval == nil
+        connectionState.isReady && modelState == .hazir && !isBusy && pendingApproval == nil
     }
 
     public init(transportFactory: @escaping @Sendable () -> any StdioTransportProtocol) {
@@ -104,6 +111,7 @@ public final class SessionStore {
 
     public func reconnect() async {
         Self.logger.notice("session_reconnect_requested")
+        autoReconnectUsed = false
         await connect()
     }
 
@@ -112,6 +120,46 @@ public final class SessionStore {
         let reqID = makeRequestID(prefix: "durum")
         pendingUtilityRequests[reqID] = "sistem_durumu"
         try? await transport.send(.sistemDurumu(istek: reqID))
+    }
+
+    public func startModel() async {
+        guard let transport = activeTransport, modelState != .hazir else { return }
+        let reqID = makeRequestID(prefix: "model")
+        pendingUtilityRequests[reqID] = "model_baslat"
+        modelStartRequestedAt = Date()
+        modelState = .baslatiliyor
+        do {
+            try await transport.send(.modelBaslat(istek: reqID))
+        } catch {
+            pendingUtilityRequests.removeValue(forKey: reqID)
+            modelStartRequestedAt = nil
+            modelState = .kapali
+            statusNotice = "Model başlatma komutu gönderilemedi."
+            return
+        }
+        modelPollTask?.cancel()
+        modelPollTask = Task { [weak self] in
+            for _ in 0..<20 {
+                try? await Task.sleep(for: .seconds(3))
+                guard let self, !Task.isCancelled else { return }
+                if self.modelState != .baslatiliyor { return }
+                await self.refreshSystemStatus()
+            }
+        }
+    }
+
+    private func applyModelHealth(_ status: SystemHealthStatus) {
+        if status.omlx {
+            modelStartRequestedAt = nil
+            modelState = .hazir
+        } else if status.omlxSurec {
+            modelState = .baslatiliyor
+        } else if let since = modelStartRequestedAt, Date().timeIntervalSince(since) < Self.modelStartGrace {
+            modelState = .baslatiliyor
+        } else {
+            modelStartRequestedAt = nil
+            modelState = .kapali
+        }
     }
 
     public func shutdown() async {
@@ -323,6 +371,7 @@ public final class SessionStore {
         // Any valid protocol response confirms the stdio bridge is alive.
         if case .connecting = connectionState {
             connectionState = .ready
+            lastReadyAt = Date()
         }
 
         switch event {
@@ -534,9 +583,13 @@ public final class SessionStore {
         case .sistemDurumu(let istek, let status):
             pendingUtilityRequests.removeValue(forKey: istek)
             systemHealth = status
+            applyModelHealth(status)
 
         case .hata(let istek, let kod):
-            pendingUtilityRequests.removeValue(forKey: istek)
+            if pendingUtilityRequests.removeValue(forKey: istek) == "model_baslat" {
+                modelStartRequestedAt = nil
+                modelState = .kapali
+            }
             if pendingSubmissionRequestID == istek {
                 pendingSubmissionRequestID = nil
                 pendingSubmissionPrompt = nil
@@ -572,10 +625,25 @@ public final class SessionStore {
         isMutatingMemory = false
         freefallState = .idle
         pendingUtilityRequests.removeAll()
+        modelPollTask?.cancel()
+        modelPollTask = nil
+
+        if let ready = lastReadyAt, Date().timeIntervalSince(ready) > 120 {
+            autoReconnectUsed = false
+        }
+        if !autoReconnectUsed {
+            autoReconnectUsed = true
+            Self.logger.notice("session_auto_reconnect")
+            connectionState = .connecting
+            Task { [weak self] in await self?.connect() }
+            return
+        }
         connectionState = .disconnected(reason: "Arka plan süreci kapandı (kod: \(exitCode)). Yeniden bağlanarak devam edebilirsiniz.")
     }
 
     private func stopCurrentTransport(markDisconnected: Bool) async {
+        modelPollTask?.cancel()
+        modelPollTask = nil
         listenerTask?.cancel()
         listenerTask = nil
         if let transport = activeTransport {
@@ -634,6 +702,8 @@ public final class SessionStore {
             return "Gönderilen ileti boyut sınırını aştı."
         case "gecersiz_json":
             return "Protokol satırı ayrıştırılamadı."
+        case "model_baslatilamadi":
+            return "Model başlatılamadı."
         default:
             return "Arka plan hatası: \(kod)"
         }

@@ -44,6 +44,50 @@ private final class LockedLineFramer: @unchecked Sendable {
     }
 }
 
+/// Backend stderr'in son satırlarını 0600 izinli bir dosyada tutar (OSLog'a ham içerik yazılmaz).
+final class StderrLogTail: @unchecked Sendable {
+    static let defaultURL = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent(".yerelajan/ui-backend.log")
+
+    private let lock = NSLock()
+    private let url: URL
+    private let maxLines: Int
+    private var lines: [String] = []
+    private var partial = ""
+
+    init(url: URL = StderrLogTail.defaultURL, maxLines: Int = 200) {
+        self.url = url
+        self.maxLines = maxLines
+    }
+
+    func append(_ data: Data) {
+        guard !data.isEmpty else { return }
+        lock.lock()
+        defer { lock.unlock() }
+        partial += String(decoding: data, as: UTF8.self)
+        var parts = partial.components(separatedBy: "\n")
+        partial = parts.removeLast()
+        guard !parts.isEmpty else { return }
+        lines.append(contentsOf: parts)
+        if lines.count > maxLines {
+            lines.removeFirst(lines.count - maxLines)
+        }
+        write()
+    }
+
+    private func write() {
+        let fm = FileManager.default
+        try? fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if !fm.fileExists(atPath: url.path) {
+            fm.createFile(atPath: url.path, contents: nil, attributes: [.posixPermissions: 0o600])
+        }
+        let body = Data((lines.joined(separator: "\n") + "\n").utf8)
+        if (try? body.write(to: url)) != nil {
+            try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        }
+    }
+}
+
 public actor SubprocessStdioTransport: StdioTransportProtocol {
     private static let logger = Logger(subsystem: "tr.yerelajan.v3.ui", category: "stdio")
 
@@ -140,11 +184,14 @@ public actor SubprocessStdioTransport: StdioTransportProtocol {
             }
         }
 
-        // Drain stderr without ever logging its raw content (privacy rule).
+        // Drain stderr; raw content goes only to the private 0600 log file, never to OSLog.
+        let tail = StderrLogTail()
         errPipe.fileHandleForReading.readabilityHandler = { handle in
             let chunk = handle.availableData
             if chunk.isEmpty {
                 handle.readabilityHandler = nil
+            } else {
+                tail.append(chunk)
             }
         }
 
@@ -229,7 +276,7 @@ public actor SubprocessStdioTransport: StdioTransportProtocol {
 
         if let proc, proc.isRunning {
             let pid = proc.processIdentifier
-            let exitedGracefully = await waitForExit(proc, timeoutSeconds: 2.5)
+            let exitedGracefully = await waitForExit(proc, timeoutSeconds: 2.0)
             if !exitedGracefully && proc.isRunning {
                 proc.terminate()
                 let exitedAfterTerm = await waitForExit(proc, timeoutSeconds: 1.0)

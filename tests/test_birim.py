@@ -1256,3 +1256,38 @@ def test_stdio_alt_surec_protokol_borusunu_gormez():
     satirlar = [json.loads(s) for s in p.stdout.splitlines() if s.strip()]
     assert any(s["tur"] == "sonuc" for s in satirlar)
     assert "SIZINTI" in p.stderr
+
+
+def test_stdio_model_baslat_ve_omlx_surec(monkeypatch):
+    import io
+    import subprocess
+    from types import SimpleNamespace
+    from yerelajan import ayar, stdio
+    cagrilar = []
+    monkeypatch.setattr(stdio.subprocess, "Popen", lambda *a, **k: cagrilar.append((a, k)))
+    sahte_ajan = SimpleNamespace(gecmis=[], oturum_gruplar=set(), ozel_gecmis=False, bekle=lambda: None)
+    monkeypatch.setattr(stdio, "kur_ajan", lambda *a: sahte_ajan)
+    cikis = io.StringIO()
+    k = stdio.Kopru(cikis)
+    k.al({"tur": "model_baslat", "istek": "req-model"})
+    yanit = json.loads(cikis.getvalue().splitlines()[0])
+    assert yanit == {"tur": "model_baslat", "istek": "req-model"}
+    (arglar, kw), = cagrilar
+    assert arglar[0] == [str(ayar.V1 / "bin/ajan"), "start"]
+    assert kw["stdin"] == subprocess.DEVNULL and kw["stdout"] == subprocess.DEVNULL
+    assert kw["stderr"] == subprocess.DEVNULL and kw["start_new_session"] is True
+
+    komutlar = []
+    monkeypatch.setattr(stdio.subprocess, "run", lambda c, **kw: komutlar.append(c) or SimpleNamespace(returncode=0))
+    assert stdio._omlx_surec() is True and komutlar == [["pgrep", "-x", "omlx-server"]]
+    monkeypatch.setattr(stdio.subprocess, "run", lambda c, **kw: SimpleNamespace(returncode=1))
+    assert stdio._omlx_surec() is False
+
+    def patla(*a, **kw):
+        raise OSError("yok")
+    monkeypatch.setattr(stdio.subprocess, "run", patla)
+    assert stdio._omlx_surec() is False
+    monkeypatch.setattr(stdio.subprocess, "Popen", patla)
+    cikis.truncate(0); cikis.seek(0)
+    k.al({"tur": "model_baslat", "istek": "req-model2"})
+    assert json.loads(cikis.getvalue().splitlines()[0])["tur"] == "hata"
