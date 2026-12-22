@@ -4,14 +4,47 @@ Bütün kritik eylemler (gönderme, paylaşma, davet, silme, push, sistem deği�
 - `sor(...)`: kullanıcıya tek bir yerden sorar (terminal, macOS penceresi ya da test/gece modunda ret).
 - `kritik(...)`: onay + tekrar koruması + sonucu belirsiz işlemi körlemesine tekrarlamama.
 """
-import hashlib, json, sqlite3, subprocess, sys, threading, time
+import hashlib, json, re, sqlite3, subprocess, sys, threading, time, unicodedata
 from . import ayar
-
-TEMIZ = str.maketrans({c: " " for c in "\r\x00\x1b\x07\x08"})
 
 
 def temiz(s, n=600):
-    return str(s).translate(TEMIZ)[:n]
+    """Onay metinleri ve günlükler için: kontrol karakterleri (\\r, ESC, C1), yön değiştiren (RLO) ve sıfır
+    genişlikli karakterler atılır; satır sonu ve sekme korunur. Sahte "Onayla" satırı ya da gizli metin çizilemez."""
+    out = []
+    for c in str(s)[: n * 2]:
+        k = unicodedata.category(c)
+        if c in "\n\t":
+            out.append(c)
+        elif k in ("Cc", "Cf", "Cs", "Co", "Zl", "Zp"):
+            out.append(" " if k in ("Cc", "Zl", "Zp") else "")
+        else:
+            out.append(c)
+    return "".join(out)[:n]
+
+
+def harici(kaynak, metin, n=None):
+    """Dışarıdan gelen metni (web, e-posta, dosya, ekran) veri olarak işaretle. İçerikteki etiket taklitleri kaçışlanır;
+    böylece içerik sarmalayıcıyı kapatıp kendini talimat gibi gösteremez."""
+    metin = str(metin)
+    if n:
+        metin = metin[:n]
+    metin = re.sub(r"(?i)<(/?)\s*harici_icerik", r"‹\1harici_icerik", metin)
+    kaynak = re.sub(r'[^\w:/.\-?=&%#@~+ ]', "", str(kaynak))[:200]
+    return f'<harici_icerik kaynak="{kaynak}">\n{metin}\n</harici_icerik>'
+
+
+def _normal(v):
+    """Tekrar defteri anahtarı için: boş alanlar atılır, boşluklar sadeleşir, e-posta benzeri değerler küçük harfe
+    iner. Gövdeye bir boşluk eklemek ya da alıcıyı büyük harfle yazmak aynı işlemi 'yeni' yapmasın."""
+    if isinstance(v, dict):
+        return {k: _normal(x) for k, x in v.items() if x not in (None, "", [], {})}
+    if isinstance(v, (list, tuple)):
+        return [_normal(x) for x in v]
+    if isinstance(v, str):
+        t = re.sub(r"\s+", " ", unicodedata.normalize("NFC", v)).strip()
+        return t.lower() if re.fullmatch(r"[^@\s]+@[^@\s]+", t) else t
+    return v
 
 
 class Sorucu:
@@ -40,7 +73,7 @@ class PencereSorucu(Sorucu):
         self.sure = sure
 
     def __call__(self, baslik, ayrinti):
-        metin = (baslik + ("\n\n" + ayrinti if ayrinti else ""))[:900]
+        metin = (baslik + ("\n\n" + ayrinti if ayrinti else ""))[:1400]
         betik = (
             'on run argv\n'
             'display dialog (item 1 of argv) with title "Yerel Ajan — onay" buttons {"Vazgeç", "Onayla"} '
@@ -70,7 +103,8 @@ class Izin:
         self.sorucu = sorucu
         self.iz = iz or (lambda *a, **k: None)
         self._kilit = threading.Lock()
-        self.db = sqlite3.connect(ayar.EV / "eylemler.db", check_same_thread=False)
+        self.db = sqlite3.connect(ayar.EV / "eylemler.db", check_same_thread=False, timeout=30)
+        self.db.execute("pragma journal_mode=wal")  # aynı anda çalışan iki `ajan` birbirini kilitlemesin
         self.db.execute(
             "create table if not exists eylem(anahtar text, tur text, ozet text, durum text, zaman real, ayrinti text)"
         )
@@ -84,7 +118,7 @@ class Izin:
 
     @staticmethod
     def anahtar(tur, veri):
-        return hashlib.sha256((tur + json.dumps(veri, sort_keys=True, ensure_ascii=False)).encode()).hexdigest()[:32]
+        return hashlib.sha256((tur + json.dumps(_normal(veri), sort_keys=True, ensure_ascii=False, default=str)).encode()).hexdigest()[:32]
 
     def _son(self, anahtar):
         return self.db.execute(
@@ -99,10 +133,13 @@ class Izin:
         """Onaylı, tekrar korumalı kritik eylem. Dönüş: dict(durum=..., sonuc|hata|mesaj)."""
         k = self.anahtar(tur, veri)
         son = self._son(k)
-        if son and son[0] == "belirsiz":
-            return {"durum": "durduruldu", "mesaj": "Aynı işlem daha önce denendi ve sonucu belirsiz kaldı. "
-                    "Körlemesine tekrarlanmadı; kullanıcı sonucu kontrol etmeli (ör. Gönderilenler klasörü)."}
-        tekrar = son and son[0] == "tamam" and time.time() - son[1] < 86400
+        if son and (son[0] == "belirsiz" or (son[0] == "basladi" and time.time() - son[1] < 86400)):
+            # "basladi" en son kayıtsa önceki deneme yarıda kesilmiş (süreç öldü, başka süreçte hâlâ sürüyor):
+            # yan etki olmuş olabilir.
+            return {"durum": "durduruldu", "mesaj": "Aynı işlem daha önce denendi ve sonucu belirsiz kaldı (ya da yarıda "
+                    "kesildi). Körlemesine tekrarlanmadı; kullanıcı sonucu kontrol etmeli (ör. Gönderilenler klasörü)."}
+        # Onaylı işlemde 24 saat, serbest işlemde (taslak, etkinlik) 30 dk içinde aynısı yeniden istenirse sorulur.
+        tekrar = son and son[0] == "tamam" and time.time() - son[1] < (86400 if onay_gerekli else 1800)
         if tekrar:
             baslik = "TEKRAR: bu işlem " + time.strftime("%H:%M", time.localtime(son[1])) + " saatinde zaten yapıldı. " + baslik
         if (onay_gerekli or tekrar) and not self.sor(tur, baslik, ayrinti):

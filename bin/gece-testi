@@ -11,7 +11,7 @@ mkdir -p "$DIR/tests/sonuclar"
   "$DIR/bin/ajan" durum || true
   pmset -g batt | head -2
   echo "== birim testleri"
-  "$DIR/.venv/bin/python" -I -m pytest "$DIR/tests/test_birim.py" -q -p no:cacheprovider 2>&1 | tail -3
+  perl -e "alarm 600; exec @ARGV" "$DIR/.venv/bin/python" -I -m pytest "$DIR/tests/test_birim.py" -q -p no:cacheprovider 2>&1 | tail -3
   BIRIM=${PIPESTATUS[0]}
   echo "== uçtan uca ($TUR tur)"
   "$DIR/.venv/bin/python" -I "$DIR/tests/e2e.py" --tekrar "$TUR" 2>&1 | grep -v "Warning\|warnings.warn"

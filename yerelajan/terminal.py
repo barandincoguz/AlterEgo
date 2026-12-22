@@ -1,13 +1,15 @@
-"""Terminal: komutun gerçek etkisini değerlendirir, gerekiyorsa sorar, çekirdek sandbox'ında çalıştırır.
+"""Terminal: komutun etkisini değerlendirir, gerekiyorsa sorar, çekirdek sandbox'ında çalıştırır.
 
-İki katman:
-1. Statik değerlendirme (bu dosya): silme, üzerine yazma, push, ağ üzerinden veri gönderme, sistem
-   değişikliği, sudo, kabuğa boru... gibi etkileri bulur. Sonuç: serbest | sor | red.
-2. Çekirdek (sandbox-exec): sır klasörleri okunamaz/yazılamaz; korunan kullanıcı klasörlerinde
-   silme/yeniden adlandırma yapılamaz (git deposu içinde çalışılıyorsa o depo hariç). Statik analizin
-   kaçırdığı `python betik.py` gibi dolaylı etkiler de böylece sınırlanır.
+Asıl güvence çekirdektedir (profil()); komut metnine bakan analiz atlatılabilir (bash -c, python -c…) diye ona
+güvenilmez, yalnız onay sorulacak işleri ve kullanıcıya gösterilecek nedeni belirler.
+- Onaysız komut: kullanıcı alanlarında yalnız YENİ dosya oluşturabilir (mevcut dosya değiştirilemez/silinemez/üzerine
+  taşınamaz), kalıcılık noktalarına (LaunchAgents, kabuk/git ayarı) yazamaz, ağa yalnız şeffaf indirme/kurulum
+  araçlarıyla çıkar. İstisna: ajanın kendi dalındaki (ajan/…) çalışma ağacı.
+- Onaylı komut (kullanıcı tam komutu görüp onaylar): bu kısıtlar kalkar.
+- Her durumda: sırlar okunamaz; ajanın kodu, ayarı, defteri ve yedekleri yazılamaz; Belgeler/Masaüstü/İndirilenler/
+  iCloud'da silme yalnız onaylı dosya_sil (Çöp) ile.
 """
-import os, re, shlex, subprocess, time
+import os, re, shlex, subprocess, threading, time
 from pathlib import Path
 from . import ayar
 
@@ -15,6 +17,10 @@ SILME = {"rm", "rmdir", "unlink", "shred", "srm", "trash"}
 SISTEM = {"dd", "mkfs", "diskutil", "fdisk", "newfs_apfs", "tmutil", "csrutil", "nvram", "pmset", "systemsetup",
           "shutdown", "reboot", "halt", "launchctl", "scutil", "networksetup", "spctl", "kextload", "dscl", "crontab"}
 SUREC = {"kill", "killall", "pkill"}
+# Komutu korumalı alanın dışındaki (zaten çalışan) bir süreçte çalıştıranlar: çekirdek profili orada geçmez.
+DIS_SUREC = {"docker", "podman", "nerdctl", "orb", "orbctl", "colima", "limactl", "lima", "tmux", "screen", "at", "batch",
+             "automator", "osacompile"}
+TERMINAL_UYG = re.compile(r"(?i)terminal|iterm|ghostty|warp|kitty|alacritty|wezterm|hyper|script editor|automator|shortcuts")
 AG_GONDER = {"scp", "sftp", "ftp", "nc", "ncat", "telnet", "ssh", "rsync"}
 KABUK = {"sh", "bash", "zsh", "fish", "dash", "python", "python3", "node", "ruby", "perl", "osascript"}
 YUKLE_SIL = re.compile(r"^(brew|pip|pip3|npm|pnpm|yarn|uv|gem|cargo)$")
@@ -82,14 +88,69 @@ def _yol(arg, dizin):
     return p if p.is_absolute() else Path(dizin) / p
 
 
+ON_EK = ("env", "nohup", "time", "command", "exec", "caffeinate", "nice", "builtin", "noglob", "nocorrect")
+
+
+def _sadelestir(argv):
+    """Ortam atamalarını ve sarmalayıcıları (env, nohup, time…) at: asıl çalışan program kalsın."""
+    while argv and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", argv[0]):
+        argv = argv[1:]
+    while argv and argv[0] in ON_EK:
+        argv = argv[1:]
+        while argv and (argv[0].startswith("-") or re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", argv[0])):
+            argv = argv[1:]  # env -i, nice -n 5, VAR=x …
+            if argv and argv[0].isdigit():
+                argv = argv[1:]
+    return argv
+
+
+GIT_DEGERLI = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--config-env", "--super-prefix"}
+
+
+def _git_alt(args):
+    """git'in genel seçeneklerini (-C yol, -c a=b, --no-pager…) atla. Dönüş: (alt komut, kalan argümanlar, -c değerleri)."""
+    i, cler = 0, []
+    while i < len(args) and args[i].startswith("-"):
+        a = args[i]
+        if a in GIT_DEGERLI:
+            if a == "-c" and i + 1 < len(args):
+                cler.append(args[i + 1])
+            i += 2
+        else:
+            if a.startswith("-c") and len(a) > 2:
+                cler.append(a[2:])
+            i += 1
+    return (args[i] if i < len(args) else ""), args[i + 1:], cler
+
+
+# Depoyu değiştiren git alt komutları: kullanıcının deposunda onaysız çalışırsa çekirdek yazmayı keser ve git
+# yarım kilit dosyası (.git/index.lock) bırakır; bu yüzden önceden sorulur.
+GIT_YAZAN = {"commit", "merge", "rebase", "cherry-pick", "revert", "am", "apply", "pull", "fetch", "checkout", "switch",
+             "restore", "reset", "stash", "add", "rm", "mv", "notes", "gc", "prune", "repack", "update-index", "worktree",
+             "submodule", "lfs", "sparse-checkout", "maintenance"}
+
+
+def _kullanici_alaninda(p):
+    r = _r(p)
+    return any(r == _r(a) or _r(a) in r.parents for a in ayar.kullanici_alanlari())
+
+
+TEHLIKELI_GIT_AYAR = re.compile(r"(?i)^(alias\.|core\.(hookspath|fsmonitor|sshcommand|pager|editor|askpass)|credential\.|"
+                                r"url\..*insteadof|include\.|includeif\.|filter\.|diff\..*\.(command|textconv)|"
+                                r"remote\..*\.(url|pushurl)|protocol\.|http\..*proxy)")
+
+
 def degerlendir(komut: str, dizin: str):
-    """Dönüş: (karar, neden). karar: serbest | sor | red."""
-    if re.search(r"\$\(|`", komut):
-        ic = re.findall(r"\$\(([^)]*)\)|`([^`]*)`", komut)
-        for a, b in ic:
-            k, n = degerlendir(a or b, dizin)
-            if k != "serbest":
-                return k, n
+    """Dönüş: (karar, neden). karar: serbest | sor | red. Etkinin asıl sınırı çekirdek profilidir (profil());
+    bu katman onay sorulacak işleri belirler ve kullanıcıya anlamlı bir neden gösterir."""
+    sira = {"serbest": 0, "sor": 1, "red": 2}
+    en_kotu = ("serbest", "")
+    if re.search(r"\$\(|`|<\(|>\(", komut):
+        ic = re.findall(r"\$\(([^)]*)\)|`([^`]*)`|[<>]\(([^)]*)\)", komut)
+        for a, b_, c in ic:
+            k, n = degerlendir(a or b_ or c, dizin)
+            if sira[k] > sira[en_kotu[0]]:
+                en_kotu = (k, n)
     if otomasyon_mu(komut, dizin):
         return "sor", ("arayüz otomasyonu (AppleScript/erişilebilirlik/olay gönderme/ekran yakalama): onay kapısını atlar; "
                        "ekrandaki işler için bilgisayar, ekranı okumak için ekran_oku aracını kullan")
@@ -97,26 +158,33 @@ def degerlendir(komut: str, dizin: str):
     if p is None:
         return "sor", "komut çözümlenemedi (kapanmamış tırnak?)"
     komutlar, borular = p
-    en_kotu = ("serbest", "")
-    sira = {"serbest": 0, "sor": 1, "red": 2}
+    for argv in komutlar:
+        for a in argv:
+            if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", a):
+                break
+            if re.match(r"(GIT_(CONFIG|SSH|EXEC_PATH|DIR|WORK_TREE|ASKPASS|EDITOR|PAGER|TEMPLATE)|DYLD_|LD_|BASH_ENV|ENV=|ZDOTDIR|PROMPT_COMMAND)", a):
+                return "sor", f"komutun davranışını değiştiren ortam değişkeni: {a.split('=', 1)[0]}"
     for i, argv in enumerate(komutlar):
-        while argv and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", argv[0]):
-            argv = argv[1:]  # ortam değişkeni atamaları
-        while argv and argv[0] in ("env", "nohup", "time", "command", "exec", "caffeinate", "nice"):
-            argv = argv[1:]
+        argv = _sadelestir(argv)
         if not argv:
             continue
         k, n = _tek(argv, dizin, boruya_giriyor=(i > 0 and i in borular))
         if sira[k] > sira[en_kotu[0]]:
             en_kotu = (k, n)
-    # çıktı yönlendirmesiyle mevcut bir dosyanın üzerine yazma
-    for m in re.finditer(r"(?<![0-9&])>(?!>|&)\s*([^\s;&|]+)", komut):
-        hedef = _yol(m.group(1), dizin)
-        if str(hedef).startswith(("/dev/", "/tmp", "/private/tmp", "/var/folders")):
+    # çıktı yönlendirmesiyle mevcut bir dosyanın üzerine yazma (>, 1>, >|, &>; ~ ve $HOME/$PWD açılır)
+    for m in re.finditer(r"(?:(?<![>&0-9])|(?<=[1&]))>\|?(?!>|&)\s*([^\s;&|<>]+)", komut):
+        hedef_metin = m.group(1).replace("$HOME", str(ayar.HOME)).replace("${HOME}", str(ayar.HOME)) \
+            .replace("$PWD", dizin).replace("${PWD}", dizin)
+        hedef = _yol(hedef_metin, dizin)
+        if str(hedef).startswith(("/dev/", "/tmp", "/private/tmp", "/var/folders", "/private/var/folders")):
             continue
         if ayar.sir_mi(hedef):
             return "red", f"{hedef} gizli bir konum"
-        if hedef.is_file() and hedef.stat().st_size > 0 and not _git_kok(hedef.parent) and sira[en_kotu[0]] < 1:
+        try:
+            dolu = hedef.is_file() and hedef.stat().st_size > 0
+        except OSError:
+            dolu = False
+        if dolu and not _git_kok(hedef.parent) and sira[en_kotu[0]] < 1:
             en_kotu = ("sor", f"mevcut dosyanın üzerine yazılıyor: {hedef}")
     return en_kotu
 
@@ -124,21 +192,46 @@ def degerlendir(komut: str, dizin: str):
 def _tek(argv, dizin, boruya_giriyor):
     ad = os.path.basename(argv[0])
     args = argv[1:]
+    if argv[0].startswith("$") or "$" in ad:
+        return "sor", "komut adı değişkenle veriliyor; neyin çalışacağı bilinemiyor"
     for a in args:
         if not a.startswith("-") and ("/" in a or a.startswith("~") or a.startswith(".")) and ayar.sir_mi(_yol(a, dizin)):
             return "red", f"{a} gizli/kimlik bilgisi içeren bir konum; erişim yok"
+    # İç içe komutlar: bash -c '…', eval …, xargs komut …
+    if ad in ("sh", "bash", "zsh", "dash", "fish", "ksh") and "-c" in args:
+        j = args.index("-c")
+        if j + 1 < len(args):
+            return degerlendir(args[j + 1], dizin)
+    if ad == "eval":
+        return degerlendir(" ".join(args), dizin)
+    if ad == "xargs":
+        j = 0
+        while j < len(args) and args[j].startswith("-"):
+            j += 2 if args[j] in ("-I", "-n", "-P", "-L", "-s", "-E", "-d", "-J", "-R", "-S") else 1
+        if j < len(args):
+            k, n = _tek(_sadelestir(args[j:]) or args[j:], dizin, False)
+            if k != "serbest":
+                return k, n + " (xargs ile)"
+            if os.path.basename(args[j]) in KABUK | CALISTIRICI:
+                return "sor", "xargs ile yorumlayıcı çalıştırılıyor"
     if ad in ("sudo", "su", "doas"):
         return "red", "yönetici parolası gerekir; bu komutu kullanıcıya bırak"
-    if ad == "security" and args and re.match(r"(find|dump|export|delete)", args[0]):
-        return "red", "Anahtar Zinciri sırlarına erişim yok"
+    if ad == "security":
+        alt = next((a for a in args if not a.startswith("-")), "")
+        if alt not in ("list-keychains", "show-keychain-info", "verify-cert", "find-certificate", "find-identity", ""):
+            return "red", "Anahtar Zinciri sırlarına/ayarlarına erişim yok"
+        if "-i" in args:
+            return "red", "security etkileşimli kip"
     if ad in SILME:
         return "sor", f"dosya silme: {' '.join(argv)[:200]} (tercihen dosya_sil aracıyla Çöp'e taşı)"
-    if ad == "find" and any(a in ("-delete", "-exec", "-execdir", "-ok") for a in args):
+    if ad == "find" and any(a in ("-delete", "-exec", "-execdir", "-ok", "-okdir") for a in args):
         return "sor", "find ile silme/komut çalıştırma"
-    if ad in ("mv", "cp") and len(args) >= 2 and "-n" not in args:
+    if ad in ("mv", "cp", "install", "ditto", "ln") and len(args) >= 2 and "-n" not in args:
+        kaynak = [a for a in args[:-1] if not a.startswith("-")]
         hedef = _yol(args[-1], dizin)
-        if hedef.is_file():
-            return "sor", f"mevcut dosyanın üzerine yazılır: {hedef}"
+        adaylar = [hedef / Path(k).name for k in kaynak] if hedef.is_dir() else [hedef]
+        if any(h.is_file() or h.is_symlink() for h in adaylar):
+            return "sor", f"mevcut dosyanın üzerine yazılır: {next(h for h in adaylar if h.exists() or h.is_symlink())}"
     if ad in ("chmod", "chown", "chflags") and any(a.startswith("-") and "R" in a for a in args):
         return "sor", "özyinelemeli izin değişikliği"
     if ad == "truncate":
@@ -147,50 +240,281 @@ def _tek(argv, dizin, boruya_giriyor):
         return "sor", f"sistem ayarı/disk/servis komutu: {ad}"
     if ad in SUREC:
         return "sor", "çalışan uygulamalar kapatılabilir (kaydedilmemiş iş kaybolabilir)"
-    if ad == "defaults" and args and args[0] in ("delete", "write", "import"):
-        return "sor", "sistem/uygulama tercihi değişikliği"
-    if ad in AG_GONDER:
-        if ad == "rsync" and not any(":" in a for a in args if not a.startswith("-")):
-            pass
+    if ad == "defaults":
+        alt = next((a for j, a in enumerate(args) if not a.startswith("-") and (j == 0 or args[j - 1] != "-host")), "")
+        if alt in ("delete", "write", "import", "rename"):
+            return "sor", "sistem/uygulama tercihi değişikliği"
+    if ad == "shortcuts" and args and args[0] in ("run", "sign"):
+        return "sor", "Kestirme çalıştırma (her şeyi yapabilir: mesaj, e-posta, dosya…)"
+    if ad == "open":
+        for j, a in enumerate(args[:-1]):
+            if a in ("-a", "-b") and TERMINAL_UYG.search(args[j + 1]):
+                return "sor", f"{args[j + 1]} ile açılıyor (komut korumalı alan dışında çalışabilir)"
+        for a in args:
+            if a.startswith("-"):
+                continue
+            sema = re.match(r"^([A-Za-z][A-Za-z0-9+.-]*):", a)
+            if sema and sema.group(1).lower() not in ("http", "https", "mailto", "file"):
+                return "sor", f"URL şeması bir uygulamada eylem tetikleyebilir: {sema.group(1)}:"
+            if re.search(r"(?i)\.(command|tool|sh|zsh|workflow|terminal|scpt|applescript|pkg|mpkg|action)$", a):
+                return "sor", "betik/kurulum paketi açılıyor (korumasız çalışır)"
+            if a.lower().endswith(".app") and not a.startswith(("/Applications", "/System/Applications")):
+                return "sor", "Uygulamalar klasörü dışındaki bir uygulama çalıştırılıyor"
+    if ad in AG_GONDER or ad == "rclone":
+        if ad in ("rsync", "rclone") and not any(":" in a for a in args if not a.startswith("-")):
+            if ad == "rsync" and any(a.startswith("--delete") or a.startswith("--remove-source") for a in args):
+                return "sor", "rsync hedefte/kaynakta dosya siliyor"
         else:
             return "sor", f"ağ üzerinden bağlantı/veri aktarımı: {ad}"
     if ad in ("curl", "wget", "http", "xh"):
-        yukle = {"-d", "--data", "--data-raw", "--data-binary", "--data-urlencode", "-F", "--form", "-T",
-                 "--upload-file", "--json", "--post-data", "--post-file"}
-        if any(a in yukle or a.startswith(("--data", "--form", "--json")) for a in args):
-            return "sor", "ağ üzerinden veri gönderiliyor"
         for j, a in enumerate(args):
-            if a in ("-X", "--request") and j + 1 < len(args) and args[j + 1].upper() in ("POST", "PUT", "DELETE", "PATCH"):
-                return "sor", "ağ üzerinden yazma isteği"
-    if boruya_giriyor and ad in KABUK:
+            if re.match(r"^--(data|form|json|upload-file|post-|body-|method|request|config|header-file)", a) or \
+                    a in ("-T", "-K") or re.match(r"^-[A-Za-z]*[dFTXK]", a):
+                if a.startswith(("-X", "--request", "--method")):
+                    deger = a[2:] if a.startswith("-X") and len(a) > 2 else (a.split("=", 1)[1] if "=" in a else
+                                                                              (args[j + 1] if j + 1 < len(args) else ""))
+                    if deger.upper() in ("GET", "HEAD", "OPTIONS"):
+                        continue
+                return "sor", "ağ üzerinden veri gönderiliyor/yazma isteği"
+            if ad in ("http", "xh") and re.match(r"^[\w.-]+(:=|=|@)", a):
+                return "sor", "ağ üzerinden veri gönderiliyor"
+    if ad in ("ffmpeg", "ffprobe"):
+        girdi = {args[j + 1] for j, a in enumerate(args[:-1]) if a == "-i"}
+        if any("://" in a and a not in girdi for a in args) or any(a in ("-attach", "-dump_attachment") for a in args):
+            return "sor", "ffmpeg ağa çıktı yazıyor ya da dosya ekliyor"
+    if boruya_giriyor and ad in KABUK and not (args[:2] == ["-m", "json.tool"]):
         return "sor", "boru ile gelen içerik kabukta/yorumlayıcıda çalıştırılıyor"
-    if ad == "git" and args:
-        alt = args[0]
-        rest = " ".join(args[1:])
+    if ad == "git":
+        alt, rest, cler = _git_alt(args)
+        if any(TEHLIKELI_GIT_AYAR.match(c) for c in cler):
+            return "sor", "git -c ile komut çalıştırabilen/uzak adresi değiştiren ayar"
+        r = " ".join(rest)
         if alt == "push":
-            return "sor", "git push (uzak depoya gönderme)" + (" — ZORLA" if re.search(r"(^| )(-f|--force)", rest) else "")
-        if alt == "reset" and "--hard" in args:
-            return "sor", "git reset --hard: kaydedilmemiş değişiklikler silinir"
+            return "sor", "git push (uzak depoya gönderme)" + (" — ZORLA" if re.search(r"(^| )(-f|--force)", r) else "")
+        if alt == "reset" and any(a in ("--hard", "--merge", "--keep") for a in rest):
+            return "sor", "git reset: kaydedilmemiş değişiklikler silinebilir"
         if alt == "clean":
             return "sor", "git clean: izlenmeyen dosyalar silinir"
-        if alt in ("checkout", "restore") and ("--" in args or "." in args) and "-b" not in args:
+        if alt in ("checkout", "restore", "switch") and ("--" in rest or "." in rest or any(
+                a in ("-f", "--force", "--discard-changes", "--overwrite-ignore") for a in rest)) and "-b" not in rest:
             return "sor", "çalışma ağacındaki değişiklikler atılabilir"
-        if alt == "branch" and any(a in ("-D", "-d", "--delete") for a in args):
+        if alt == "branch" and any(a in ("-D", "--delete") or (a == "-d" and "--force" in rest) for a in rest):
             return "sor", "dal silme"
-        if alt == "stash" and args[1:2] and args[1] in ("drop", "clear"):
+        if alt == "worktree" and rest[:1] == ["remove"] and any(a in ("-f", "--force") for a in rest):
+            return "sor", "değişiklikli worktree siliniyor"
+        if alt == "stash" and rest[:1] and rest[0] in ("drop", "clear"):
             return "sor", "stash silme"
+        if alt == "config" and any(TEHLIKELI_GIT_AYAR.match(a) for a in rest if not a.startswith("-")):
+            return "sor", "git ayarıyla komut takma adı/kanca/uzak adres değişikliği"
+        if alt == "config" and "--global" in rest and len([a for a in rest if not a.startswith("-")]) >= 2:
+            return "sor", "genel git ayarı değişiyor"
+        if alt in ("update-ref", "filter-branch", "filter-repo", "replace") or (alt == "reflog" and "expire" in rest):
+            return "sor", "git geçmişi/referansları yeniden yazılıyor"
         if alt == "commit":
             kok = _git_kok(Path(dizin))
             if kok and _dal(kok) in ("main", "master", "trunk", "develop"):
                 return "red", "ana dalda commit yok: önce kod_calisma_alani ile ayrı dal/worktree aç"
-    if ad == "gh" and args and GH_YAZ.match(" ".join(args)):
-        if not (args[0] == "api" and not any(a in ("-X", "--method", "-f", "-F", "--input") for a in args)):
-            return "sor", f"GitHub'da dışa dönük değişiklik: gh {' '.join(args[:2])}"
+        if alt in GIT_YAZAN or (alt in ("branch", "tag") and rest and not all(
+                a.startswith("-") and a in ("-a", "-r", "-v", "-vv", "--list", "-l", "--show-current", "--contains")
+                for a in rest)):
+            hedef = Path(dizin)
+            if "-C" in args[:args.index(alt)]:
+                hedef = _yol(args[args.index("-C") + 1], dizin)
+            kok = _git_kok(hedef) if hedef.exists() else None
+            if kok and _kullanici_alaninda(kok) and not calisma_izni(str(kok)):
+                return "sor", (f"kullanıcının deposunda git değişikliği ({alt}); kod işleri için önce kod_calisma_alani "
+                               "ile ayrı worktree aç")
+    if ad == "gh" and args:
+        j = 0
+        while j < len(args) and args[j].startswith("-"):
+            j += 2 if args[j] in ("-R", "--repo", "--hostname") else 1
+        alt = args[j:]
+        if alt and GH_YAZ.match(" ".join(alt)):
+            if not (alt[0] == "api" and not any(a in ("-X", "--method", "-f", "-F", "--field", "--raw-field", "--input")
+                                                or a.startswith(("-X", "--method=")) for a in alt)):
+                return "sor", f"GitHub'da dışa dönük değişiklik: gh {' '.join(alt[:2])}"
     if YUKLE_SIL.match(ad) and args and args[0] in ("uninstall", "remove", "rm", "zap"):
         return "sor", "paket kaldırma"
-    if ad == "shortcuts" and args and args[0] == "run":
-        return "serbest", ""
+    if ad == "brew" and args and args[0] in ("install", "reinstall", "upgrade", "link", "unlink", "tap", "untap",
+                                             "services", "bundle", "postinstall", "pin", "unpin", "cleanup", "autoremove"):
+        return "sor", f"Homebrew ile sistem geneli değişiklik: brew {args[0]}"
+    if ad in DIS_SUREC:
+        return "sor", f"{ad}: komut korumalı alanın dışındaki bir süreçte çalışır"
     return "serbest", ""
+
+
+# ---- Ağ: onaysız komut yalnız "şeffaf" indirme/kurulum araçlarıyla ağa çıkar ----
+AG_ARAC = {"git", "curl", "wget", "pip", "pip3", "uv", "uvx", "pipx", "npm", "npx", "pnpm", "yarn", "bun", "brew", "cargo",
+           "go", "gem", "bundle", "mise", "asdf", "yt-dlp", "ffmpeg", "ffprobe", "ping", "dig", "host", "nslookup",
+           "traceroute", "whois", "gh", "http", "xh", "aria2c", "mas", "conda", "mamba", "poetry", "rustup", "swiftly"}
+YEREL_ARAC = {"ls", "cat", "grep", "egrep", "fgrep", "rg", "head", "tail", "wc", "sort", "uniq", "cut", "tr", "sed", "awk",
+              "jq", "yq", "column", "echo", "printf", "pwd", "cd", "mkdir", "touch", "date", "du", "df", "file", "stat",
+              "which", "whereis", "type", "tree", "fd", "find", "less", "more", "basename", "dirname", "realpath", "readlink",
+              "cp", "mv", "ln", "tar", "unzip", "zip", "gzip", "gunzip", "xz", "bzip2", "shasum", "md5", "base64", "xxd",
+              "od", "diff", "cmp", "comm", "paste", "join", "split", "tee", "true", "false", "test", "[", "sleep", "seq",
+              "expr", "bc", "nl", "rev", "fold", "iconv", "plutil", "mdls", "sips", "textutil", "pdftotext", "pandoc",
+              "exiftool", "open", "say", "export", "set", "ls", "mkdir", "rmdir", "chmod", "unset", "wait", "clear"}
+
+
+CURL_DEGERLI = {"-o", "--output", "-C", "--continue-at", "-m", "--max-time", "--connect-timeout", "--retry",
+                "--retry-delay", "--retry-max-time", "-A", "--user-agent", "-r", "--range", "-H", "--header", "-e",
+                "--referer", "-X", "--request", "-w", "--write-out", "-z", "--time-cond", "--max-filesize",
+                "--limit-rate", "--max-redirs", "-x", "--proxy", "--output-dir", "--url"}
+CURL_BAYRAK = {"-s", "--silent", "-S", "--show-error", "-L", "--location", "-O", "--remote-name", "-f", "--fail",
+               "-I", "--head", "-i", "--include", "--compressed", "-k", "--insecure", "-v", "--verbose", "-#",
+               "--progress-bar", "-J", "--remote-header-name", "-N", "--no-buffer", "-4", "-6", "--http1.1", "--http2",
+               "--create-dirs", "--fail-with-body", "-g", "--globoff", "-R", "--remote-time", "-q", "--remote-name-all"}
+WGET_DEGERLI = {"-O", "--output-document", "-P", "--directory-prefix", "-t", "--tries", "-T", "--timeout", "-U",
+                "--user-agent", "-l", "--level", "-A", "--accept", "-R", "--reject", "--header", "-w", "--wait"}
+WGET_BAYRAK = {"-q", "--quiet", "-c", "--continue", "-nv", "--no-verbose", "-N", "--timestamping", "-nc", "--no-clobber",
+               "-r", "--recursive", "-np", "--no-parent", "-nd", "--no-directories", "-k", "--convert-links", "-p",
+               "--page-requisites", "-E", "--adjust-extension", "-m", "--mirror", "--show-progress", "-S",
+               "--server-response", "--spider", "--no-check-certificate"}
+YTDLP_YASAK = re.compile(r"^(--exec|--netrc|--config-location|--batch-file|-a$|--cookies|--load-info-json|"
+                         r"--use-postprocessor|--postprocessor-args|--ppa|--downloader|--external-downloader|--plugin-dirs|"
+                         r"--username|--password|-u$|-p$|--video-password|--ap-)")
+KOD_CALISTIRAN = {"run", "test", "start", "exec", "x", "dlx", "run-script", "create", "init", "build", "generate", "sync",
+                  "add", "remove", "lock", "publish", "dev", "serve"}
+
+
+def _url_mi(a):
+    return re.match(r"(?i)^https?://", a) is not None
+
+
+def _secenekler_izinli(args, bayrak, degerli, kisa_degerli=""):
+    """Her seçenek izin listesinde mi, değerler dosya okumuyor mu (@dosya), kalan bağımsız argümanlar http(s) adresi mi."""
+    j = 0
+    while j < len(args):
+        a = args[j]
+        if a.startswith("--"):
+            ad, _, deger = a.partition("=")
+            if ad in degerli:
+                if not _:
+                    j += 1
+                    deger = args[j] if j < len(args) else ""
+                if deger.startswith("@") or (ad in ("-X", "--request") and deger.upper() not in ("GET", "HEAD")):
+                    return False
+            elif ad not in bayrak:
+                return False
+        elif a.startswith("-") and len(a) > 1:
+            if a in degerli:
+                j += 1
+                deger = args[j] if j < len(args) else ""
+                if deger.startswith("@") or (a == "-X" and deger.upper() not in ("GET", "HEAD")):
+                    return False
+            elif a not in bayrak:
+                harfler = a[1:]  # -fsSL, -sLo dosya
+                for k, h in enumerate(harfler):
+                    if "-" + h in bayrak:
+                        continue
+                    if h in kisa_degerli and k == len(harfler) - 1:
+                        j += 1
+                        if j < len(args) and args[j].startswith("@"):
+                            return False
+                        continue
+                    return False
+        elif not _url_mi(a):
+            return False
+        j += 1
+    return True
+
+
+def _ag_sinifi(argv):
+    """ag: ağa çıkabilir · yerel: ağsız zararsız süzgeç · opak: yerel kod çalıştırabilir ya da dosya içeriğini
+    gönderebilir (ağ kapalı kalır)."""
+    ad = os.path.basename(argv[0])
+    args = argv[1:]
+    if any(a in ("<", "<<", "<<<") for a in argv):
+        return "opak"
+    if re.fullmatch(r"python[0-9.]*", ad) or re.fullmatch(r"pip[0-9.]*", ad):
+        pip = args[2:] if args[:2] == ["-m", "pip"] else (args if ad.startswith("pip") else None)
+        if args[:2] in (["-m", "venv"], ["-m", "json.tool"], ["-m", "ensurepip"]):
+            return "yerel"
+        if pip is None:
+            return "opak"
+        # yerel yol / düzenlenebilir kurulum yerel setup.py'yi çalıştırır
+        if any(a in ("-e", "--editable", "-r", "--requirement", "-c", "--constraint", "-f", "--find-links", "--no-index")
+               or a.startswith((".", "/", "~", "file:", "-r", "-e", "--requirement=", "--find-links=", "-f")) for a in pip[1:]):
+            return "opak"
+        return "ag" if pip[:1] in (["install"], ["download"], ["index"], ["search"]) else "opak"
+    if ad in ("npm", "pnpm", "yarn", "bun"):
+        alt = next((a for a in args if not a.startswith("-")), "")
+        if alt in ("install", "i", "ci", "add") and "--ignore-scripts" in args:
+            return "ag"  # betikler (preinstall…) çalışmaz
+        return "ag" if alt in ("view", "info", "show", "search", "outdated", "ping") else "opak"
+    if ad == "uv":
+        return "ag" if args[:2] == ["pip", "install"] and not any(
+            a in ("-e", "--editable") or a.startswith((".", "/", "~", "file:")) for a in args[2:]) \
+            or args[:1] in (["venv"],) or args[:2] == ["python", "install"] else "opak"
+    if ad == "cargo":
+        return "ag" if args[:1] in (["fetch"], ["search"]) else "opak"
+    if ad == "go":
+        return "ag" if args[:2] in (["mod", "download"],) or args[:1] == ["get"] else "opak"
+    if ad == "git":
+        # yalnız https'ten yeni klon: yerel ayar/kanca yok. pull/fetch yerel .git/config'deki komutları çalıştırabilir.
+        if not args or args[0] != "clone":
+            return "opak"
+        j = 1
+        while j < len(args) and args[j].startswith("-"):
+            a = args[j]
+            if a in ("--depth", "-b", "--branch", "--filter", "--origin", "-o"):
+                j += 2
+                continue
+            if not (a in ("-q", "--quiet", "--single-branch", "--no-tags", "--bare") or a.startswith(("--depth=", "--branch=", "--filter="))):
+                return "opak"
+            j += 1
+        return "ag" if j < len(args) and _url_mi(args[j]) else "opak"
+    if ad == "curl":
+        return "ag" if _secenekler_izinli(args, CURL_BAYRAK, CURL_DEGERLI, "oCmArHeXwzx") else "opak"
+    if ad == "wget":
+        return "ag" if _secenekler_izinli(args, WGET_BAYRAK, WGET_DEGERLI, "OPtTUlARw") else "opak"
+    if ad == "yt-dlp":
+        return "opak" if any(YTDLP_YASAK.match(a) for a in args) else "ag"
+    if ad in ("ffmpeg", "ffprobe"):
+        girdi = {args[j + 1] for j, a in enumerate(args[:-1]) if a == "-i"}
+        return "opak" if any("://" in a and a not in girdi for a in args) or "-headers" in args else "ag"
+    if ad == "brew":
+        return "ag" if args[:1] in (["search"], ["info"], ["fetch"], ["outdated"], ["list"], ["deps"], ["desc"]) else "opak"
+    if ad in ("gh",):
+        return "ag" if args[:1] in (["repo"], ["release"], ["search"], ["browse"]) and len(args) > 1 and \
+            args[1] in ("view", "clone", "list", "download", "repos", "issues", "prs", "code") else "opak"
+    if ad in ("dig", "host", "nslookup", "ping", "traceroute", "whois"):
+        return "opak" if any(a in ("-f", "-i") for a in args) else "ag"
+    if ad in ("rustup", "swiftly", "mas", "conda", "mamba", "pipx", "gem", "aria2c", "http", "xh", "uvx", "npx",
+              "poetry", "bundle", "mise", "asdf", "deno"):
+        return "opak"  # yerel betik/ayar çalıştırabilen ya da dosya gönderebilen araçlar: onaylı çalıştırılır
+    if ad in YEREL_ARAC:
+        return "yerel"
+    return "opak"
+
+
+def ag_izni(komut):
+    """Onaysız bir komut ağa çıkabilir mi? Yalnız izin listesindeki biçimlerle çağrılan indirme araçları (https
+    GET, yeni klon, betiksiz paket kurulumu) + ağsız süzgeçler; komut ikamesi, ortam ataması, girdi yönlendirmesi ve
+    (HOME/PWD/USER dışında) değişken yok; ağ aracı borudan girdi almaz. Geri kalan her şey ağsız çalışır: yerel kod
+    ya da yerel dosya içeriği ağa gidemesin. (Bilinen sınır: modelin URL'ye kendi yazdığı metin.)"""
+    if re.search(r"\$\(|`|<\(|>\(|\beval\b|\bsource\b", komut):
+        return False
+    if re.search(r"\$(?!\{?(HOME|PWD|USER)\b)[A-Za-z_{]", komut):
+        return False
+    p = _parcala(komut.replace("\n", " ; "))
+    if p is None:
+        return False
+    komutlar, borular = p
+    gerek = False
+    for i, argv in enumerate(komutlar):
+        if argv and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", argv[0]):
+            return False  # ortam ataması (GIT_CONFIG_*, CURL_HOME, PIP_CONFIG_FILE…)
+        argv = _sadelestir(argv)
+        if not argv:
+            continue
+        sinif = _ag_sinifi(argv)
+        if sinif == "opak":
+            return False
+        if sinif == "ag" and i > 0 and i in borular:
+            return False  # ağ aracı borudan yerel veri alıyor
+        gerek |= sinif == "ag"
+    return gerek
 
 
 def _git_kok(p: Path):
@@ -206,54 +530,247 @@ def _dal(kok):
     return r.stdout.strip()
 
 
-def profil(dizin):
-    """sandbox-exec profili: sırlar kapalı, korunan klasörlerde silme/yeniden adlandırma yok."""
-    def q(p):
-        return '"' + str(p).replace('"', '\\"') + '"'
+def _q(p):
+    return '"' + str(p).replace("\\", "\\\\").replace('"', '\\"') + '"'
 
-    satirlar = ["(version 1)", "(allow default)"]
-    for s in ayar.SIRLAR:
-        r = s.resolve() if s.exists() else s
-        satirlar.append(f"(deny file-read* file-write* ({'subpath' if not r.is_file() else 'literal'} {q(r)}))")
-    satirlar.append(f"(deny file-write* (subpath {q(ayar.ROOT / 'yerelajan')}) (literal {q(ayar.EV / 'eylemler.db')}))")
-    for k in ayar.KORUNAN:
-        satirlar.append(f"(deny file-write-unlink (subpath {q(k.resolve() if k.exists() else k)}))")
+
+def _r(p):
+    try:
+        return Path(p).resolve()
+    except OSError:
+        return Path(p)
+
+
+def calisma_izni(dizin):
+    """Onaysız komutun mevcut dosyaları değiştirebileceği yer: ajanın kendi dalındaki (ajan/…) git çalışma ağacı ve o
+    deponun ortak .git klasörü (commit için). Kullanıcının kendi dalı/deposu değil."""
     kok = _git_kok(Path(dizin))
-    if kok:
-        satirlar.append(f"(allow file-write-unlink (subpath {q(kok.resolve())}))")
-    return "".join(satirlar)
+    if not kok or _r(kok) == _r(ayar.HOME) or not _dal(kok).startswith("ajan/"):
+        return []
+    try:
+        kayitli = set(__import__("json").loads((ayar.EV / "calisma_alanlari.json").read_text()))
+    except Exception:
+        kayitli = set()
+    if str(_r(kok)) not in kayitli:  # yalnız kod_calisma_alani'nın açtığı worktree (kendi kendine izin yok)
+        return []
+    out = [_r(kok)]
+    try:
+        r = subprocess.run(["git", "-C", str(kok), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                           capture_output=True, text=True, timeout=5)
+        if r.returncode == 0 and r.stdout.strip():
+            out.append(_r(r.stdout.strip()))
+    except Exception:
+        pass
+    return out
 
 
-def calistir(komut, dizin, zaman_asimi=120, iptal=None):
-    """Sandbox içinde çalıştırır; çıktıyı (kısaltılmış) ve çıkış kodunu döndürür."""
+def klon_hedefleri(komut, dizin):
+    """Komuttaki `git clone URL [hedef]` adımlarının henüz VAR OLMAYAN hedef klasörleri (komutun kendisi oluşturur;
+    içinde kullanıcıya ait bir şey olamaz)."""
+    p = _parcala(komut.replace("\n", " ; "))
+    out = []
+    for argv in (p[0] if p else []):
+        argv = _sadelestir(argv)
+        if len(argv) < 3 or os.path.basename(argv[0]) != "git" or argv[1] != "clone":
+            continue
+        konum, j = [], 2
+        while j < len(argv):
+            a = argv[j]
+            if a in ("--depth", "-b", "--branch", "--filter", "--origin", "-o", "-c", "--config", "--template",
+                     "--reference", "--separate-git-dir", "-u", "--upload-pack", "-j", "--jobs"):
+                j += 2
+                continue
+            if not a.startswith("-"):
+                konum.append(a)
+            j += 1
+        if not konum:
+            continue
+        ad = konum[1] if len(konum) > 1 else re.sub(r"\.git$", "", konum[0].rstrip("/").rsplit("/", 1)[-1].rsplit(":", 1)[-1])
+        h = _yol(ad, dizin) if ad else None
+        if h and not h.exists() and not os.path.islink(h) and h.parent.is_dir():
+            out.append(_r(h.parent) / h.name)
+    return out
+
+
+def profil(dizin, onayli=False, ag=False, yeni=()):
+    """sandbox-exec profili (son eşleşen kural geçerlidir).
+    Onaysız: kullanıcı alanlarında mevcut dosya değiştirilemez/silinemez (yeni dosya serbest), kalıcılık noktaları
+    yazılamaz, ağ yalnız `ag` ise açık. Onaylı: bunlar kalkar; korunan klasörlerde silme yine yalnız Çöp yoluyla.
+    Her iki durumda: sırlar okunamaz, ajanın kodu/ayarı/defteri/yedekleri yazılamaz."""
+    S = ["(version 1)", "(allow default)"]
+    if not onayli:
+        S.append("(deny file-write-data file-write-unlink " + " ".join(
+            f"(subpath {_q(_r(a))})" for a in ayar.kullanici_alanlari()) + ")")
+        for y in yeni:  # bu komutun oluşturacağı yeni klon klasörü
+            S.append(f"(allow file-write-data file-write-unlink (subpath {_q(y)}))")
+        for a in calisma_izni(dizin):
+            S.append(f"(allow file-write-data file-write-unlink (subpath {_q(a)}))")
+            if (a / "HEAD").exists() and (a / "objects").is_dir():  # deponun ortak .git klasörü: yalnız ajan/ dalları
+                S.append("(deny file-write* " + " ".join(f"(subpath {_q(a / x)})" for x in (
+                    "hooks", "config", "info", "packed-refs", "refs/heads", "refs/tags", "refs/remotes")) + ")")
+                S.append(f"(allow file-write* (subpath {_q(a / 'refs/heads/ajan')}))")
+        # git kilit dosyasını oluşturup yerine koyamayınca silebilmeli; yoksa .git/index.lock kalır ve depo kilitlenir
+        S.append('(allow file-write-unlink (regex #"/\\.git/(.+/)?[^/]+\\.lock$"))')
+        # kancalar kullanıcının sonraki git komutunda korumasız çalışır (yalnız örnek .sample dosyaları serbest)
+        S.append('(deny file-write* (regex #"/\\.git/hooks/") (regex #"/\\.husky/"))')
+        S.append('(allow file-write* (regex #"/\\.git/hooks/[^/]+\\.sample$"))')
+        S.append("(deny file-write* " + " ".join(f"(subpath {_q(p)})" for p in ayar.kalicilik()) + ")")
+        S.append('(deny network-outbound (remote unix-socket (path-regex #"/tmux-[0-9]+/")) '
+                 '(remote unix-socket (path-regex #"(docker|orbstack|podman|colima|lima)[^/]*\\.sock$")) '
+                 '(remote unix-socket (path-regex #"/\\.orbstack/")))')
+        if not ag:
+            S.append("(deny network-outbound (remote ip))")
+            S.append('(allow network-outbound (remote ip "localhost:*"))')
+            S.append('(deny network-outbound (remote unix-socket (path-literal "/private/var/run/mDNSResponder")))')
+            S.append('(deny mach-lookup (global-name "com.apple.dnssd.service"))')  # DNS sorgusuyla sızdırma
+    else:
+        S.append("(deny file-write-unlink " + " ".join(f"(subpath {_q(_r(k))})" for k in ayar.KORUNAN) + ")")
+        kok = _git_kok(Path(dizin))
+        if kok and any(_r(k) in _r(kok).parents for k in ayar.KORUNAN):
+            S.append(f"(allow file-write-unlink (subpath {_q(_r(kok))}))")
+    S.append("(deny file-write* " + " ".join(f"(subpath {_q(_r(p))})" for p in ayar.DAIMA_KORUNAN) + ")")
+    for x in ayar.SIRLAR:
+        S.append(f"(deny file-read* file-write* (subpath {_q(_r(x))}))")
+    for d in ayar.SIR_DESEN:
+        S.append('(deny file-read* file-write* (regex #"' + d.replace('"', '\\"') + '"))')
+    # Korunan yerlerin üst klasörleri yeniden adlandırılamaz (yol değişince kurallar boşa düşmesin)
+    ust = set()
+    for p in list(ayar.SIRLAR) + list(ayar.DAIMA_KORUNAN) + ayar.TARAYICI_KOKLERI:
+        for u in _r(p).parents:
+            if u == _r(ayar.HOME) or _r(ayar.HOME) not in u.parents:
+                break
+            ust.add(u)
+    if ust:
+        S.append("(deny file-write-unlink " + " ".join(f"(literal {_q(u)})" for u in sorted(ust)) + ")")
+        S.append("(deny file-write-unlink " + " ".join(f"(literal {_q(_r(u))})" for u in ayar.TARAYICI_KOKLERI) + ")")
+    return "".join(S)
+
+
+GIZLI_ORTAM = re.compile(r"(?i)token|secret|passw|api_?key|credential|auth(?!_sock)|cookie|session|private")
+AG_HATASI = re.compile(r"(?i)could not resolve host|nodename nor servname|failed to connect|network is unreachable|"
+                       r"temporary failure in name resolution|getaddrinfo|name or service not known|connection refused|"
+                       r"\[Errno 1\] Operation not permitted.*(socket|connect)|ENOTFOUND|EAI_AGAIN|ECONNREFUSED")
+
+
+def _zincir(komut):
+    """`a && b && c` biçiminde (boru/yönlendirme/; olmadan) basit bir zincirse adımları döndür, değilse None."""
+    lex = shlex.shlex(komut, posix=True, punctuation_chars=";&|<>()")
+    lex.whitespace_split = True
+    lex.commenters = ""
+    try:
+        t = list(lex)
+    except ValueError:
+        return None
+    if "&&" not in t or any(x in (";", "&", "|", "||", "<", ">", ">>", "(", ")", "\n") or x[:1] in ";&|<>()" and x != "&&"
+                            for x in t) or re.search(r"[$`\n]", komut):
+        return None
+    adimlar, simdi = [], []
+    for x in t + ["&&"]:
+        if x == "&&":
+            if not simdi:
+                return None
+            adimlar.append(simdi)
+            simdi = []
+        else:
+            simdi.append(x)
+    return adimlar if 2 <= len(adimlar) <= 8 else None
+
+
+def calistir_adim_adim(komut, dizin, zaman_asimi=120, iptal=None):
+    """Onaysız `kur && çalıştır` zinciri: tüm zincir ağsız kalacaksa ama bir adımı tek başına ağa çıkabiliyorsa
+    adımlar sırayla, her biri kendi ağ izniyle çalışır (kod çalıştıran adım ağsız kalır). Uygun değilse None."""
+    adimlar = _zincir(komut)
+    if not adimlar or ag_izni(komut) or not any(ag_izni(shlex.join(a)) for a in adimlar):
+        return None
+    d, ciktilar, t0, son = str(dizin), [], time.monotonic(), None
+    for a in adimlar:
+        if a[0] == "cd" and len(a) <= 2:
+            yeni = _yol(a[1] if len(a) > 1 else str(ayar.HOME), d)
+            if not yeni.is_dir():
+                return None
+            d = str(yeni)
+            continue
+        kalan = zaman_asimi - (time.monotonic() - t0)
+        if kalan <= 1:
+            break
+        son = calistir(shlex.join(a), d, kalan, iptal)
+        ciktilar.append(f"$ {shlex.join(a)}\n{son['cikti']}")
+        if son.get("cikis_kodu") != 0:
+            break
+    if son is None:
+        return None
+    out = dict(son)
+    out["cikti"] = _kes("\n".join(ciktilar))
+    out["sure_sn"] = round(time.monotonic() - t0, 1)
+    out["adim_adim"] = "zincir adım adım çalıştırıldı (indirme adımı ağlı, diğerleri ağsız)"
+    return out
+
+
+def calistir(komut, dizin, zaman_asimi=120, iptal=None, onayli=False):
+    """Sandbox içinde çalıştırır; çıktıyı (kısaltılmış) ve çıkış kodunu döndürür. Arka plana atılan (&) süreçler
+    beklenmez: kabuk bitince en çok 1 sn daha çıktı toplanır."""
+    if not onayli:
+        r = calistir_adim_adim(komut, dizin, zaman_asimi, iptal)
+        if r is not None:
+            return r
     t0 = time.monotonic()
-    env = {k: v for k, v in os.environ.items() if k not in ("OPENAI_COMPATIBLE_API_KEY", "FREEFALL_MCP_TOKEN")}
-    env.setdefault("PATH", "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin")
+    env = {k: v for k, v in os.environ.items() if not GIZLI_ORTAM.search(k)}  # anahtar/token/parola taşıyan değişkenler
+    env.pop("OPENAI_COMPATIBLE_API_KEY", None)
+    env["PATH"] = ":".join(x for x in dict.fromkeys(env.get("PATH", "").split(":") + [
+        "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"]) if x)
     env["GIT_TERMINAL_PROMPT"] = "0"
     env["PAGER"] = "cat"
+    ag = onayli or ag_izni(komut)
+    if ag and not onayli:
+        env["PIP_CONFIG_FILE"] = os.devnull  # sanal ortama bırakılmış pip.conf (find-links → yerel setup.py) okunmasın
+        if re.search(r"\byt-dlp\b", komut) and (Path(dizin) / "yt-dlp.conf").exists():
+            ag = False  # klasördeki yt-dlp.conf --exec ile komut çalıştırabilir
     p = subprocess.Popen(
-        ["/usr/bin/sandbox-exec", "-p", profil(dizin), "/bin/zsh", "-c", komut], cwd=dizin, env=env,
+        ["/usr/bin/sandbox-exec", "-p", profil(dizin, onayli=onayli, ag=ag, yeni=() if onayli else klon_hedefleri(komut, dizin)), "/bin/zsh", "-c", komut], cwd=dizin, env=env,
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True,
     )
+    parcalar, boyut = [], [0]
+
+    def oku():
+        for parca in iter(lambda: p.stdout.read1(65536), b""):
+            if boyut[0] < 2_000_000:
+                parcalar.append(parca)
+                boyut[0] += len(parca)
+    okuyucu = threading.Thread(target=oku, daemon=True)
+    okuyucu.start()
     try:
-        while True:
-            try:
-                out, _ = p.communicate(timeout=0.25)
-                break
-            except subprocess.TimeoutExpired:
-                if (iptal and iptal.is_set()) or time.monotonic() - t0 > zaman_asimi:
-                    os.killpg(p.pid, 9)
-                    out, _ = p.communicate()
-                    neden = "iptal edildi" if iptal and iptal.is_set() else f"{zaman_asimi} sn zaman aşımı"
-                    return {"cikis_kodu": None, "cikti": _kes(out.decode(errors="replace")), "not": neden}
+        while p.poll() is None:
+            if (iptal and iptal.is_set()) or time.monotonic() - t0 > zaman_asimi:
+                os.killpg(p.pid, 9)
+                p.wait()
+                okuyucu.join(1)
+                neden = "iptal edildi" if iptal and iptal.is_set() else f"{zaman_asimi} sn zaman aşımı"
+                return {"cikis_kodu": None, "cikti": _kes(b"".join(parcalar).decode(errors="replace")), "not": neden}
+            time.sleep(0.1)
     except BaseException:
         os.killpg(p.pid, 9)
         raise
-    metin = out.decode(errors="replace")
+    okuyucu.join(1)  # arka planda kalan süreç boruyu açık tutabilir; onu beklemeyiz
+    metin = b"".join(parcalar).decode(errors="replace")
     sonuc = {"cikis_kodu": p.returncode, "cikti": _kes(metin), "sure_sn": round(time.monotonic() - t0, 1)}
-    if "Operation not permitted" in metin:
-        sonuc["not"] = ("Çekirdek koruması bir işlemi engelledi: sır klasörleri okunamaz; Belgeler/Masaüstü/İndirilenler "
-                        "gibi klasörlerde silme/taşıma terminalden yapılamaz — dosya_tasi veya dosya_sil aracını kullan.")
+    if okuyucu.is_alive():
+        sonuc["arka_plan"] = "komutun arka plana attığı süreç(ler) çalışmaya devam ediyor"
+    if not onayli and "operation not permitted" in metin.lower():
+        sonuc["not"] = ("Çekirdek koruması bir işlemi engelledi. Onaysız komutlar kullanıcı klasörlerindeki (Belgeler, "
+                        "Masaüstü, projeler…) MEVCUT dosyaları değiştiremez/silemez/üzerine taşıyamaz (yeni dosya "
+                        "oluşturabilir), kabuk/git/oturum açılış ayarlarına yazamaz; sırlar okunamaz. Dosya düzenlemek için "
+                        "dosya_duzenle/dosya_yaz (yedekli), taşımak için dosya_tasi, silmek için dosya_sil, kod için "
+                        "kod_calisma_alani kullan. İş gerçekten bu komutla yapılmalıysa terminal'i onayli=true ile çağır "
+                        "(kullanıcıya sorulur).")
+    elif onayli and "operation not permitted" in metin.lower():
+        sonuc["not"] = ("Çekirdek koruması engelledi: sırlar okunamaz, ajanın kendi dosyaları yazılamaz; Belgeler/Masaüstü/"
+                        "İndirilenler/iCloud'da silme yalnız dosya_sil (Çöp) ile yapılır.")
+    elif not ag and AG_HATASI.search(metin):
+        sonuc["not"] = ("Bu komut ağa çıkamadı. Onaysız komutta ağ yalnız komutun TAMAMI indirme adımlarından oluşuyorsa açık: "
+                        "`pip install <paket>`, `.venv/bin/pip install <paket>`, `npm install --ignore-scripts`, https'ten "
+                        "`git clone`, `curl/wget` GET. Kurulumu tek başına ayrı bir terminal çağrısıyla yap, testi/betiği "
+                        "sonra ayrı çağrıyla çalıştır (python, npm install, git pull ağa çıkamaz). Web için web_oku. "
+                        "Gerçekten gerekiyorsa onayli=true ile çağır (kullanıcıya sorulur).")
     return sonuc
 
 

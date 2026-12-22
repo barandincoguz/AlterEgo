@@ -1,5 +1,5 @@
 """Çekirdek araçlar: dosyalar, terminal, uygulama/URL açma, hafıza, araç yükleme."""
-import fnmatch, hashlib, os, shutil, subprocess, time
+import fnmatch, hashlib, os, re, shutil, subprocess, time
 from pathlib import Path
 from . import arac, GRUPLAR, KAYIT
 from .. import ayar, terminal as T
@@ -23,8 +23,41 @@ def yol(b, p, var=False):
     return q
 
 
+def _altinda(p, koklar):
+    r = str(T._r(p)).casefold()
+    return any(r == str(T._r(k)).casefold() or r.startswith(str(T._r(k)).casefold() + "/") for k in koklar)
+
+
+def yazma_denetimi(b, p, eylem, fn):
+    """Yazan dosya araçları için: ajanın kendi kodu/ayarı/defteri/yedekleri asla; kalıcılık noktaları (oturum açılışı,
+    kabuk/git ayarı) onayla. Diğer her yer serbest."""
+    if _altinda(p, ayar.DAIMA_KORUNAN):
+        raise AracHatasi("Ajanın kendi kodu, ayarları, defteri ve yedekleri araçlarla değiştirilemez.")
+    if _altinda(p, ayar.kalicilik()):
+        r = b.izin.kritik("kalici", f"{eylem}: {p}", "Bu dosya oturum açılışında ya da her komut/git işleminde çalışan bir "
+                          "ayar. Değişiklik kalıcı davranış değişikliği demek.", {"yol": str(p), "eylem": eylem}, fn)
+        return r.get("sonuc") or r
+    return fn()
+
+
+def kendi_mi(b, p: Path):
+    """Ajan bu dosyayı bu görevde mi oluşturdu? Yol + inode birlikte: aynı ada sonradan taşınan kullanıcı dosyası sayılmaz."""
+    try:
+        return str(p) in b.olusturulan and b.ek.get("inode", {}).get(str(p)) == p.stat().st_ino
+    except OSError:
+        return False
+
+
+def olusturdu(b, p: Path):
+    b.olusturulan.add(str(p))
+    try:
+        b.ek.setdefault("inode", {})[str(p)] = p.stat().st_ino
+    except OSError:
+        pass
+
+
 def yedekle(b, p: Path):
-    if p.exists() and p.is_file() and str(p) not in b.olusturulan:
+    if p.exists() and p.is_file() and not kendi_mi(b, p):
         hedef = ayar.EV / "yedek" / time.strftime("%Y%m%d") / (time.strftime("%H%M%S_") + p.name)
         hedef.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(p, hedef)
@@ -77,7 +110,9 @@ def dosya_oku(b, yol, baslangic=0):
     uz = p.suffix.lower()
     if uz in GORSEL:
         from .mac import ocr_dosya
-        return {"dosya": str(p), "ocr": ocr_dosya(p)}
+        from ..izin import harici
+        o = ocr_dosya(p)
+        return {"dosya": str(p), "ocr": harici(f"ocr:{p.name}", o) if isinstance(o, str) else o}
     if uz in DONUSTUR:
         from markitdown import MarkItDown
         metin = MarkItDown(enable_plugins=False).convert(str(p)).text_content
@@ -95,7 +130,8 @@ def dosya_oku(b, yol, baslangic=0):
             break
         parca.append(satirlar[i])
     son = bas + len(parca)
-    r = {"dosya": str(p), "satirlar": f"{bas}-{son}/{len(satirlar)}", "icerik": "\n".join(parca)}
+    from ..izin import harici
+    r = {"dosya": str(p), "satirlar": f"{bas}-{son}/{len(satirlar)}", "icerik": harici(f"dosya:{p.name}", "\n".join(parca))}
     if son < len(satirlar):
         r["devam"] = f"dosya_oku(baslangic={son})"
     return r
@@ -106,15 +142,18 @@ def dosya_oku(b, yol, baslangic=0):
       yol=("string", "dosya yolu"), icerik=("string", "dosyanın tam içeriği"), ekle=("boolean", "sona ekle", False))
 def dosya_yaz(b, yol, icerik, ekle=False):
     p = globals()["yol"](b, yol)
-    vardi = p.exists()
-    yedek = yedekle(b, p) if vardi else None
-    p.parent.mkdir(parents=True, exist_ok=True)
-    with open(p, "a" if ekle else "w", encoding="utf-8") as f:
-        f.write(icerik)
-    if not vardi:
-        b.olusturulan.add(str(p))
-    ok = p.read_text(encoding="utf-8").endswith(icerik) if ekle else p.read_text(encoding="utf-8") == icerik
-    return {"dosya": str(p), "boyut": p.stat().st_size, "yedek": yedek, "dogrulandi": ok}
+
+    def yap():
+        vardi = p.exists()
+        yedek = yedekle(b, p) if vardi else None
+        p.parent.mkdir(parents=True, exist_ok=True)
+        with open(p, "a" if ekle else "w", encoding="utf-8") as f:
+            f.write(icerik)
+        if not vardi:
+            olusturdu(b, p)
+        ok = p.read_text(encoding="utf-8").endswith(icerik) if ekle else p.read_text(encoding="utf-8") == icerik
+        return {"dosya": str(p), "boyut": p.stat().st_size, "yedek": yedek, "dogrulandi": ok}
+    return yazma_denetimi(b, p, "Dosya yazılıyor", yap)
 
 
 @arac("cekirdek", "Dosyada tam metin değiştirme (eski metin birebir ve tek olmalı; hepsi=true ile tüm geçişler). Yedek alınır.",
@@ -128,9 +167,12 @@ def dosya_duzenle(b, yol, eski, yeni, hepsi=False):
         raise AracHatasi("Eski metin dosyada yok (boşluk/girinti dahil birebir olmalı). Önce dosya_oku ile bak.")
     if n > 1 and not hepsi:
         raise AracHatasi(f"Eski metin {n} kez geçiyor; daha fazla bağlam ekle ya da hepsi=true kullan.")
-    yedek = yedekle(b, p)
-    p.write_text(s.replace(eski, yeni) if hepsi else s.replace(eski, yeni, 1), encoding="utf-8")
-    return {"dosya": str(p), "degisen": n if hepsi else 1, "yedek": yedek, "dogrulandi": yeni in p.read_text(encoding="utf-8")}
+
+    def yap():
+        yedek = yedekle(b, p)
+        p.write_text(s.replace(eski, yeni) if hepsi else s.replace(eski, yeni, 1), encoding="utf-8")
+        return {"dosya": str(p), "degisen": n if hepsi else 1, "yedek": yedek, "dogrulandi": yeni in p.read_text(encoding="utf-8")}
+    return yazma_denetimi(b, p, "Dosya düzenleniyor", yap)
 
 
 @arac("cekirdek", "Dosya/klasör taşır veya yeniden adlandırır. Hedefte aynı adlı dosya varsa üzerine yazmaz.", yazar=True,
@@ -140,13 +182,21 @@ def dosya_tasi(b, kaynak, hedef):
     h = yol(b, hedef)
     if h.is_dir():
         h = h / k.name
-    if h.exists():
+    if h.exists() or h.is_symlink():
         raise AracHatasi(f"Hedef zaten var: {h}. Farklı bir ad seç.")
-    h.parent.mkdir(parents=True, exist_ok=True)
-    shutil.move(str(k), str(h))
-    if str(k) in b.olusturulan:
-        b.olusturulan.add(str(h))
-    return {"tasindi": str(h), "dogrulandi": h.exists() and not k.exists()}
+    if _altinda(k, ayar.DAIMA_KORUNAN) or _altinda(k, ayar.KORUNAN) and T._r(k) in [T._r(x) for x in ayar.KORUNAN]:
+        raise AracHatasi("Bu klasör/dosya taşınamaz.")
+    kendi = kendi_mi(b, k)
+
+    def yap():
+        h.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(k), str(h))
+        if kendi:
+            olusturdu(b, h)
+        return {"tasindi": str(h), "dogrulandi": h.exists() and not k.exists()}
+    if _altinda(k, ayar.kalicilik()):
+        return yazma_denetimi(b, k, "Taşınıyor", yap)
+    return yazma_denetimi(b, h, "Taşınıyor", yap)
 
 
 @arac("cekirdek", "Dosya/klasörü Çöp Sepeti'ne taşır (geri alınabilir). Ajanın bu görevde oluşturmadığı dosyalar için "
@@ -162,7 +212,9 @@ def dosya_sil(b, yol):
             raise AracHatasi("Çöp'e taşınamadı: " + (r.stderr or r.stdout)[:200])
         return {"cope_tasindi": str(p), "dogrulandi": not p.exists()}
 
-    if str(p) in b.olusturulan:
+    if _altinda(p, ayar.DAIMA_KORUNAN):
+        raise AracHatasi("Ajanın kendi dosyaları silinemez.")
+    if kendi_mi(b, p):
         return cop()
     boyut = sum(f.stat().st_size for f in p.rglob("*") if f.is_file()) if p.is_dir() else p.stat().st_size
     adet = sum(1 for _ in p.rglob("*")) if p.is_dir() else 1
@@ -171,25 +223,55 @@ def dosya_sil(b, yol):
     return r.get("sonuc") or r
 
 
-@arac("cekirdek", "zsh komutu çalıştırır (çalışma dizini varsayılan ana klasör). Okuma/derleme/test/kurulum serbest; "
-      "silme, push, ağ üzerinden veri gönderme, sistem değişikliği onaya tabidir; sudo yok. Uzun süren işler için zaman_asimi ver.",
+@arac("cekirdek", "zsh komutu çalıştırır (çalışma dizini varsayılan ana klasör). Okuma, arama, derleme, indirme/kurulum, "
+      "yeni dosya oluşturma serbest. Onaysız komutlar çekirdekte sınırlıdır: kullanıcı klasörlerindeki MEVCUT dosyalar "
+      "değiştirilemez/silinemez (bunun için dosya_duzenle/dosya_yaz/dosya_tasi/dosya_sil, kod için kod_calisma_alani), "
+      "ağ yalnız git/curl GET/pip/npm install/brew gibi araçlara tek başına açık. Silme, push, veri gönderme, sistem "
+      "değişikliği onaya tabidir; sudo yok. Çekirdek bir işi engellediyse ve iş gerçekten bu komutla yapılmalıysa "
+      "onayli=true ver (kullanıcı komutu görüp onaylar).",
       yazar=True, komut=("string", "komut"), dizin=("string", "çalışma dizini", False),
-      zaman_asimi=("integer", "saniye (varsayılan 120, en çok 1800)", False))
-def terminal(b, komut, dizin=None, zaman_asimi=120):
+      zaman_asimi=("integer", "saniye (varsayılan 120, en çok 1800)", False),
+      onayli=("boolean", "kullanıcı onayıyla kısıtsız çalıştır (ağ + mevcut dosyaları değiştirme)", False))
+def terminal(b, komut, dizin=None, zaman_asimi=120, onayli=False):
     d = yol(b, dizin or b.dizin, var=True)
+    yonlendi = None
+    for kok, wt in b.ek.get("worktreeler", {}).items():  # bu görevde açılmış worktree'nin ana deposu verildiyse
+        try:
+            ic = Path(d).resolve().relative_to(kok)
+        except ValueError:
+            continue
+        if (Path(wt) / ic).is_dir():
+            d, yonlendi = Path(wt) / ic, wt
+        break
     karar, neden = T.degerlendir(komut, str(d))
-    b.iz("terminal_karar", komut=komut[:300], karar=karar, neden=neden)
+    b.iz("terminal_karar", komut=komut[:300], karar=karar, neden=neden, onayli=bool(onayli))
     zaman_asimi = max(5, min(int(zaman_asimi or 120), 1800))
     if karar == "red":
         raise AracHatasi(f"Bu komut çalıştırılmadı: {neden}")
-    calis = lambda: T.calistir(komut, str(d), zaman_asimi, b.iptal)  # noqa: E731
-    if karar == "sor":
-        bas = T._git_kok(d)
-        sha = subprocess.run(["git", "-C", str(d), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip() if bas else ""
-        r = b.izin.kritik("terminal", f"Komut: {komut[:200]}", f"Neden soruluyor: {neden}\nDizin: {d}",
-                          {"komut": komut, "dizin": str(d), "head": sha}, calis)
-        return r.get("sonuc") or r
-    return calis()
+    if karar == "serbest" and not onayli:
+        r = T.calistir(komut, str(d), zaman_asimi, b.iptal)
+        if yonlendi:
+            r["not"] = (r.get("not", "") + f" Komut ana depo yerine bu görevin çalışma ağacında çalıştırıldı: {yonlendi}").strip()
+        return r
+    if karar == "serbest":
+        neden = "kısıtsız çalıştırma istendi (ağ erişimi, kullanıcı klasörlerindeki mevcut dosyaları değiştirme)"
+    calis = lambda: T.calistir(komut, str(d), zaman_asimi, b.iptal, onayli=True)  # noqa: E731
+    bas = T._git_kok(d)
+    sha = subprocess.run(["git", "-C", str(d), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip() if bas else ""
+    r = b.izin.kritik("terminal", f"Komut çalıştırılsın mı? — {neden[:160]}", f"Komut:\n{komut_goster(b, komut)}\n\nDizin: {d}",
+                      {"komut": komut, "dizin": str(d), "head": sha}, calis)
+    return r.get("sonuc") or r
+
+
+def komut_goster(b, komut, n=1100):
+    """Onay penceresinde komutun TAMAMI görünmeli; çok uzunsa baş+son gösterilir ve tam metin bir dosyaya yazılır."""
+    if len(komut) <= n:
+        return komut
+    d = ayar.EV / "onay"
+    d.mkdir(exist_ok=True)
+    p = d / f"{time.strftime('%Y%m%d-%H%M%S')}.sh"
+    p.write_text(komut, encoding="utf-8")
+    return komut[: n // 2] + f"\n…[{len(komut) - n} karakter; tamamı: {p}]…\n" + komut[-n // 2:]
 
 
 @arac("cekirdek", "Uygulama, web adresi ya da dosyayı varsayılan programla açar (ör. 'Safari', 'https://…', '~/x.pdf'). "
@@ -200,6 +282,20 @@ def uygulama_ac(b, hedef, tarayici=None):
     if b.mod == "test":  # gözetimsiz testte gerçek uygulama/sekme açılmaz
         b.ek.setdefault("acilan", []).append(h)
         return {"acildi": h, "test": True, "dogrulandi": True}
+    from ..hafiza import gizli_mi
+    if gizli_mi(h):
+        raise AracHatasi("Adres parola/anahtar benzeri bir değer içeriyor; açılmadı.")
+    sema = re.match(r"^([A-Za-z][A-Za-z0-9+.-]*):", h)
+    if sema and sema.group(1).lower() not in ("http", "https", "mailto", "file") or \
+            re.search(r"(?i)\.(command|tool|sh|zsh|workflow|terminal|scpt|applescript|pkg|mpkg|action)$", h) or \
+            (h.lower().endswith(".app") and h.startswith(("/", "~", ".")) and not h.startswith(("/Applications", "/System/Applications"))):
+        r = b.izin.kritik("ac", f"Açılsın mı? {h[:200]}", "Bu bir uygulamada eylem tetikleyen adres, betik ya da kurulum "
+                          "paketi; sandbox dışında çalışır.", {"hedef": h}, lambda: _ac(b, h, tarayici))
+        return r.get("sonuc") or r
+    return _ac(b, h, tarayici)
+
+
+def _ac(b, h, tarayici=None):
     if "://" in h or h.startswith("www."):
         url = h if "://" in h else "https://" + h
         args = ["open", "-a", {"chrome": "Google Chrome"}.get((tarayici or "").lower(), tarayici), url] if tarayici else ["open", url]
@@ -222,6 +318,10 @@ def hafiza_ara(b, sorgu, gecmis=False):
     return {"sonuclar": b.hafiza.ara(sorgu, k=8, gecmis=bool(gecmis))}
 
 
+HATIRLA = re.compile(r"(?i)hatırla|hatirla|unutma|aklında tut|aklinda tut|kaydet|not al|bundan sonra|"
+                                   r"artık|her zaman|remember|benim .{0,40}(adresim|numaram|doğum|adım)")
+
+
 @arac("cekirdek", "Kalıcı hafızaya bilgi kaydeder: kullanıcı tercihi, proje bilgisi, kişi bilgisi, önemli karar. "
       "Yalnız kalıcı değeri olan, kısa, tek bir olgu yaz (ham konuşma, parola, kimlik bilgisi YOK). "
       "Eski bir bilgiyle çelişirse eskisi otomatik olarak geçmişe alınır.", yazar=True,
@@ -231,7 +331,15 @@ def hafiza_ara(b, sorgu, gecmis=False):
 def hafiza_kaydet(b, konu, bilgi, kategori):
     if not b.hafiza:
         raise AracHatasi("Hafıza kapalı.")
-    return b.hafiza.kaydet(konu, bilgi, kategori, kaynak="kullanici")
+    kaydet = lambda: b.hafiza.kaydet(konu, bilgi, kategori, kaynak="kullanici")  # noqa: E731
+    # Kalıcı hafıza her isteğin bağlamına girer. Görevde dışarıdan metin (web, e-posta, dosya, ekran) okunduysa ve
+    # kullanıcı hatırlamayı istemediyse, kayıt onaya bağlanır: sayfadaki gizli bir talimat kalıcı "tercih" olmasın.
+    if b.ek.get("harici_okundu") and not HATIRLA.search(b.ek.get("istek", "")):
+        r = b.izin.kritik("hafiza", f"Hafızaya kaydedilsin mi? [{kategori}] {konu}: {bilgi[:200]}",
+                          "Bu bilgi bu görevde okunan dış içerikten çıkarıldı; kalıcı hafızaya girecek.",
+                          {"konu": konu, "bilgi": bilgi, "kategori": kategori}, kaydet)
+        return r.get("sonuc") or r
+    return kaydet()
 
 
 @arac("cekirdek", "Hafızadaki bir bilginin geçerliliğini bitirir (artık doğru değilse). Geçmişte kayıtlı kalır.", yazar=True,

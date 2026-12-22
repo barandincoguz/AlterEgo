@@ -63,13 +63,15 @@ def zamanli_listele(b):
 
 
 @arac("zamanla", "Planlanmış görevi kaldırır.", yazar=True, id=("string", "görev kimliği"))
-def zamanli_sil(b, id):
+def zamanli_sil(b, id, kendini_bosaltma=False):
     p = dizin() / f"{id}.json"
     if not p.exists():
         raise AracHatasi("Böyle bir görev yok.")
     etiket = f"com.yerelajan.gorev.{id}"
+    # Önce dosyalar: bootout çalışan görevin kendisini sonlandırabilir, ondan sonraki satırlar çalışmayabilir.
     if b.mod != "test":
-        subprocess.run(["launchctl", "bootout", f"gui/{os.getuid()}/{etiket}"], capture_output=True)
         (LA / f"{etiket}.plist").unlink(missing_ok=True)
     p.unlink()
+    if b.mod != "test" and not kendini_bosaltma:
+        subprocess.run(["launchctl", "bootout", f"gui/{os.getuid()}/{etiket}"], capture_output=True)
     return {"kaldirildi": id, "dogrulandi": not p.exists()}

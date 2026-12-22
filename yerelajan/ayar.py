@@ -1,6 +1,6 @@
 """Yollar, model adresi ve kullanıcı ayarları. Test modunda YERELAJAN_EV her şeyi ayrı bir klasöre taşır."""
 from pathlib import Path
-import json, os
+import json, os, re
 
 ROOT = Path(__file__).resolve().parents[1]
 HOME = Path.home()
@@ -24,7 +24,23 @@ SIRLAR = [
     HOME / "Library/Application Support/Bitwarden", HOME / "Library/Group Containers/2BUA8C4S2C.com.1password",
     HOME / "Library/Containers/com.apple.Safari/Data/Library/Cookies",
     V1 / "private", HOME / "YerelAjan-V2/private", EV / "gizli",
+    HOME / ".git-credentials", HOME / ".pypirc", HOME / ".kube", HOME / ".config/gcloud", HOME / ".password-store",
+    HOME / ".config/op", HOME / ".zsh_history", HOME / ".bash_history", HOME / ".zsh_sessions",
+    HOME / "Library/Application Support/1Password", HOME / "Library/Safari",
 ]
+# Tarayıcı profillerindeki çerez/parola veritabanları (her profil: Default, Profile 1, …).
+# Dosya ADINA göre (üst klasör yeniden adlandırılsa da eşleşir; APFS büyük/küçük harf duyarsız, çekirdek gerçek adı görür)
+SIR_DESEN = [
+    r"/(Cookies|Login Data|Login Data For Account|Web Data|Local State)(-journal|-wal|-shm)?$",
+    r"/(cookies\.sqlite|logins\.json|key[34]\.db|signons\.sqlite|cert9\.db)(-wal|-shm)?$",
+    r"/Library/Application Support/(Google/Chrome[^/]*|BraveSoftware/Brave-Browser[^/]*|Microsoft Edge[^/]*|Arc/User Data|"
+    r"Vivaldi|Chromium|com\.operasoftware\.Opera)/[^/]+/(Network/)?(Cookies|Login Data|Login Data For Account|Web Data)",
+    r"/Library/Application Support/(Google/Chrome[^/]*|BraveSoftware/Brave-Browser[^/]*|Microsoft Edge[^/]*|Arc/User Data)/Local State",
+    r"/Library/Application Support/Firefox/Profiles/",
+]
+TARAYICI_KOKLERI = [HOME / "Library/Application Support" / x for x in (
+    "Google", "Google/Chrome", "BraveSoftware", "BraveSoftware/Brave-Browser", "Microsoft Edge", "Arc", "Arc/User Data",
+    "Vivaldi", "Chromium", "com.operasoftware.Opera", "Firefox", "Firefox/Profiles")]
 # Bu klasörlerde terminalden dosya silme/yeniden adlandırma çekirdek düzeyinde engellenir;
 # silme yalnız onaylı `dosya_sil` (Çöp'e taşıma) ile yapılır.
 KORUNAN = [HOME / d for d in ("Documents", "Desktop", "Downloads", "Pictures", "Movies", "Music",
@@ -48,11 +64,54 @@ def ayarlar() -> dict:
 
 
 def sir_mi(p) -> bool:
+    """Sır/kimlik bilgisi konumu mu? APFS büyük/küçük harf duyarsız: ~/.SSH de ~/.ssh'tir."""
     try:
-        r = Path(p).expanduser().resolve()
+        r = str(Path(p).expanduser().resolve()).casefold()
     except Exception:
         return False
-    return any(r == s or s in r.parents for s in (x.resolve() if x.exists() else x for x in SIRLAR))
+    for x in SIRLAR:
+        s = str(x.resolve() if x.exists() else x).casefold()
+        if r == s or r.startswith(s + "/"):
+            return True
+    return any(re.search(d, r, re.I) for d in SIR_DESEN)
+
+
+# Ajanın kendi kodu, ayarları, defteri, yedekleri: terminal/python asla yazamaz (onaylı komut dahil).
+DAIMA_KORUNAN = [ROOT, EV / "ayar.json", EV / "eylemler.db", EV / "hafiza.db", EV / "iz", EV / "gizli", EV / "yedek",
+                 EV / "zamanli", EV / "calisma_alanlari.json", EV / "freefall", HOME / ".local/bin"]
+
+
+def kullanici_alanlari():
+    """Kişisel içerik: ana klasördeki noktasız her şey (Library hariç), uygulama verileri, harici diskler. Onaysız terminal
+    komutları burada yeni dosya oluşturabilir ama mevcut dosyayı değiştiremez, silemez, üzerine taşıyamaz."""
+    out = []
+    try:
+        out = [p for p in HOME.iterdir() if not p.name.startswith(".") and p.name != "Library"]
+    except OSError:
+        pass
+    out += [HOME / "Library" / d for d in ("Mobile Documents", "Mail", "Messages", "Group Containers", "Containers",
+                                            "Application Support", "Safari", "Calendars", "Accounts", "Notes")]
+    return out + [Path("/Volumes")]
+
+
+def kalicilik():
+    """Oturum açılışında/komut öncesi çalışan yerler: onaysız komut yazamaz (kalıcı arka kapı olmasın)."""
+    adaylar = [HOME / x for x in ("Library/LaunchAgents", ".zshrc", ".zprofile", ".zshenv", ".zlogin", ".zlogout", ".bashrc",
+                                  ".bash_profile", ".profile", ".config/fish", ".gitconfig", ".config/git", ".ssh",
+                                  ".local/bin", ".config/zsh", ".claude", ".oh-my-zsh", ".cargo/bin", ".npmrc", ".vimrc",
+                                  ".config/nvim", ".tmux.conf", ".bun/bin", "go/bin", ".hammerspoon", ".config/direnv",
+                                  ".envrc", ".curlrc", ".wgetrc", ".netrc", ".config/pip", ".pip", ".config/yt-dlp", ".yt-dlp",
+                                  "yt-dlp.conf", ".config/wget", ".docker", ".condarc")] + [Path(x) for x in ("/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin")]
+    out = []
+    for p in adaylar:
+        out.append(p)
+        try:
+            r = p.resolve()
+            if r != p:
+                out.append(r)
+        except OSError:
+            pass
+    return out
 
 
 EV.mkdir(parents=True, exist_ok=True)

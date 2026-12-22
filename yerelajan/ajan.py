@@ -84,10 +84,15 @@ class Ajan:
 
     def calistir(self, istek):
         t0 = time.time()
-        self.iptal.clear()
+        # Her görevin kendi iptal olayı: Ctrl-C ile bırakılan eski görev, yenisi başlarken iptalini kaybetmez.
+        iptal = threading.Event()
+        self.iptal = iptal
+        self.llm.iptal.clear()
+        self.ek["istek"] = istek
+        self.ek["harici_okundu"] = False
         self.izin.iz = self._iz
         b = Baglam(izin=self.izin, llm=self.llm, hafiza=self.hafiza, mod=self.mod, dizin=self.dizin, iz=self._iz,
-                   durum=self.ui.durum, iptal=self.iptal, gruplar=A.sec(istek, self.oturum_gruplar), ek=self.ek)
+                   durum=self.ui.durum, iptal=iptal, gruplar=A.sec(istek, self.oturum_gruplar), ek=self.ek)
         profil = profil_sec(istek)
         self._iz("istek", uzunluk=len(istek), profil=profil, gruplar=sorted(b.gruplar))
         mesajlar = [{"role": "system", "content": SISTEM}] + self.gecmis[-12:] + [
@@ -96,7 +101,7 @@ class Ajan:
         bitis = "tamam"
         try:
             for adim in range(1, 26):
-                if self.iptal.is_set():
+                if iptal.is_set():
                     bitis = "iptal"
                     break
                 if time.time() - t0 > 600:
@@ -105,15 +110,21 @@ class Ajan:
                 semalar = A.semalar(b.gruplar, G.semalar() if "google" in b.gruplar else ())
                 self._bagami_kis(mesajlar)
                 self.ui.dusunuyor(profil)
-                y = self.llm.sohbet(mesajlar, semalar, profil, akis=self.ui.akis)
+                try:
+                    y = self.llm.sohbet(mesajlar, semalar, profil, akis=self.ui.akis, iptal=iptal)
+                except LLMHatasi as e:
+                    if "oMLX 400" not in str(e) and "oMLX 413" not in str(e):
+                        raise
+                    self._bagami_kis(mesajlar, zorla=True)  # büyük olasılıkla bağlam sınırı: sert kısalt, bir kez daha dene
+                    y = self.llm.sohbet(mesajlar, semalar, profil, akis=self.ui.akis, iptal=iptal)
                 self._iz("model", adim=adim, profil=profil, **{k: y["kullanim"].get(k) for k in ("prompt_tokens", "completion_tokens", "sure")},
                          onbellek=(y["kullanim"].get("prompt_tokens_details") or {}).get("cached_tokens"), cagrilar=[c["ad"] for c in y["cagrilar"]],
                          decode=y["kullanim"].get("generation_tokens_per_second"), ttft=y["kullanim"].get("time_to_first_token"))
                 self._son_prompt = y["kullanim"].get("prompt_tokens") or 0
                 if not y["cagrilar"]:
                     yanit = y["icerik"]
-                    if not yanit and y["bitis"] == "length":
-                        yanit = "(yanıt sınıra takıldı)"
+                    if y["bitis"] == "length":
+                        yanit = (yanit + "\n" if yanit else "") + "ⓘ (yanıt uzunluk sınırına takıldı; eksik olabilir)"
                     break
                 mesajlar.append({"role": "assistant", "content": y["icerik"] or None, "tool_calls": [
                     {"id": c["id"], "type": "function", "function": {"name": c["ad"], "arguments": c["arguman"] or "{}"}}
@@ -134,11 +145,11 @@ class Ajan:
                     break
             else:
                 bitis = "adim_siniri"
-            if bitis != "tamam" and not self.iptal.is_set():
+            if bitis != "tamam" and not iptal.is_set():
                 mesajlar.append({"role": "user", "content": "[sistem] Durma noktası (" + bitis + "). Araç kullanmadan, kullanıcıya "
                                  "dürüstçe: ne yapıldı, ne yapılamadı, neden ve sıradaki adım ne — kısaca yaz."})
                 self.ui.dusunuyor("genel")
-                yanit = self.llm.sohbet(mesajlar, None, "genel", akis=self.ui.akis, max_tokens=800)["icerik"]
+                yanit = self.llm.sohbet(mesajlar, None, "genel", akis=self.ui.akis, max_tokens=800, iptal=iptal)["icerik"]
         except Iptal:
             bitis = "iptal"
         except LLMHatasi as e:
@@ -201,12 +212,18 @@ class Ajan:
         self.ui.arac(ad, args)
         t = time.time()
         try:
-            if self.iptal.is_set():
+            if b.iptal.is_set():
                 raise Iptal()
             sonuc = G.calistir(b, ad, args) if google else arac.fn(b, **args)
             ok = True
             if isinstance(sonuc, dict) and sonuc.get("durum") in ("reddedildi", "durduruldu", "belirsiz"):
                 ok = sonuc["durum"] == "reddedildi"  # ret bir hata değildir; model başka yol aramamalı
+            if isinstance(sonuc, dict) and "ekran_sonucu" in sonuc:  # ekranda yarım/başarısız iş başarı sayılmaz
+                ok = sonuc["ekran_sonucu"] in ("done", "onay_verilmedi")
+                if sonuc["ekran_sonucu"] == "onay_verilmedi":
+                    sonuc["durum"] = "reddedildi"
+            if ad not in ("araclari_yukle", "hafiza_kaydet", "hafiza_unut", "zamanli_listele", "google_durum"):
+                b.ek["harici_okundu"] = True  # bu görevde dışarıdan metin (web, e-posta, dosya, ekran) girdi
         except Iptal:
             raise
         except AracHatasi as e:
@@ -232,16 +249,25 @@ class Ajan:
         self._iz("arac", **{k: v for k, v in e.items() if k != "ozet"})
         return sonuc, ok
 
-    def _bagami_kis(self, mesajlar):
-        """Bağlam 32K'ya yaklaşınca eski araç çıktılarını kısalt (son 3 araç çıktısı korunur)."""
+    def _bagami_kis(self, mesajlar, zorla=False):
+        """Bağlam 32K'ya yaklaşınca eski araç çıktılarını, eski yanıtları ve uzun araç argümanlarını kısalt (son 3 araç
+        çıktısı korunur). `zorla`: sunucu bağlamı reddettiyse son çıktılar dahil sert kısaltma."""
         tahmin = getattr(self, "_son_prompt", 0) + sum(len(m.get("content") or "") for m in mesajlar[-4:]) // 3
-        if tahmin < OZET_ESIK:
+        if tahmin < OZET_ESIK and not zorla:
             return
         araclar = [m for m in mesajlar if m["role"] == "tool"]
-        for m in araclar[:-3]:
-            if len(m["content"]) > 400:
-                m["content"] = m["content"][:350] + " …[bağlam için kısaltıldı; gerekirse aracı yeniden çağır]"
-        self._iz("baglam_kisaltma", tahmin=tahmin)
+        for m in (araclar if zorla else araclar[:-3]):
+            sinir = 1500 if zorla and m in araclar[-3:] else 400
+            if len(m["content"]) > sinir:
+                m["content"] = m["content"][:sinir - 50] + " …[bağlam için kısaltıldı; gerekirse aracı yeniden çağır]"
+        for m in mesajlar[1:-1]:
+            if m["role"] in ("user", "assistant") and isinstance(m.get("content"), str) and len(m["content"]) > 2500:
+                m["content"] = m["content"][:2000] + " …[kısaltıldı]"
+            for tc in m.get("tool_calls") or []:
+                f = tc["function"]
+                if len(f["arguments"]) > 3000:
+                    f["arguments"] = json.dumps({"_kisaltildi": f["arguments"][:1500]}, ensure_ascii=False)
+        self._iz("baglam_kisaltma", tahmin=tahmin, zorla=zorla)
 
     @staticmethod
     def _dipnot(eylemler, yanit):

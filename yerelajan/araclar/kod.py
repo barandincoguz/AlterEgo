@@ -2,6 +2,7 @@
 import re, subprocess
 from pathlib import Path
 from . import arac
+from .. import ayar
 from .cekirdek import yol as _yol
 from ..baglam import AracHatasi
 
@@ -11,6 +12,20 @@ def git(d, *a, zaman=60):
     if r.returncode != 0:
         raise AracHatasi("git " + " ".join(a[:2]) + ": " + (r.stderr or r.stdout).strip()[:300])
     return r.stdout.strip()
+
+
+def kaydet_calisma_alani(yol):
+    """Terminal çekirdeği mevcut dosyalara yalnız bu kayıttaki worktree'lerde yazma izni verir. Kayıt ajanın korunan
+    klasöründe: terminal komutu kendine izin yazamaz (git init + ajan/ dalı hilesi işe yaramaz)."""
+    import json
+    p = ayar.EV / "calisma_alanlari.json"
+    try:
+        kayit = json.loads(p.read_text())
+    except Exception:
+        kayit = []
+    r = str(Path(yol).resolve())
+    if r not in kayit:
+        p.write_text(json.dumps(kayit + [r], ensure_ascii=False, indent=1))
 
 
 @arac("kod", "Bir git deposunda kod değişikliği için ayrı dal ve worktree açar (ana çalışma kopyasına dokunulmaz). "
@@ -23,10 +38,15 @@ def kod_calisma_alani(b, depo, ad):
     dal = f"ajan/{s}"
     hedef = kok.parent / f"{kok.name}-ajan-{s}"
     if hedef.exists():
+        kaydet_calisma_alani(hedef)
+        b.dizin = hedef
+        b.ek.setdefault("worktreeler", {})[str(kok.resolve())] = str(Path(hedef).resolve())
         return {"worktree": str(hedef), "dal": git(hedef, "branch", "--show-current"), "not": "zaten vardı", "dogrulandi": True}
     mevcut = git(kok, "branch", "--list", dal)
     git(kok, "worktree", "add", *([str(hedef), dal] if mevcut else ["-b", dal, str(hedef)]))
+    kaydet_calisma_alani(hedef)
     b.dizin = hedef
+    b.ek.setdefault("worktreeler", {})[str(kok.resolve())] = str(Path(hedef).resolve())
     return {"worktree": str(hedef), "dal": dal, "temel": git(kok, "rev-parse", "--short", "HEAD"),
             "kirli_ana_kopya": bool(git(kok, "status", "--porcelain")), "dogrulandi": hedef.exists(),
             "sonraki": "Değişiklikleri bu klasörde yap; terminal dizin=worktree ile test et; git add/commit bu dalda serbest."}

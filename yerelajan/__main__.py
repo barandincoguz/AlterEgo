@@ -3,6 +3,10 @@ import argparse, json, os, signal, subprocess, sys, threading, time
 from pathlib import Path
 from . import ayar
 
+# launchd ve Raycast asgari PATH verir: Homebrew araçları (ffmpeg, yt-dlp, gh…) bulunabilsin.
+os.environ["PATH"] = ":".join(x for x in dict.fromkeys(os.environ.get("PATH", "").split(":") + [
+    "/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"]) if x)
+
 DIM, KALIN, SARI, YESIL, KIRMIZI, SIFIR = "\033[2m", "\033[1m", "\033[33m", "\033[32m", "\033[31m", "\033[0m"
 
 
@@ -86,8 +90,11 @@ def oturum_yukle(a):
 
 
 def oturum_kaydet(a):
-    (ayar.EV / "oturum.json").write_text(json.dumps({"zaman": time.time(), "gecmis": a.gecmis[-12:],
-                                                      "gruplar": sorted(a.oturum_gruplar)}, ensure_ascii=False))
+    p = ayar.EV / "oturum.json"
+    gecici = p.with_suffix(f".{os.getpid()}.tmp")
+    gecici.write_text(json.dumps({"zaman": time.time(), "gecmis": a.gecmis[-12:], "gruplar": sorted(a.oturum_gruplar)},
+                                 ensure_ascii=False))
+    os.replace(gecici, p)  # atomik: aynı anda çalışan iki `ajan` yarım dosya bırakmaz
 
 
 def calistir_kesilebilir(a, istek):
@@ -100,9 +107,13 @@ def calistir_kesilebilir(a, istek):
             t.join(0.2)
     except KeyboardInterrupt:
         a.iptal.set()
-        a.llm.iptal.set()
         print("\n⏹ durduruluyor…", flush=True)
-        t.join(15)
+        try:
+            t0 = time.time()
+            while t.is_alive() and time.time() - t0 < 60:
+                t.join(0.2)
+        except KeyboardInterrupt:
+            print("⏹ beklemeden bırakıldı (arka plandaki adım kendi iptaliyle duracak)", flush=True)
     return sonuc
 
 
@@ -148,24 +159,37 @@ def zamanli(gid):
     from .izin import PencereSorucu
     from .araclar.mac import osa
     k = json.loads((ayar.EV / "zamanli" / f"{gid}.json").read_text())
-    ui = ToplaUI()
-    a = kur_ajan("zamanli", ui, PencereSorucu(sure=120))
-    s = a.calistir(k["istek"])
-    a.bekle()
+    if k.get("tarih"):  # tek seferlik: önce kaydı kaldır (launchd bootout bu süreci sonlandırabilir; yıl sonra yeniden tetiklenmesin)
+        from .araclar.zamanla import zamanli_sil
+        from .baglam import Baglam
+        try:
+            zamanli_sil(Baglam(izin=None, llm=None), gid, kendini_bosaltma=True)
+        except Exception:
+            pass
+    s = {"yanit": "", "durum": "hata"}
+    try:
+        ui = ToplaUI()
+        a = kur_ajan("zamanli", ui, PencereSorucu(sure=120))
+        s = a.calistir(k["istek"])
+        a.bekle()
+    except Exception as e:
+        s = {"yanit": f"Planlı görev çalışırken hata: {type(e).__name__}: {str(e)[:300]}", "durum": "hata"}
     d = ayar.EV / "sonuclar"
     d.mkdir(exist_ok=True)
     yol = d / f"{time.strftime('%Y%m%d-%H%M')}-{gid}.md"
     yol.write_text(f"# {k['istek']}\n\n{s['yanit']}\n", encoding="utf-8")
     try:
         osa('on run argv\ndisplay notification (item 2 of argv) with title (item 1 of argv)\nend run',
-            "Yerel Ajan · planlı görev", (s["yanit"] or "")[:200])
+            "Yerel Ajan · planlı görev" + ("" if s["durum"] == "tamam" else " (tamamlanamadı)"), (s["yanit"] or "")[:200])
     except Exception:
         pass
     if k.get("tarih"):
-        from .araclar.zamanla import zamanli_sil
-        from .baglam import Baglam
-        zamanli_sil(Baglam(izin=None, llm=None), gid)
-    return 0
+        try:
+            import subprocess
+            subprocess.run(["launchctl", "bootout", f"gui/{os.getuid()}/com.yerelajan.gorev.{gid}"], capture_output=True)
+        except Exception:
+            pass
+    return 0 if s["durum"] == "tamam" else 1
 
 
 def durum():

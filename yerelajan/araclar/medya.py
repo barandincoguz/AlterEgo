@@ -5,6 +5,7 @@ from . import arac
 from .cekirdek import yol as _yol
 from .. import ayar
 from ..baglam import AracHatasi
+from ..izin import harici
 
 
 @arac("medya", "Ses/video dosyasını yerel Whisper (large-v3-turbo) ile yazıya döker; tam metni dosya yanına .txt olarak da kaydeder.",
@@ -41,8 +42,9 @@ def medya_donustur(b, girdi, cikti, secenekler=""):
         raise AracHatasi(f"Çıktı zaten var: {c}")
     import shlex
     ek = shlex.split(secenekler or "")
-    if any(x in ("-y", "-f") or x.startswith(("http", "concat:", "pipe:")) for x in ek):
-        raise AracHatasi("Bu seçenekler kullanılamaz (-y, -f, URL/pipe).")
+    if any(x in ("-y", "-f", "-i", "-attach", "-dump_attachment") or "://" in x or
+           re.search(r"(?i)^(concat|pipe|file|tcp|udp|rtmp|ftp|http|data):|textfile=|movie=|amovie=|sendcmd|zmq", x) for x in ek):
+        raise AracHatasi("Bu seçenekler kullanılamaz (-y, -f, -i, ek dosya/ağ çıktısı, dosya okuyan süzgeç).")
     c.parent.mkdir(parents=True, exist_ok=True)
     b.durum("🎬 ffmpeg çalışıyor…")
     r = subprocess.run(["ffmpeg", "-nostdin", "-n", "-i", str(g), *ek, str(c)], capture_output=True, timeout=3600)
@@ -87,4 +89,4 @@ def youtube_transkript(b, url, dil="tr"):
     metin = " ".join(satirlar)
     return {"baslik": info.get("title"), "kanal": info.get("channel"), "sure_sn": info.get("duration"),
             "dil": vtt[0].suffixes[-2].strip(".") if len(vtt[0].suffixes) > 1 else None,
-            "metin": f"<harici_icerik kaynak=\"youtube\">\n{metin[:14000]}\n</harici_icerik>"}
+            "metin": harici("youtube", metin, 14000)}

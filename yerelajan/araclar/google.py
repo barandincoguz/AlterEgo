@@ -9,7 +9,7 @@ import json, re, time
 from . import arac
 from .. import ayar
 from ..baglam import AracHatasi
-from ..izin import BelirsizSonuc
+from ..izin import BelirsizSonuc, harici
 
 SERVIS = "YerelAjan.V3"
 URUNLER = {
@@ -29,6 +29,39 @@ SERBEST = re.compile(r"^(get|list|search|read|download|suggest|query|find|export
                      r"create_label|label_|unlabel_|update_message_labels|create_file|copy_file|update_doc|"
                      r"append|update_values|batch_update|create_spreadsheet|create_document|get_)")
 SOR = re.compile(r"(send|forward|reply|share|delete|trash|spam|respond|remove|permission|publish|invite|move_to)")
+SALT_OKUMA = {"get_file_permissions", "list_shared_drives", "get_shared_drive_metadata", "list_file_revisions",
+              "list_labels", "list_calendars", "untrash_message", "untrash_thread", "unmark_message_spam",
+              "unmark_thread_spam"}
+OKUMA = re.compile(r"^(get|list|search|read|download|suggest|query|find|export)")
+EPOSTA = re.compile(r"[^@\s\"'<>,;]+@[^@\s\"'<>,;]+\.[A-Za-z]{2,}")
+ONCELIKLI = ("to", "cc", "bcc", "recipients", "recipient", "attendees", "emailAddress", "email", "role", "type",
+             "calendarId", "sendUpdates", "fileId", "threadId", "messageId", "draftId", "eventId", "subject", "summary",
+             "start", "end", "addLabelIds", "removeLabelIds", "labelIds")
+
+
+def _degerler(v, anahtar=""):
+    """İç içe argümanlardaki (anahtar, değer) çiftleri."""
+    if isinstance(v, dict):
+        for k, x in v.items():
+            yield from _degerler(x, k)
+    elif isinstance(v, (list, tuple)):
+        for x in v:
+            yield from _degerler(x, anahtar)
+    else:
+        yield anahtar, v
+
+
+def onay_metni(args, n=1300):
+    """Önce alıcı/katılımcı/kimlik gibi kritik alanlar, sonra kalanlar (her biri kısaltılmış): uzun bir gövde alıcıyı
+    pencerenin dışına itemesin."""
+    satir, kalan = [], []
+    for k in ONCELIKLI:
+        if k in args:
+            satir.append(f"{k}: {json.dumps(args[k], ensure_ascii=False)[:300]}")
+    for k, v in args.items():
+        if k not in ONCELIKLI:
+            kalan.append(f"{k}: {json.dumps(v, ensure_ascii=False)[:200]}")
+    return "\n".join(satir + kalan)[:n]
 _istemciler: dict = {}
 
 
@@ -123,14 +156,22 @@ def semalar():
 def politika(mcp_adi, args):
     """Dönüş: (onay_gerekli, neden)."""
     n = mcp_adi.lower()
+    if n in SALT_OKUMA:
+        return False, ""
+    etiketler = " ".join(str(v).upper() for k, v in _degerler(args) if "label" in k.lower())
+    if ("label" in n) and re.search(r"\b(TRASH|SPAM)\b", etiketler):
+        return True, "etiketle Çöp'e/spama taşıma"
     if n in ("create_event", "insert_event", "quick_add_event"):
-        katilimci = args.get("attendees") or args.get("attendee_emails") or args.get("guests")
-        if katilimci:
-            return True, "etkinliğe davetli ekleniyor (davet e-postası gider)"
-        if args.get("calendar_id") or args.get("calendarId"):
-            cid = args.get("calendar_id") or args.get("calendarId")
-            if cid not in ("primary",):
-                return True, f"başka bir takvime ekleniyor: {cid}"
+        cid = args.get("calendar_id") or args.get("calendarId")
+        for k, v in _degerler(args):
+            if k in ("calendar_id", "calendarId", "organizer", "creator"):
+                continue
+            if re.search(r"(?i)attendee|guest|invite|katilimci|resource", k) or (isinstance(v, str) and EPOSTA.search(v)):
+                return True, "etkinliğe davetli ekleniyor (davet e-postası gider)"
+        if str(args.get("sendUpdates") or args.get("send_updates") or "none").lower() not in ("none", "false", ""):
+            return True, "katılımcılara bildirim gönderiliyor"
+        if cid and cid not in ("primary",):
+            return True, f"başka bir takvime ekleniyor: {str(cid)[:80]}"
         return False, ""
     if n in ("update_event", "patch_event", "move_event"):
         return True, "mevcut etkinlik değişiyor (katılımcılara bildirim gidebilir)"
@@ -141,25 +182,41 @@ def politika(mcp_adi, args):
     return True, "tanınmayan Google aracı (varsayılan: sor)"
 
 
+def _belirsiz_mi(e):
+    """İstek gitmiş olabilir mi? Bağlantı hiç kurulamadıysa (ConnectError) hayır; okuma/yazma sırasında kopma, zaman
+    aşımı, ağ geçidi hataları (502/504) ve yanıtsız MCP çağrısı evet."""
+    import httpx
+    from ..mcp_istemci import MCPHatasi
+    if isinstance(e, (httpx.ConnectError, httpx.ConnectTimeout)):
+        return False
+    if isinstance(e, (httpx.TimeoutException, httpx.RemoteProtocolError, httpx.ReadError, httpx.WriteError,
+                      httpx.NetworkError)):
+        return True
+    return isinstance(e, MCPHatasi) and bool(re.search(r"HTTP (502|504)|yanıt yok", str(e)))
+
+
 def calistir(b, ad, args):
     a = araclar()
     if ad not in a:
         raise AracHatasi("Bilinmeyen Google aracı")
     urun, mcp_adi, _, _ = a[ad]
     onay, neden = politika(mcp_adi, args)
-    ozet = json.dumps(args, ensure_ascii=False)
-    if not onay:
-        return {"sonuc": istemci(urun).cagir(mcp_adi, args), "dogrulandi": True}
+    if not onay and (OKUMA.match(mcp_adi.lower()) or mcp_adi.lower() in SALT_OKUMA):
+        b.ek["harici_okundu"] = True
+        sonuc = istemci(urun).cagir(mcp_adi, args)
+        return {"sonuc": harici(f"google:{mcp_adi}", json.dumps(sonuc, ensure_ascii=False, default=str), 30000)}
 
     def yap():
         try:
             return istemci(urun).cagir(mcp_adi, args)
         except Exception as e:
-            import httpx
-            if isinstance(e, (httpx.TimeoutException, httpx.RemoteProtocolError)):
-                raise BelirsizSonuc(f"{type(e).__name__}: istek gitmiş olabilir")
+            if _belirsiz_mi(e):
+                raise BelirsizSonuc(f"{type(e).__name__}: istek gitmiş olabilir") from e
             raise
-    r = b.izin.kritik(f"google:{mcp_adi}", f"Google {urun}: {mcp_adi} — {neden}", ozet[:1400], {"arac": mcp_adi, "args": args}, yap)
+    # Serbest yazma işlemleri de defterden geçer: sonucu belirsiz kalan bir taslak/etkinlik körlemesine yeniden
+    # oluşturulmaz; aynı işlem kısa süre içinde ikinci kez istenirse sorulur.
+    r = b.izin.kritik(f"google:{mcp_adi}", f"Google {urun}: {mcp_adi}" + (f" — {neden}" if neden else ""),
+                      onay_metni(args), {"arac": mcp_adi, "args": args}, yap, onay_gerekli=onay)
     if r["durum"] == "tamam":
         return {"sonuc": r["sonuc"], "dogrulandi": True}
     return r
