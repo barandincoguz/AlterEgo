@@ -528,3 +528,89 @@ struct StderrLogTests {
         #expect(perms == 0o600)
     }
 }
+
+@Suite("Archive integration")
+struct ArchiveStoreTests {
+    private func makeStore(_ dir: URL) async -> (SessionStore, MockStdioTransport, ConversationArchive) {
+        let mock = MockStdioTransport()
+        let archive = ConversationArchive(directory: dir)
+        let store = await MainActor.run { SessionStore(transportFactory: { mock }, archive: archive) }
+        await store.connect()
+        await mock.emit(.event(.gecmis(istek: "init-1", veriler: [], ozel: false)))
+        let ready = await waitUntil { store.connectionState.isReady }
+        #expect(ready)
+        return (store, mock, archive)
+    }
+
+    @Test("Result event archives the turn; sensitive turn is redacted on disk but kept in memory")
+    func sonucArchivesTurn() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ya-st-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let (store, mock, archive) = await makeStore(dir)
+        _ = await store.sendMessage("Gizli sorgu")
+        guard case .sohbet(let reqID, _) = await mock.recordedCommands().last else {
+            Issue.record("Expected sohbet")
+            return
+        }
+        await mock.emit(.event(.basladi(istek: reqID)))
+        await mock.emit(.event(.sonuc(istek: reqID, gorev: "g", durum: "yanit", yanit: "Gizli yanıt", kanit: nil, sure: 1, ekranSonucu: nil, hassas: true)))
+        let saved = await waitUntil { !archive.list().isEmpty }
+        #expect(saved)
+        let id = await MainActor.run { store.currentConversationID }
+        let stored = try #require(archive.load(id: id))
+        #expect(stored.turns.count == 1 && stored.turns[0].hassas && stored.title == "Sohbet")
+        #expect(await MainActor.run { store.turns.last?.finalResponse } == "Gizli yanıt")
+    }
+
+    @Test func openConversationSendsLast12NonSensitive() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ya-st-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let (store, mock, archive) = await makeStore(dir)
+        let turns = (0..<15).map { StoredTurn(prompt: "soru \($0)", answer: "yanıt \($0)", hassas: $0 == 3 || $0 == 9) }
+        let conv = StoredConversation(turns: turns)
+        try archive.save(conv)
+        await store.openConversation(id: conv.id)
+        let cmds = await mock.recordedCommands()
+        guard let yeniIdx = cmds.lastIndex(where: { if case .yeni = $0 { return true }; return false }),
+              case .gecmisYukle(_, let sent) = cmds.last else {
+            Issue.record("Expected yeni + gecmis_yukle")
+            return
+        }
+        #expect(yeniIdx == cmds.count - 2)
+        #expect(sent.count == 12)
+        #expect(!sent.contains { $0.kullanici.contains("hassas tur") || $0.asistan.contains("hassas tur") })
+        #expect(sent.last?.kullanici == "soru 14")
+        #expect(sent.first?.kullanici == "soru 1")
+        #expect(await MainActor.run { store.turns.count } == 15)
+        #expect(await MainActor.run { store.currentConversationID } == conv.id)
+    }
+
+    @Test func openConversationRefusedWhileBusy() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ya-st-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let (store, mock, archive) = await makeStore(dir)
+        let conv = StoredConversation(turns: [StoredTurn(prompt: "a", answer: "b")])
+        try archive.save(conv)
+        _ = await store.sendMessage("görev")
+        let before = await mock.recordedCommands().count
+        await store.openConversation(id: conv.id)
+        #expect(await mock.recordedCommands().count == before)
+        #expect(await MainActor.run { store.statusNotice } != nil)
+    }
+}
+
+@Suite("Today codec")
+struct TodayCodecTests {
+    @Test func decodesSectionsAndSensitiveFlag() {
+        let line = Data("""
+        {"tur":"bugun","istek":"b1","takvim":{"durum":"tamam","etkinlikler":[{"saat":"09:00","baslik":"Plan","yer":""}]},\
+        "posta":{"durum":"kapali"},"hatirlatici":{"durum":"hata"}}
+        """.utf8)
+        #expect(StdioDecoder.decode(lineData: line) == .event(.bugun(istek: "b1", ozet: TodaySummary(
+            takvim: .ok([CalendarEventItem(saat: "09:00", baslik: "Plan", yer: "")]), posta: .closed, hatirlatici: .error))))
+        let sonuc = Data("{\"tur\":\"sonuc\",\"istek\":\"r\",\"durum\":\"yanit\",\"hassas\":true}".utf8)
+        #expect(StdioDecoder.decode(lineData: sonuc) == .event(.sonuc(istek: "r", gorev: nil, durum: "yanit", yanit: "", kanit: nil, sure: nil, ekranSonucu: nil, hassas: true)))
+        let eski = Data("{\"tur\":\"sonuc\",\"istek\":\"r\",\"durum\":\"yanit\"}".utf8)
+        #expect(StdioDecoder.decode(lineData: eski) == .event(.sonuc(istek: "r", gorev: nil, durum: "yanit", yanit: "", kanit: nil, sure: nil, ekranSonucu: nil)))
+    }
+}

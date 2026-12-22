@@ -3,6 +3,7 @@ import SwiftUI
 import YerelAjanCore
 
 enum SidebarSection: String, Hashable, Identifiable {
+    case today
     case chat
     case memory
 
@@ -10,6 +11,7 @@ enum SidebarSection: String, Hashable, Identifiable {
 
     var titleTR: String {
         switch self {
+        case .today: return "Bugün"
         case .chat: return "Sohbet"
         case .memory: return "Hafıza"
         }
@@ -17,6 +19,7 @@ enum SidebarSection: String, Hashable, Identifiable {
 
     var symbolName: String {
         switch self {
+        case .today: return "sun.max"
         case .chat: return "bubble.left"
         case .memory: return "books.vertical"
         }
@@ -188,7 +191,7 @@ struct YerelAjanApp: App {
     @NSApplicationDelegateAdaptor(AppLifecycleDelegate.self) private var delegate
     private let store = AppModel.store
     @Environment(\.openWindow) private var openWindow
-    @ViewState private var selectedSection: SidebarSection = .chat
+    @ViewState private var selectedSection: SidebarSection = .today
     @ViewState private var draftInput: String
 
     init() {
@@ -233,15 +236,20 @@ struct YerelAjanApp: App {
 
                 Divider()
 
+                Button("Bugün") {
+                    selectedSection = .today
+                }
+                .keyboardShortcut("1", modifiers: .command)
+
                 Button("Sohbet") {
                     selectedSection = .chat
                 }
-                .keyboardShortcut("1", modifiers: .command)
+                .keyboardShortcut("2", modifiers: .command)
 
                 Button("Hafıza") {
                     selectedSection = .memory
                 }
-                .keyboardShortcut("2", modifiers: .command)
+                .keyboardShortcut("3", modifiers: .command)
 
                 Divider()
 

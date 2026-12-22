@@ -1,0 +1,78 @@
+"""'Bugün' özeti: LLM yok; takvim, önemli posta ve hatırlatıcılar doğrudan okunur. Her bölüm kendi hatasını taşır."""
+from datetime import datetime, timedelta
+
+from .araclar import google, mac
+
+_SORGU = "is:unread is:important newer_than:2d"
+
+
+def _liste(veri, *anahtarlar):
+    if isinstance(veri, list):
+        return veri
+    if isinstance(veri, dict):
+        for k in anahtarlar:
+            if isinstance(veri.get(k), list):
+                return veri[k]
+    return []
+
+
+def _kisa(v, n=200):
+    return str(v or "").strip()[:n]
+
+
+def _saat(v):
+    if isinstance(v, dict):
+        if v.get("dateTime"):
+            v = v["dateTime"]
+        elif v.get("date"):
+            return "Tüm gün"
+    v = str(v or "")
+    try:
+        return datetime.fromisoformat(v.replace("Z", "+00:00")).strftime("%H:%M")
+    except ValueError:
+        return v[:16]
+
+
+def _takvim():
+    bas = datetime.now().astimezone().replace(hour=0, minute=0, second=0, microsecond=0)
+    veri = google.istemci("takvim").cagir("list_events", {
+        "calendarId": "primary", "startTime": bas.isoformat(), "endTime": (bas + timedelta(days=1)).isoformat(),
+        "pageSize": 25, "orderBy": "startTime"})
+    ol = [{"saat": _saat(e.get("start") or e.get("startTime")), "baslik": _kisa(e.get("summary") or e.get("title"), 120),
+           "yer": _kisa(e.get("location"), 120)} for e in _liste(veri, "events", "items") if isinstance(e, dict)]
+    return {"durum": "tamam", "etkinlikler": ol[:25]}
+
+
+def _posta():
+    veri = google.istemci("gmail").cagir("search_threads", {"query": _SORGU, "pageSize": 10})
+    ham = [t for t in _liste(veri, "threads", "messages") if isinstance(t, dict)]
+    ilk = [{"gonderen": _kisa(t.get("from") or t.get("sender"), 80), "konu": _kisa(t.get("subject"), 120)} for t in ham[:3]]
+    sayi = veri.get("resultSizeEstimate") if isinstance(veri, dict) else None
+    return {"durum": "tamam", "sayi": sayi if isinstance(sayi, int) and sayi >= len(ham) else len(ham), "ilk": ilk}
+
+
+def _hatirlatici():
+    ogeler = []
+    for satir in mac.hatirlatici_satirlari(bugune_kadar=True):
+        _, _, kalan = satir.partition(" | ")
+        baslik, _, tarih = kalan.rpartition(" | ")
+        if baslik:
+            ogeler.append({"baslik": _kisa(baslik, 120), "tarih": _kisa(tarih, 60)})
+    return {"durum": "tamam", "ogeler": ogeler[:25]}
+
+
+def bugun_ozeti():
+    out = {}
+    try:
+        bagli = google.bagli_mi()
+    except Exception:
+        bagli = False
+    for ad, fn, google_mu in (("takvim", _takvim, True), ("posta", _posta, True), ("hatirlatici", _hatirlatici, False)):
+        if google_mu and not bagli:
+            out[ad] = {"durum": "kapali"}
+            continue
+        try:
+            out[ad] = fn()
+        except Exception:
+            out[ad] = {"durum": "hata"}  # İstisna metni özel veri içerebilir.
+    return out

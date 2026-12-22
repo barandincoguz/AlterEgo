@@ -58,28 +58,39 @@ end run'''
     return {"eklendi": baslik, "zaman": zaman, "id": rid, "dogrulandi": bool(rid)}
 
 
-@arac("mac", "Hatırlatıcılar'daki tamamlanmamış öğeleri listeler.", liste=("string", "liste adı (isteğe bağlı)", False))
-def hatirlaticilari_listele(b, liste=None):
-    if b.mod == "test":
-        return {"hatirlaticilar": [f"{x[2] or 'Anımsatıcılar'} | {x[0]} | {x[1]}" for x in b.ek.get("hatirlaticilar", [])]}
-    betik = '''on run argv
+def hatirlatici_satirlari(liste=None, bugune_kadar=False):
+    """'liste | ad | tarih' satırları; bugune_kadar: yalnız bugün ve süresi geçmiş, tarihli öğeler."""
+    kosul = "completed is false"
+    if bugune_kadar:
+        kosul += " and remind me date is not missing value and remind me date < sinir"
+    betik = f'''on run argv
 set l to item 1 of argv
 set out to ""
+set sinir to (current date)
+set time of sinir to 0
+set sinir to sinir + 1 * days
 tell application "Reminders"
   if l is "" then
     set ls to lists
   else
-    set ls to {list l}
+    set ls to {{list l}}
   end if
   repeat with x in ls
-    repeat with r in (reminders of x whose completed is false)
+    repeat with r in (reminders of x whose {kosul})
       set out to out & (name of x) & " | " & (name of r) & " | " & ((remind me date of r) as string) & linefeed
     end repeat
   end repeat
 end tell
 return out
 end run'''
-    return {"hatirlaticilar": osa(betik, liste or "", zaman=60).splitlines()[:100]}
+    return osa(betik, liste or "", zaman=60).splitlines()[:100]
+
+
+@arac("mac", "Hatırlatıcılar'daki tamamlanmamış öğeleri listeler.", liste=("string", "liste adı (isteğe bağlı)", False))
+def hatirlaticilari_listele(b, liste=None):
+    if b.mod == "test":
+        return {"hatirlaticilar": [f"{x[2] or 'Anımsatıcılar'} | {x[0]} | {x[1]}" for x in b.ek.get("hatirlaticilar", [])]}
+    return {"hatirlaticilar": hatirlatici_satirlari(liste)}
 
 
 @arac("mac", "macOS bildirimi gösterir.", baslik=("string", "başlık"), mesaj=("string", "mesaj"))

@@ -173,7 +173,8 @@ public enum StdioDecoder {
                 yanit: yanit,
                 kanit: kanit,
                 sure: sure,
-                ekranSonucu: ekranSonucu
+                ekranSonucu: ekranSonucu,
+                hassas: (object["hassas"] as? Bool) ?? false
             ))
 
         case "gecmis":
@@ -250,6 +251,12 @@ public enum StdioDecoder {
         case "ses_metin":
             return .event(.sesMetin(istek: istek, metin: (object["metin"] as? String) ?? ""))
 
+        case "bugun":
+            return .event(.bugun(istek: istek, ozet: decodeToday(object)))
+
+        case "gecmis_yuklendi":
+            return .event(.gecmisYuklendi(istek: istek, adet: (object["adet"] as? Int) ?? 0))
+
         case "hata":
             let kod = (object["kod"] as? String) ?? "bilinmeyen"
             return .event(.hata(istek: istek, kod: kod))
@@ -257,5 +264,37 @@ public enum StdioDecoder {
         default:
             return .unknownEvent(tur: tur, istek: istek)
         }
+    }
+
+    private static func part(_ raw: Any?) -> [String: Any]? {
+        guard let d = raw as? [String: Any], let durum = d["durum"] as? String, durum == "tamam" else { return nil }
+        return d
+    }
+
+    private static func decodePart<V>(_ raw: Any?, _ build: ([String: Any]) -> V) -> TodayPart<V> {
+        if let d = raw as? [String: Any], (d["durum"] as? String) == "kapali" { return .closed }
+        guard let ok = part(raw) else { return .error }
+        return .ok(build(ok))
+    }
+
+    static func decodeToday(_ o: [String: Any]) -> TodaySummary {
+        TodaySummary(
+            takvim: decodePart(o["takvim"]) { d in
+                ((d["etkinlikler"] as? [[String: Any]]) ?? []).map {
+                    CalendarEventItem(saat: ($0["saat"] as? String) ?? "", baslik: ($0["baslik"] as? String) ?? "", yer: ($0["yer"] as? String) ?? "")
+                }
+            },
+            posta: decodePart(o["posta"]) { d in
+                let ilk = ((d["ilk"] as? [[String: Any]]) ?? []).map {
+                    MailItem(gonderen: ($0["gonderen"] as? String) ?? "", konu: ($0["konu"] as? String) ?? "")
+                }
+                return MailSection(sayi: (d["sayi"] as? Int) ?? ilk.count, ilk: ilk)
+            },
+            hatirlatici: decodePart(o["hatirlatici"]) { d in
+                ((d["ogeler"] as? [[String: Any]]) ?? []).map {
+                    ReminderItem(baslik: ($0["baslik"] as? String) ?? "", tarih: ($0["tarih"] as? String) ?? "")
+                }
+            }
+        )
     }
 }

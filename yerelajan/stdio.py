@@ -162,7 +162,20 @@ class Kopru(Sessiz):
             except OSError:
                 pass
 
-    _YAN_KANAL = {"ses": _ses}
+    def _bugun(self, g, k_istek):
+        if k_istek is None:
+            self.yayin("hata", istek=uuid.uuid4().hex, kod="gecersiz")
+            return
+        threading.Thread(target=self._bugun_yaz, args=(k_istek,), daemon=True).start()
+
+    def _bugun_yaz(self, k_istek):
+        try:
+            from .bugun import bugun_ozeti
+            self.yayin("bugun", istek=k_istek, **bugun_ozeti())
+        except Exception:
+            self.yayin("hata", istek=k_istek, kod="bugun_hatasi")
+
+    _YAN_KANAL = {"ses": _ses, "bugun": _bugun}
 
     def al(self, g):
         with self.bekle:
@@ -204,6 +217,18 @@ class Kopru(Sessiz):
             elif tur == "gecmis":
                 self.yayin("gecmis", istek=k_istek, veriler=self.ajan.gecmis[-12:],
                            ozel=bool(getattr(self.ajan, "ozel_gecmis", False)))
+            elif tur == "gecmis_yukle":
+                turlar = g.get("turlar")
+                if (isinstance(turlar, list) and len(turlar) <= 12 and all(
+                        isinstance(t, dict) and isinstance(t.get("kullanici"), str) and isinstance(t.get("asistan"), str)
+                        and len(t["kullanici"]) <= 16000 and len(t["asistan"]) <= 16000 for t in turlar)):
+                    self.ajan.gecmis[:] = [{"role": r, "content": t[a]} for t in turlar
+                                           for r, a in (("user", "kullanici"), ("assistant", "asistan"))]
+                    self.ajan.oturum_gruplar.clear()
+                    self.ajan.ozel_gecmis = False
+                    self.yayin("gecmis_yuklendi", istek=k_istek, adet=len(turlar))
+                else:
+                    self.yayin("hata", istek=k_istek, kod="gecersiz")
             elif tur == "yeni":
                 self.ajan.gecmis.clear()
                 self.ajan.oturum_gruplar.clear()

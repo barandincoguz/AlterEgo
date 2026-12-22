@@ -21,6 +21,18 @@ public final class SessionStore {
     /// Görev sürerken ya da model kapalıyken gelen sesli komutun yazıya dökülmüş hali.
     public var voiceDraft: String?
 
+    // Conversation archive & Today
+    public private(set) var currentConversationID = UUID()
+    public private(set) var conversations: [StoredConversation] = []
+    public var todaySummary: TodaySummary?
+    public private(set) var isLoadingToday = false
+    public private(set) var todayFailed = false
+    private let archive: ConversationArchive?
+    private var storedTurns: [StoredTurn] = []
+    private static let resumeTurnLimit = 12
+    private static let resumeFieldLimit = 4000
+    private static let resumeByteBudget = 28000
+
     // Memory pane state
     public var memoryQuery: String = ""
     public var includeRetiredMemories: Bool = false
@@ -70,16 +82,25 @@ public final class SessionStore {
         connectionState.isReady && modelState == .hazir && !isBusy && pendingApproval == nil
     }
 
-    public init(transportFactory: @escaping @Sendable () -> any StdioTransportProtocol) {
+    public init(
+        transportFactory: @escaping @Sendable () -> any StdioTransportProtocol,
+        archive: ConversationArchive? = nil
+    ) {
         self.transportFactory = transportFactory
+        self.archive = archive
+        archive?.purge()
+        conversations = archive?.list() ?? []
     }
 
     public static func makeDefault() -> SessionStore {
-        SessionStore {
-            let url = SubprocessStdioTransport.resolveDefaultAjanURL()
-                ?? URL(fileURLWithPath: "/nonexistent/ajan")
-            return SubprocessStdioTransport(executableURL: url)
-        }
+        SessionStore(
+            transportFactory: {
+                let url = SubprocessStdioTransport.resolveDefaultAjanURL()
+                    ?? URL(fileURLWithPath: "/nonexistent/ajan")
+                return SubprocessStdioTransport(executableURL: url)
+            },
+            archive: ConversationArchive(directory: ConversationArchive.defaultDirectory)
+        )
     }
 
     // MARK: - Lifecycle
@@ -218,6 +239,100 @@ public final class SessionStore {
             pendingVoiceRequests.remove(reqID)
             try? FileManager.default.removeItem(at: fileURL)
             statusNotice = "Ses arka plana iletilemedi."
+        }
+    }
+
+    // MARK: - Today & Archive
+    public func refreshToday() async {
+        guard connectionState.isReady, let transport = activeTransport, !isLoadingToday else { return }
+        let reqID = makeRequestID(prefix: "bugun")
+        pendingUtilityRequests[reqID] = "bugun"
+        isLoadingToday = true
+        todayFailed = false
+        do {
+            try await transport.send(.bugun(istek: reqID))
+        } catch {
+            pendingUtilityRequests.removeValue(forKey: reqID)
+            isLoadingToday = false
+            todayFailed = true
+        }
+    }
+
+    public func openConversation(id: UUID) async {
+        guard let transport = activeTransport, connectionState.isReady else {
+            statusNotice = "Arka plan bağlantısı hazır değil."
+            return
+        }
+        guard !isBusy else {
+            statusNotice = "Görev sürerken sohbet değiştirilemez."
+            return
+        }
+        guard let conv = archive?.load(id: id) else {
+            statusNotice = "Sohbet açılamadı."
+            return
+        }
+        sessionEpoch &+= 1
+        statusNotice = nil
+        currentConversationID = conv.id
+        storedTurns = conv.turns
+        pendingVoiceRequests.removeAll()
+        voiceDraft = nil
+        pendingApproval = nil
+        freefallState = .idle
+        isPrivateSession = false
+        turns = conv.turns.enumerated().map { index, t in
+            ConversationTurn(
+                requestID: "arsiv-\(index)",
+                userPrompt: t.prompt,
+                finalResponse: t.answer,
+                status: .answered,
+                createdAt: t.date
+            )
+        }
+
+        let yeniID = makeRequestID(prefix: "yeni")
+        pendingUtilityRequests[yeniID] = "yeni_ac"
+        let yukleID = makeRequestID(prefix: "yukle")
+        pendingUtilityRequests[yukleID] = "gecmis_yukle"
+        do {
+            try await transport.send(.yeni(istek: yeniID))
+            try await transport.send(.gecmisYukle(istek: yukleID, turlar: resumePayload(from: conv.turns)))
+        } catch {
+            statusNotice = "Sohbet arka plana yüklenemedi."
+        }
+    }
+
+    public func clearHistory() {
+        archive?.deleteAll()
+        conversations = []
+        currentConversationID = UUID()
+        storedTurns = []
+    }
+
+    private func resumePayload(from stored: [StoredTurn]) -> [HistoryTurn] {
+        var picked: [HistoryTurn] = []
+        var bytes = 0
+        for t in stored.reversed() where !t.hassas {
+            let turn = HistoryTurn(
+                kullanici: String(t.prompt.prefix(Self.resumeFieldLimit)),
+                asistan: String(t.answer.prefix(Self.resumeFieldLimit))
+            )
+            let size = turn.kullanici.utf8.count + turn.asistan.utf8.count
+            if picked.count >= Self.resumeTurnLimit || (bytes + size > Self.resumeByteBudget && !picked.isEmpty) { break }
+            bytes += size
+            picked.append(turn)
+        }
+        return picked.reversed()
+    }
+
+    private func archiveTurn(_ turn: ConversationTurn, answer: String, hassas: Bool) {
+        guard let archive else { return }
+        storedTurns.append(StoredTurn(prompt: turn.userPrompt, answer: answer, hassas: hassas, date: Date()))
+        do {
+            try archive.save(StoredConversation(id: currentConversationID, updatedAt: Date(), turns: storedTurns))
+            conversations = archive.list()
+        } catch {
+            Self.logger.warning("archive_save_failed")
         }
     }
 
@@ -537,7 +652,7 @@ public final class SessionStore {
                 turns[idx].status = .waitingApproval
             }
 
-        case .sonuc(let istek, _, let durum, let yanit, let kanit, let sure, let ekranSonucu):
+        case .sonuc(let istek, _, let durum, let yanit, let kanit, let sure, let ekranSonucu, let hassas):
             guard !closedRequestIDs.contains(istek) else { return }
             closedRequestIDs.insert(istek)
 
@@ -579,6 +694,7 @@ public final class SessionStore {
                 for sIdx in turns[idx].toolSteps.indices where turns[idx].toolSteps[sIdx].state == .running {
                     turns[idx].toolSteps[sIdx].state = (resolvedOutcome == .completed || resolvedOutcome == .completedVerified) ? .completed : .failed
                 }
+                archiveTurn(turns[idx], answer: yanit, hassas: hassas)
             }
 
             // If user requested New Session while task was running, now safely send `.yeni`.
@@ -623,8 +739,20 @@ public final class SessionStore {
                 memoryFeedback = result.hata ?? "Hafıza işlemi tamamlanamadı (\(result.durum))."
             }
 
-        case .yeni(let istek):
+        case .gecmisYuklendi(let istek, _):
             pendingUtilityRequests.removeValue(forKey: istek)
+
+        case .bugun(let istek, let ozet):
+            pendingUtilityRequests.removeValue(forKey: istek)
+            todaySummary = ozet
+            isLoadingToday = false
+            todayFailed = false
+
+        case .yeni(let istek):
+            // Sohbet açılırken gönderilen `yeni` durumu zaten yerelde kurulmuştur.
+            if pendingUtilityRequests.removeValue(forKey: istek) == "yeni_ac" { return }
+            currentConversationID = UUID()
+            storedTurns = []
             pendingVoiceRequests.removeAll()
             voiceDraft = nil
             turns.removeAll()
@@ -643,9 +771,15 @@ public final class SessionStore {
 
         case .hata(let istek, let kod):
             pendingVoiceRequests.remove(istek)
-            if pendingUtilityRequests.removeValue(forKey: istek) == "model_baslat" {
+            let utility = pendingUtilityRequests.removeValue(forKey: istek)
+            if utility == "model_baslat" {
                 modelStartRequestedAt = nil
                 modelState = .kapali
+            }
+            if utility == "bugun" {
+                isLoadingToday = false
+                todayFailed = true
+                return
             }
             if pendingSubmissionRequestID == istek {
                 pendingSubmissionRequestID = nil
@@ -682,6 +816,7 @@ public final class SessionStore {
         isMutatingMemory = false
         freefallState = .idle
         pendingUtilityRequests.removeAll()
+        isLoadingToday = false
         modelPollTask?.cancel()
         modelPollTask = nil
 

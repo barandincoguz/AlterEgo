@@ -7,6 +7,7 @@ struct WorkspaceView: View {
     @Binding var selectedSection: SidebarSection
     @Binding var draftInput: String
 
+    @State private var confirmClearHistory = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorSchemeContrast) private var contrast
 
@@ -55,6 +56,12 @@ struct WorkspaceView: View {
                 }
             }
         }
+        .confirmationDialog("Sohbet geçmişi silinsin mi?", isPresented: $confirmClearHistory) {
+            Button("Geçmişi temizle", role: .destructive) { store.clearHistory() }
+            Button("Vazgeç", role: .cancel) {}
+        } message: {
+            Text("Kayıtlı tüm sohbetler bu Mac'ten silinir. Hafıza etkilenmez.")
+        }
         .sheet(item: Binding(
             get: { store.pendingApproval },
             set: { _ in /* Dismissed strictly via explicit Vazgeç / Onayla actions */ }
@@ -75,6 +82,11 @@ struct WorkspaceView: View {
                 set: { if let v = $0 { selectedSection = v } }
             )) {
                 Section("Çalışma Alanı") {
+                    NavigationLink(value: SidebarSection.today) {
+                        Label(SidebarSection.today.titleTR, systemImage: SidebarSection.today.symbolName)
+                    }
+                    .accessibilityIdentifier("sidebar-today")
+
                     NavigationLink(value: SidebarSection.chat) {
                         Label(SidebarSection.chat.titleTR, systemImage: SidebarSection.chat.symbolName)
                     }
@@ -84,6 +96,43 @@ struct WorkspaceView: View {
                         Label(SidebarSection.memory.titleTR, systemImage: SidebarSection.memory.symbolName)
                     }
                     .accessibilityIdentifier("sidebar-memory")
+                }
+
+                Section("Sohbetler") {
+                    if store.conversations.isEmpty {
+                        Text("Kayıtlı sohbet yok")
+                            .font(.caption)
+                            .foregroundStyle(Color.secondary)
+                    }
+                    ForEach(store.conversations) { conv in
+                        Button {
+                            selectedSection = .chat
+                            Task { await store.openConversation(id: conv.id) }
+                        } label: {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(conv.title)
+                                    .font(.callout)
+                                    .lineLimit(1)
+                                    .fontWeight(conv.id == store.currentConversationID ? .semibold : .regular)
+                                Text(conv.updatedAt.formatted(.relative(presentation: .named)))
+                                    .font(.caption2)
+                                    .foregroundStyle(Color.secondary)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(store.isBusy)
+                        .accessibilityIdentifier("sidebar-conversation-\(conv.id.uuidString.lowercased())")
+                    }
+                    if !store.conversations.isEmpty {
+                        Button("Geçmişi temizle", role: .destructive) {
+                            confirmClearHistory = true
+                        }
+                        .buttonStyle(.borderless)
+                        .font(.caption)
+                        .accessibilityIdentifier("sidebar-clear-history")
+                    }
                 }
             }
             .listStyle(.sidebar)
@@ -206,6 +255,8 @@ struct WorkspaceView: View {
     @ViewBuilder
     private var detailContent: some View {
         switch selectedSection {
+        case .today:
+            TodayView(store: store, draftInput: $draftInput, selectedSection: $selectedSection)
         case .chat:
             ChatPaneView(store: store, draftInput: $draftInput)
         case .memory:
