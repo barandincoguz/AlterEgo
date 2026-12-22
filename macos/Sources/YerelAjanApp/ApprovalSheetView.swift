@@ -7,6 +7,7 @@ struct ApprovalSheetView: View {
 
     var body: some View {
         ApprovalCard(approval: approval, onDecision: onDecision)
+            .id(approval.soru)
             .padding(Spacing.xl)
             .frame(width: Measure.approvalMaxWidth)
             .accessibilityIdentifier("approval-sheet")

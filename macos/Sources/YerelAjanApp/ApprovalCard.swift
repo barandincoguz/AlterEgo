@@ -10,16 +10,25 @@ struct ApprovalCard: View {
 
     @Environment(\.colorSchemeContrast) private var contrast
     @State private var seenEnd = false
+    @State private var needsScroll = false
+    @State private var shownAt = Date()
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 1)) { context in
             let countdown = ApprovalCountdown(receivedAt: approval.receivedAt)
             let expired = countdown.expired(at: context.date)
-            content(remaining: countdown.remaining(at: context.date), expired: expired)
+            content(remaining: countdown.remaining(at: context.date), expired: expired, now: context.date)
         }
     }
 
-    private func content(remaining: Int, expired: Bool) -> some View {
+    private var isExpired: Bool {
+        ApprovalCountdown(receivedAt: approval.receivedAt).expired(at: Date())
+    }
+
+    @ViewBuilder
+    private func content(remaining: Int, expired: Bool, now: Date) -> some View {
+        let gate = ApprovalGate(shownAt: shownAt, needsScroll: needsScroll)
+        let canApprove = gate.canApprove(at: now, seenEnd: seenEnd, expired: expired)
         VStack(alignment: .leading, spacing: Spacing.md) {
             HStack(alignment: .top, spacing: Spacing.md) {
                 Image(systemName: "exclamationmark.shield.fill")
@@ -49,6 +58,11 @@ struct ApprovalCard: View {
                     geo.contentOffset.y + geo.containerSize.height >= geo.contentSize.height - 2
                 } action: { _, atEnd in
                     if atEnd { seenEnd = true }
+                }
+                .onScrollGeometryChange(for: Bool.self) { geo in
+                    geo.contentSize.height > geo.containerSize.height + 2
+                } action: { _, scrolls in
+                    needsScroll = scrolls
                 }
                 .frame(minHeight: 56, maxHeight: maxDetailHeight)
                 .background(
@@ -81,15 +95,15 @@ struct ApprovalCard: View {
                         .accessibilityLabel("Kalan süre \(remaining) saniye")
                 }
                 Spacer()
-                Button("Vazgeç") { onDecision(false) }
+                Button("Vazgeç") { if !isExpired { onDecision(false) } }
                     .keyboardShortcut(.cancelAction)
                     .buttonStyle(.bordered)
                     .disabled(approval.isSubmitting || expired)
                     .accessibilityIdentifier("approval-deny-button")
-                Button(approval.isSubmitting ? "Gönderiliyor…" : "Onayla") { onDecision(true) }
+                Button(approval.isSubmitting ? "Gönderiliyor…" : "Onayla") { if gate.canApprove(at: Date(), seenEnd: seenEnd, expired: isExpired) { onDecision(true) } }
                     .buttonStyle(.borderedProminent)
-                    .disabled(approval.isSubmitting || expired || (!approval.ayrinti.isEmpty && !seenEnd))
-                    .help(seenEnd || approval.ayrinti.isEmpty ? "" : "Onaylamak için ayrıntıyı sonuna kadar okuyun")
+                    .disabled(approval.isSubmitting || !canApprove)
+                    .help(needsScroll && !seenEnd ? "Onaylamak için ayrıntıyı sonuna kadar okuyun" : "")
                     .accessibilityIdentifier("approval-approve-button")
             }
         }

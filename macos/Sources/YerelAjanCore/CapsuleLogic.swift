@@ -29,3 +29,21 @@ public struct ApprovalCountdown {
         remaining(at: now) == 0
     }
 }
+
+/// Onayla düğmesinin ne zaman etkin olacağı: 1 sn silahlanma, gerekirse sonuna kaydırma, süre dolmamış.
+public struct ApprovalGate {
+    public static let armingDelay: TimeInterval = 1.0
+    public let shownAt: Date
+    public let needsScroll: Bool
+
+    public init(shownAt: Date, needsScroll: Bool) {
+        self.shownAt = shownAt
+        self.needsScroll = needsScroll
+    }
+
+    public func canApprove(at now: Date, seenEnd: Bool, expired: Bool) -> Bool {
+        if expired { return false }
+        if now.timeIntervalSince(shownAt) < Self.armingDelay { return false }
+        return !needsScroll || seenEnd
+    }
+}

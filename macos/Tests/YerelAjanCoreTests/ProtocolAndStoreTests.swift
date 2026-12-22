@@ -158,6 +158,26 @@ struct SessionStoreTests {
         #expect(sohbetCount == 1)
     }
 
+    @Test("Refuses approval decision after 120 seconds")
+    func approvalRefusedAfterExpiry() async {
+        let (store, mock) = await makeConnectedStore()
+        _ = await store.sendMessage("Dosyayı sil")
+        let cmds = await mock.recordedCommands()
+        guard case .sohbet(let reqID, _) = cmds.last else {
+            Issue.record("Expected sohbet command")
+            return
+        }
+        await mock.emit(.event(.basladi(istek: reqID)))
+        await mock.emit(.event(.onay(istek: reqID, soru: "soru-x", baslik: "Sil", ayrinti: "a")))
+        let has = await waitUntil { store.pendingApproval?.soru == "soru-x" }
+        #expect(has)
+        let before = await mock.recordedCommands().count
+        await MainActor.run { store.clock = { Date().addingTimeInterval(121) } }
+        let ok = await store.respondToApproval(soru: "soru-x", kabul: true)
+        #expect(!ok)
+        #expect(await mock.recordedCommands().count == before)
+    }
+
     @Test("Enforces single-use approval ID and rejects stacked or stale approvals")
     func singleUseApprovalAndStackedRejection() async {
         let (store, mock) = await makeConnectedStore()

@@ -54,4 +54,15 @@ import Testing
         #expect(c.expired(at: t.addingTimeInterval(120)))
         #expect(c.remaining(at: t.addingTimeInterval(500)) == 0)
     }
+
+    @Test func approvalGate() {
+        let t = Date(timeIntervalSince1970: 5000)
+        let fits = ApprovalGate(shownAt: t, needsScroll: false)
+        #expect(!fits.canApprove(at: t.addingTimeInterval(0.5), seenEnd: false, expired: false))
+        #expect(fits.canApprove(at: t.addingTimeInterval(1.0), seenEnd: false, expired: false))
+        let long = ApprovalGate(shownAt: t, needsScroll: true)
+        #expect(!long.canApprove(at: t.addingTimeInterval(2), seenEnd: false, expired: false))
+        #expect(long.canApprove(at: t.addingTimeInterval(2), seenEnd: true, expired: false))
+        #expect(!fits.canApprove(at: t.addingTimeInterval(2), seenEnd: true, expired: true))
+    }
 }

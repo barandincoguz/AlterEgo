@@ -144,6 +144,7 @@ struct CapsuleView: View {
         Group {
             if let approval = store.pendingApproval {
                 ApprovalCard(approval: approval, onDecision: { onDecision($0, approval.soru) }, maxDetailHeight: 140)
+                    .id(approval.soru)
                     .padding(Spacing.lg)
                     .frame(width: 420, height: 320, alignment: .top)
             } else {

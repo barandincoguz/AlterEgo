@@ -13,6 +13,8 @@ public final class SessionStore {
     public var turns: [ConversationTurn] = []
     public var isPrivateSession: Bool = false
     public var pendingApproval: PendingApproval?
+    /// Onay süresi ve test için saat.
+    public var clock: @Sendable () -> Date = { Date() }
     public var freefallState: FreefallIndicatorState = .idle
     public var statusNotice: String?
     public private(set) var modelState: ModelState = .hazir
@@ -230,6 +232,9 @@ public final class SessionStore {
               !current.isSubmitting,
               !consumedApprovalIDs.contains(soru),
               let transport = activeTransport else {
+            return false
+        }
+        if ApprovalCountdown(receivedAt: current.receivedAt).expired(at: clock()) {
             return false
         }
 
@@ -481,7 +486,7 @@ public final class SessionStore {
                 Self.logger.warning("session_approval_rejected reason=invalid_or_stacked")
                 return
             }
-            pendingApproval = PendingApproval(istek: istek, soru: soru, baslik: baslik, ayrinti: ayrinti)
+            pendingApproval = PendingApproval(istek: istek, soru: soru, baslik: baslik, ayrinti: ayrinti, receivedAt: clock())
             if let idx = turnIndex(for: istek) {
                 turns[idx].status = .waitingApproval
             }

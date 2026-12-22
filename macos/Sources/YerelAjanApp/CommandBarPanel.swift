@@ -129,6 +129,7 @@ struct CommandBarView: View {
                 ApprovalCard(approval: approval, onDecision: { kabul in
                     Task { _ = await store.respondToApproval(soru: approval.soru, kabul: kabul) }
                 }, maxDetailHeight: 160)
+                .id(approval.soru)
             } else if let turn = store.turns.last {
                 Divider()
                 VStack(alignment: .leading, spacing: Spacing.sm) {
