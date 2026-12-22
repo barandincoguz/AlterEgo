@@ -9,7 +9,7 @@ Dizin: SQLite (FTS5 + E5 vektörleri). Kullanıcı Obsidian'da düzenlerse dizin
 - Görev günlüğü: ham konuşma değil, tek satırlık görev özetleri (gorevler/YYYY-MM.md).
 - Sır süzgeci: parola, anahtar, kart, IBAN vb. içeren bilgi hafızaya yazılmaz.
 """
-import datetime as dt, hashlib, json, os, re, sqlite3, tempfile, threading, unicodedata
+import contextlib, datetime as dt, fcntl, functools, hashlib, json, os, re, sqlite3, tempfile, threading, unicodedata
 from pathlib import Path
 import numpy as np
 from . import ayar
@@ -67,6 +67,15 @@ def bugun():
 GOZLEM = re.compile(r"^- \[(?P<kat>[^\]]+)\] (?P<metin>.+?)\s*\((?P<bas>\d{4}-\d{2}-\d{2})(?: → (?P<bit>\d{4}-\d{2}-\d{2}))?\)\s*$")
 
 
+def _yazim(fn):
+    """Kasayı değiştiren işlemi süreçler arası kilit (kasa/.kilit) altında, güncel dizinle çalıştırır."""
+    @functools.wraps(fn)
+    def sar(self, *a, **k):
+        with self._yazim_kilidi():
+            return fn(self, *a, **k)
+    return sar
+
+
 class Hafiza:
     def __init__(self, llm=None, kasa=None, arkaplan=True):
         self.llm = llm
@@ -83,6 +92,8 @@ class Hafiza:
                 tokenize='unicode61 remove_diacritics 2');
             create table if not exists dosya(yol text primary key, mtime real);
         """)
+        self._son_esitleme_ns = 0
+        self._kilit_derinlik = 0
         self._e5 = None
         self._e5_hazir = threading.Event()
         if arkaplan:
@@ -111,6 +122,38 @@ class Hafiza:
         q = e.encode([sorgu], query=True)[0]
         return (e.encode(metinler) @ q).tolist()
 
+    @contextlib.contextmanager
+    def _yazim_kilidi(self):
+        with self.kilit:
+            if self._kilit_derinlik:
+                self._kilit_derinlik += 1
+                try:
+                    yield
+                finally:
+                    self._kilit_derinlik -= 1
+                return
+            with open(self.kasa / ".kilit", "a") as f:
+                fcntl.flock(f, fcntl.LOCK_EX)
+                self._kilit_derinlik = 1
+                try:
+                    self._degistiyse_esitle()
+                    yield
+                finally:
+                    self._kilit_derinlik = 0
+                    fcntl.flock(f, fcntl.LOCK_UN)
+
+    def _kasa_mtime_ns(self):
+        en = self.kasa.stat().st_mtime_ns
+        for d in self.kasa.rglob("*"):
+            if d.is_dir() and "gorevler" not in d.parts:
+                en = max(en, d.stat().st_mtime_ns)
+        return en
+
+    def _degistiyse_esitle(self):
+        with self.kilit:
+            if self._kasa_mtime_ns() > self._son_esitleme_ns:
+                self.esitle()
+
     # --- kasa ↔ dizin ---
     def _ayristir(self, yol: Path):
         metin = yol.read_text(encoding="utf-8")
@@ -123,6 +166,8 @@ class Hafiza:
                     if ":" in satir:
                         k, v = satir.split(":", 1)
                         meta[k.strip()] = v.strip()
+        if meta.get("type") == "is_akisi":
+            return meta, [("is_akisi", govde.strip()[:1500], meta.get("created", bugun()), None)]
         gozlemler = []
         for satir in govde.splitlines():
             m = GOZLEM.match(satir.strip())
@@ -131,12 +176,11 @@ class Hafiza:
                 if icerik.startswith("~~") and icerik.endswith("~~"):
                     icerik = icerik[2:-2]
                 gozlemler.append((m["kat"], icerik, m["bas"], m["bit"]))
-        if meta.get("type") == "is_akisi":
-            gozlemler.append(("is_akisi", govde.strip()[:1500], meta.get("created", bugun()), None))
         return meta, gozlemler
 
     def esitle(self):
         with self.kilit:
+            self._son_esitleme_ns = self._kasa_mtime_ns()
             kayitli = dict(self.db.execute("select yol, mtime from dosya"))
             simdiki = {str(p): p.stat().st_mtime for p in self.kasa.rglob("*.md") if "gorevler" not in p.parts}
             for yol, mt in simdiki.items():
@@ -200,6 +244,7 @@ class Hafiza:
         self._vektorle()
 
     # --- işlemler ---
+    @_yazim
     def kaydet(self, konu, bilgi, kategori="bilgi", kaynak="ajan"):
         bilgi = " ".join(str(bilgi).split())[:400]
         konu = " ".join(str(konu).split())[:80] or "Kullanıcı"
@@ -260,6 +305,7 @@ class Hafiza:
                 return metin.replace(satir, yeni, 1)
         raise ValueError("Hafıza değişti. Önce yeniden oku.")
 
+    @_yazim
     def unut(self, konu, bilgi):
         # Arama benzerlik kullanabilir. Geçersiz kılma yalnız tek bir tam eşleşmede yapılır.
         self.esitle()
@@ -275,6 +321,7 @@ class Hafiza:
         self._yaz_dosya(yol, self._kapat(yol.read_text(encoding="utf-8"), bilgi.strip(), kategori))
         return {"durum": "gecmise_alindi", "bilgi": bilgi}
 
+    @_yazim
     def guncelle(self, konu, kategori, eski_bilgi, yeni_bilgi):
         # Yalnız mevcut tekil aktif bir kaydı günceller; UI tek başına yeni kalıcı kayıt üretemez.
         if kategori not in ("tercih", "proje", "kisi", "karar", "bilgi"):
@@ -311,6 +358,7 @@ class Hafiza:
                 "konu": konu, "kategori": kategori, "bilgi": yeni, "gecmise_alinan": eski}
 
     def ara(self, sorgu, k=8, gecmis=False, tur=None):
+        self._degistiyse_esitle()
         self._vektorle()
         kosul = "" if gecmis else " and g.bit is null"
         if tur:
@@ -347,6 +395,7 @@ class Hafiza:
 
     def baglam(self, istek, sinir=2200):
         """Sistem istemine eklenecek kısa kişisel bağlam: kullanıcı tercihleri + ilgili olgular + benzer iş akışı."""
+        self._degistiyse_esitle()
         parcalar = []
         tercih = self.db.execute("select konu, icerik from gozlem where kategori='tercih' and bit is null "
                                  "order by bas desc limit 12").fetchall()
@@ -380,6 +429,7 @@ class Hafiza:
         en = max(s)
         return en[1][:900] if en[0] >= 0.84 else None
 
+    @_yazim
     def is_akisi_kaydet(self, baslik, ornek_istek, adimlar):
         if (not baslik.strip() or not slug(baslik) or any(c in baslik for c in "\r\n")
                 or gizli_mi(baslik) or gizli_mi(adimlar) or gizli_mi(ornek_istek)):

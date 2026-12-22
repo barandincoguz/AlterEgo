@@ -1151,3 +1151,56 @@ def test_stdio_freefall_kullanici_devraldi_durumu(monkeypatch):
     assert sonuc["istek"] == "req-ff"
     assert sonuc["durum"] == "durduruldu"
     assert sonuc["ekran_sonucu"] == "kullanici_devraldi"
+
+
+def _hafiza_bag(tmp_path, istek):
+    from yerelajan.hafiza import Hafiza
+    s = EvetSorucu()
+    b = bag(s)
+    b.hafiza = Hafiza(llm=None, kasa=tmp_path / "kasa", arkaplan=False)
+    b.ek.update(istek=istek, harici_okundu=True)
+    return b, s
+
+
+def test_artik_harici_okununca_sorar(tmp_path):
+    b, s = _hafiza_bag(tmp_path, "artık kahvemi şekersiz içiyorum")
+    A.KAYIT["hafiza_kaydet"].fn(b, "Kullanıcı", "kahve şekersiz", "tercih")
+    assert len(s.sorular) == 1
+
+
+def test_hatirla_harici_okununca_sormaz(tmp_path):
+    b, s = _hafiza_bag(tmp_path, "bunu hatırla: kahvemi şekersiz içerim")
+    A.KAYIT["hafiza_kaydet"].fn(b, "Kullanıcı", "kahve şekersiz", "tercih")
+    assert len(s.sorular) == 0
+
+
+def test_hafiza_onayi_tum_metni_gosterir(tmp_path):
+    b, _ = _hafiza_bag(tmp_path, "şu sayfayı özetle")
+    ayrintilar = []
+
+    class S:
+        def __call__(self, baslik, ayrinti):
+            ayrintilar.append(ayrinti)
+            return True
+    b.izin = Izin(S())
+    bilgi = "".join(chr(97 + i % 26) for i in range(380))
+    A.KAYIT["hafiza_kaydet"].fn(b, "Kullanıcı", bilgi, "tercih")
+    assert bilgi in ayrintilar[0]
+
+
+def test_is_akisi_gozlem_satiri_ayristirilmaz(tmp_path):
+    from yerelajan.hafiza import Hafiza
+    h = Hafiza(None, kasa=tmp_path / "kasa", arkaplan=False)
+    yol = tmp_path / "kasa" / "is-akislari" / "x.md"
+    yol.write_text("---\ntitle: X\ntype: is_akisi\ncreated: 2026-12-22\n---\n# X\n\n"
+                   "- [tercih] kahve şekersiz (2026-12-22)\n", encoding="utf-8")
+    _, g = h._ayristir(yol)
+    assert len(g) == 1 and g[0][0] == "is_akisi"
+
+
+def test_iki_hafiza_birbirini_gorur(tmp_path):
+    from yerelajan.hafiza import Hafiza
+    a = Hafiza(None, kasa=tmp_path / "kasa", arkaplan=False)
+    b = Hafiza(None, kasa=tmp_path / "kasa", arkaplan=False)
+    a.kaydet("kahve", "şekersiz", "tercih")
+    assert b.ara("kahve")

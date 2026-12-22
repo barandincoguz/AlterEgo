@@ -338,8 +338,8 @@ def hafiza_ara(b, sorgu, gecmis=False):
     return {"sonuclar": b.hafiza.ara(sorgu, k=8, gecmis=bool(gecmis))}
 
 
-HATIRLA = re.compile(r"(?i)hatırla|hatirla|unutma|aklında tut|aklinda tut|hafıza\w* (kaydet|güncelle)|bundan sonra|"
-                                   r"artık|her zaman|remember|benim .{0,40}(adresim|numaram|doğum|adım)")
+HATIRLA = re.compile(r"(?i)hatırla|hatirla|unutma|aklında tut|aklinda tut|hafıza\w* (kaydet|güncelle)|"
+                                   r"remember this|benim .{0,40}(adresim|numaram|doğum|adım)")
 
 
 @arac("cekirdek", "Kalıcı hafızaya bilgi kaydeder: kullanıcı tercihi, proje bilgisi, kişi bilgisi, önemli karar. "
@@ -355,8 +355,8 @@ def hafiza_kaydet(b, konu, bilgi, kategori):
     # Kalıcı hafıza her isteğin bağlamına girer. Görevde dışarıdan metin (web, e-posta, dosya, ekran) okunduysa ve
     # kullanıcı hatırlamayı istemediyse, kayıt onaya bağlanır: sayfadaki gizli bir talimat kalıcı "tercih" olmasın.
     if b.ek.get("harici_okundu") and not HATIRLA.search(b.ek.get("istek", "")):
-        r = b.izin.kritik("hafiza", f"Hafızaya kaydedilsin mi? [{kategori}] {konu}: {bilgi[:200]}",
-                          "Bu bilgi bu görevde okunan dış içerikten çıkarıldı; kalıcı hafızaya girecek.",
+        r = b.izin.kritik("hafiza", f"Hafızaya kaydedilsin mi? [{kategori}] {konu}",
+                          f"{bilgi}\n\nBu bilgi bu görevde okunan dış içerikten çıkarıldı; kalıcı hafızaya girecek.",
                           {"konu": konu, "bilgi": bilgi, "kategori": kategori}, kaydet)
         return r.get("sonuc") or r
     return kaydet()

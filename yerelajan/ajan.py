@@ -502,12 +502,12 @@ class Ajan:
             adimlar = "\n".join(f"{i}. {e['ad']}" + (" (hata)" if not e["ok"] else "") for i, e in enumerate(eylemler, 1))
             d = self.llm.json_sor(
                 "Başarılı bir görevden yeniden kullanılabilir bir iş akışı çıkar. Kişisel veri, adres, isim, içerik YAZMA; "
-                "genel adımlar yaz. Yalnız JSON: {\"genel\": true|false, \"baslik\": \"kısa ad\", \"adimlar\": \"1. … \\n2. …\"}. "
+                "Yalnız JSON: {\"genel\": true|false, \"baslik\": \"kısa ad\"}. "
                 "Tek seferlik/önemsiz görevse genel=false.",
                 f"İstek: {istek[:400]}\nKullanılan araçlar sırayla:\n{adimlar}", profil="hizli", max_tokens=500)
             if (kimlik == self._kimlik and not self.iptal.is_set() and d.get("genel") is True
-                    and isinstance(d.get("baslik"), str) and d["baslik"] and d.get("adimlar")):
-                yol = self.hafiza.is_akisi_kaydet(d["baslik"][:60], d["baslik"][:60], str(d["adimlar"])[:1200])
+                    and isinstance(d.get("baslik"), str) and d["baslik"]):
+                yol = self.hafiza.is_akisi_kaydet(d["baslik"][:60], d["baslik"][:60], adimlar[:1200])
                 if yol and kimlik == self._kimlik:
                     self._iz("is_akisi")
         except Exception as e:
