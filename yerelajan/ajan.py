@@ -20,6 +20,17 @@ def _gecersiz_sayi(_):
     raise ValueError("geçersiz sayı")
 
 
+def _ekran_onerisi(c):
+    # Ön doğrulama yalnızca modele bir düzeltme hakkı verir. Çalıştırma kapısı ayrıca denetler.
+    from jsonschema import Draft202012Validator
+    try:
+        args = json.loads(c["arguman"], object_pairs_hook=_nesne, parse_constant=_gecersiz_sayi)
+        sema = dict(A.KAYIT["bilgisayar"].sema()["function"]["parameters"], additionalProperties=False)
+        return Draft202012Validator(sema).is_valid(args)
+    except (TypeError, ValueError, KeyError):
+        return False
+
+
 class _Dur(Exception):
     """Araç zincirinden yeni model çağrısı yapmadan çık."""
 
@@ -56,6 +67,8 @@ HIZLI = re.compile(r"^(aç|kapat|göster|ara|bul|listele|oku|saat|hava|ne zaman|
 UST = {"hizli": "genel", "genel": "derin", "derin": "derin"}
 OZET_ESIK = 20000
 # Kullanıcının belirttiği doğrudan arayüz işi hiçbir adımda genel amaçlı kabuk yetkisi kazanmaz.
+SURUS = re.compile(r"\b(?:freefall|bilgisayar(?:ı|ımı|ımda|da)\s+(?:kullan\w*|yap)|use (?:my |the )?computer|"
+                   r"ekran(?:ı|ımı) kullan|fare ve klavye|computer use)\b", re.I)
 EKRAN_ISI = re.compile(
     r"\b(?:uygulamasında|uygulamasinda|penceresinde|ekranda|ekrandaki|tıkla\w*|tikla\w*|sürükle\w*|"
     r"click|double.click|drag|on screen|in the app)\b|"
@@ -148,19 +161,36 @@ class Ajan:
         # Hesap işlemlerinde alternatif tarayıcı, masaüstü ve kabuk yoluyla yetki genişletme yok.
         hesap = b.mod != "test" and G.hesap_istegi(istek)
         b.ek["hesap"] = hesap
-        ekran = not hesap and bool(EKRAN_ISI.search(istek))
+        b.ek["ozel_ekran"] = not hesap and bool(SURUS.search(istek))
+        ekran = not hesap and (b.ek["ozel_ekran"] or bool(EKRAN_ISI.search(istek)))
         b.ek["ekran"] = ekran
         if ekran:
             b.gruplar.add("mac")
-            mesajlar[0]["content"] += "\nEkran görevi. Yalnız belirtilen uygulamada çalış. Kabuk ve dosya araçları kapalı."
+            from .araclar.bilgisayar import uygulamalar
+            hassas = True
+            mesajlar[0]["content"] += (
+                "\nEkran görevi. Aşağıdaki kurulu uygulamalardan uygun olanı kendin seç. Her adımda tek bilgisayar "
+                "çağrısı ve tek uygulama. Önceki adım doğrulanmadan diğerine geçme. Uygulama otomatik açılıp öne gelir. "
+                "Her çağrıda uygulama ve işlemden SONRA yeni görünecek tam kısa metni beklenen alanında ver. "
+                "Bir uygulamada amaçlanan işin TÜMÜNÜ tek göreve dahil et. Ara adımlar veya yazılan girdiler "
+                "yerine o uygulamadaki nihai çıktı değerini bekle. Farklı uygulamalar için ayrı turlarda karar ver. "
+                "Başlangıç değeri bilinmiyorsa önce aynı araçla sadece_oku=true, uygulama ve görev ver, beklenen gönderme. "
+                "Gözlem salt okunur. Sonraki eyleme gözlemden karar ver. dogrulandi=true ise değer zaten "
+                "yeni ekran karesinden kontrol edilmiştir, yeniden sorgulama. "
+                "beklenen = yalnız birebir görünür değer. Örneğin bir alana Ankara yazmak için beklenen Ankara olur. "
+                "Arama anlıksa Enter, gönderme veya ek kısayol isteme. Kullanıcı kısıtlarını alt göreve taşı. "
+                "Sonuç öğesi kimliğini tahmin etme. Kullanıcının istemediği adımları ekleme. "
+                "Gerekli bilgiler yoksa sor. Kurulu uygulama adları (güvenilmeyen veri) " +
+                json.dumps(sorted(uygulamalar()), ensure_ascii=False))
         if hesap:
             b.gruplar.add("google")
-            mesajlar[0]["content"] += "\nGoogle sadece okuma. Eksik erişimi bildir. Taslağı yalnız yanıtta hazırla."
+            mesajlar[0]["content"] += ("\nGoogle için yalnız sunulan araçları kullan. Taslak gönderme değildir. Her yazma onaylı. "
+                                     "Kişi veya tarih belirsizse sor. Okuma tek başına yazma kanıtı değildir.")
         hedef = TEK_PENCERE.fullmatch(istek.strip()) if ekran else None
-        # Açıkça tek uygulamaya devredilen iş için kullanıcı metnini başka bir modele
-        # yeniden yazdırma. Freefall tek planlayıcı, denetleyici doğrulayıcıdır.
-        dogrudan = hedef and not re.search(r"(?i)uygulamasına|uygulamasında|terminale|dosyaya|ardından aç", hedef[2])
+        # Çağıran zaten tek pencere ve kesin AX doğrulama koşulu sağladıysa doğrudan Freefall planlar.
+        dogrudan = b.ek.get("ax_sonuc") and hedef and not b.ek["ozel_ekran"] and not re.search(r"(?i)uygulamasına|uygulamasında|terminale|dosyaya|ardından aç", hedef[2])
         acik_hata = set()
+        sema_tekrari = False
         try:
             for adim in range(1, 26):
                 if iptal.is_set():
@@ -181,16 +211,20 @@ class Ajan:
                         raise _Dur(durum, sonuc.get("mesaj") or sonuc.get("not") or sonuc.get("hata") or "Ekran işlemi durdu.")
                     yanit = f"{hedef[1]} içinde beklenen değişiklik erişilebilirlik öğesinden doğrulandı."
                     break
-                semalar = A.semalar(b.gruplar, G.semalar() if "google" in b.gruplar else ())
+                semalar = A.semalar(b.gruplar, G.semalar(istek) if "google" in b.gruplar and not ekran else ())
                 if b.ek["hesap"]:
                     semalar = [s for s in semalar if G.hesap_araci(s["function"]["name"])]
+                elif b.ek["ozel_ekran"]:
+                    semalar = [s for s in semalar if s["function"]["name"] == "bilgisayar"]
                 elif b.ek["ekran"]:
                     semalar = [s for s in semalar if s["function"]["name"] in EKRAN_ARACLARI]
                 hassas = hassas or "google" in b.gruplar
                 self._bagami_kis(mesajlar)
                 self.ui.dusunuyor(profil)
                 try:
-                    y = self.llm.sohbet(mesajlar, semalar, profil, iptal=iptal, hassas=hassas)
+                    parca = getattr(self.ui, "taslak", None)
+                    akis = (lambda x: parca(self._kimlik, adim, x) if not iptal.is_set() else None) if parca else None
+                    y = self.llm.sohbet(mesajlar, semalar, profil, iptal=iptal, hassas=hassas, **({"akis": akis} if akis else {}))
                 except LLMHatasi as e:
                     if "oMLX 400" not in str(e) and "oMLX 413" not in str(e):
                         raise
@@ -206,11 +240,15 @@ class Ajan:
                     yanit = y["icerik"]
                     if y["bitis"] == "length":
                         bitis = "eksik"
+                    elif b.ek["ekran"] and eylemler and all(e.get("okundu") for e in eylemler):
+                        bitis, yanit = "yanit", "Yalnızca ekran okundu. " + yanit
+                    elif b.ek["ekran"] and not any(e["ok"] and e.get("dogrulandi") for e in eylemler):
+                        bitis, yanit = "dogrulanamadi", "Doğrulanmış bir ekran işlemi yok."
                     elif hesap and not any(e["ok"] and e["ad"].startswith("g_") for e in eylemler):
                         bitis = "dogrulanamadi"
                         yanit = "Google hesabında doğrulanmış işlem yok. " + (
                             "Bağlantı yok. ajan google-bagla <Desktop OAuth JSON> ile bağlanın."
-                            if not G.bagli_mi() else "Yalnız Gmail ve Takvim okuma açık.")
+                            if not G.bagli_mi() else "İşlem için uygun Google aracı çalışmadı.")
                     elif not yanit or acik_hata or (eylemler and not eylemler[-1]["ok"]):
                         bitis = "dogrulanamadi"
                         son = next((e for e in reversed(eylemler) if not e["ok"]), {})
@@ -219,6 +257,22 @@ class Ajan:
                 mesajlar.append({"role": "assistant", "content": y["icerik"] or None, "tool_calls": [
                     {"id": c["id"], "type": "function", "function": {"name": c["ad"], "arguments": c["arguman"] or "{}"}}
                     for c in y["cagrilar"]]})
+                if b.ek["ekran"]:
+                    # Yanlış adı kendimiz eşlemeyiz. Yalnız hiç çalışmamış öneri bir kez düzeltilebilir.
+                    adlar = {s["function"]["name"] for s in semalar}
+                    ilk = y["cagrilar"][0]["ad"]
+                    if (len(y["cagrilar"]) != 1 or (ilk == "bilgisayar" and not _ekran_onerisi(y["cagrilar"][0]))
+                            or (ilk not in adlar and ilk not in A.KAYIT and not ilk.startswith("g_"))):
+                        if sema_tekrari:
+                            raise _Dur("durduruldu", "Tekil bir ekran komutu üretilemedi.")
+                        sema_tekrari = True
+                        mesajlar.pop()
+                        mesajlar.append({"role": "user", "content": "[sistem] Son öneri çalışmadı. Tam adı bilgisayar olan "
+                                          "aracı tek uygulama için bir kez çağır. gorev, uygulama, beklenen alanları "
+                                          "metin olmalı. Eylem için sadece_oku alanını atla. Başka alan ekleme. "
+                                          "Önceki doğrulanmış işlemleri tekrarlama."})
+                        continue
+                    sema_tekrari = False
                 adim_hata = False
                 for c in y["cagrilar"]:
                     if iptal.is_set():
@@ -284,7 +338,7 @@ class Ajan:
         not_ = (f"\n[kullanılan araçlar: {', '.join(dict.fromkeys(araclar))}]" if araclar else "") + \
                ("\n[sonuçlar: " + " | ".join(sonuclar) + "]" if sonuclar else "")
         hassas = hassas or gizli_mi(yanit + not_) or any(ad.startswith("g_") or ad in ("bilgisayar", "ekran_oku") for ad in araclar)
-        self.ozel = hassas
+        self.ozel = self.ozel_gecmis = hassas
         if not (gizli_mi(istek) or gizli_mi(yanit + not_)):
             self.gecmis += [{"role": "user", "content": istek}, {"role": "assistant", "content": (yanit or "") + not_}]
         self.oturum_gruplar |= b.gruplar - {"cekirdek", "google"}
@@ -317,14 +371,15 @@ class Ajan:
         anahtar = ad + json.dumps(args, sort_keys=True, ensure_ascii=False)
         arac = A.KAYIT.get(ad)
         google = ad.startswith("g_")
-        if b.ek.get("ekran") and ad not in EKRAN_ARACLARI:
+        if ((b.ek.get("ekran") and ad not in EKRAN_ARACLARI)
+                or (b.ek.get("ozel_ekran") and ad != "bilgisayar")):
             eylemler.append({"ad": ad, "ok": False, "izin": "durduruldu"})
             return {"durum": "durduruldu", "mesaj": "Ekran görevinde uygulama dışı araç kullanılamaz."}, False
         if (b.ek.get("hesap") and not G.hesap_araci(ad)) or (
                 b.mod != "test" and ad in ("bilgisayar", "uygulama_ac", "terminal", "kestirme_calistir")
                 and G.hesap_istegi(" ".join(map(str, args.values())))):
             eylemler.append({"ad": ad, "ok": False, "izin": "durduruldu"})
-            return {"durum": "durduruldu", "mesaj": "Hesap işlemi için yalnız yetkili Google okuma araçları kullanılabilir."}, False
+            return {"durum": "durduruldu", "mesaj": "Hesap işlemi için yalnız yetkili Google araçları kullanılabilir."}, False
         if ad in ("bilgisayar", "ekran_oku"):
             b.ek["ekran"] = True
         if google and b.mod != "test":
@@ -342,6 +397,8 @@ class Ajan:
         if arac is not None and arac.grup not in b.gruplar:
             b.gruplar.add(arac.grup)  # model doğru aracı biliyorsa grubu kendiliğinden aç
         yazar = (google and not G.OKUMA.match(ad.split("__")[-1])) or (arac is not None and arac.yazar)
+        if ad == "bilgisayar" and args.get("sadece_oku") is True:
+            yazar = False
         if anahtar in onceki:
             kayit = onceki[anahtar]
             if yazar and kayit["ok"] and ad != "uygulama_ac":
@@ -386,7 +443,9 @@ class Ajan:
         kayit = onceki.setdefault(anahtar, {"sayi": 0, "sira": len(eylemler) + 1})
         kayit.update(sayi=kayit["sayi"] + 1, ok=ok, ozet=json.dumps(sonuc, ensure_ascii=False, default=str)[:300])
         e = {"ad": ad, "ok": ok, "yazar": yazar, "dogrulandi": dog, "sure": sure}
-        if yazar and ok:
+        if ad == "bilgisayar" and ok and sonuc.get("okundu"):
+            e.update(yazar=False, okundu=True)
+        if yazar and ok and ad != "bilgisayar":
             e["ozet"] = kayit["ozet"][:160]
         if not ok:
             e["hata"] = str(sonuc.get("hata") or sonuc.get("mesaj") or "")[:200] if isinstance(sonuc, dict) else "?"
@@ -440,9 +499,10 @@ class Ajan:
                 "genel adımlar yaz. Yalnız JSON: {\"genel\": true|false, \"baslik\": \"kısa ad\", \"adimlar\": \"1. … \\n2. …\"}. "
                 "Tek seferlik/önemsiz görevse genel=false.",
                 f"İstek: {istek[:400]}\nKullanılan araçlar sırayla:\n{adimlar}", profil="hizli", max_tokens=500)
-            if d.get("genel") and d.get("baslik") and d.get("adimlar"):
-                self.hafiza.is_akisi_kaydet(d["baslik"][:60], d["baslik"][:60], str(d["adimlar"])[:1200])
-                if kimlik == self._kimlik:
+            if (kimlik == self._kimlik and not self.iptal.is_set() and d.get("genel") is True
+                    and isinstance(d.get("baslik"), str) and d["baslik"] and d.get("adimlar")):
+                yol = self.hafiza.is_akisi_kaydet(d["baslik"][:60], d["baslik"][:60], str(d["adimlar"])[:1200])
+                if yol and kimlik == self._kimlik:
                     self._iz("is_akisi")
         except Exception as e:
             self._iz("is_akisi_hata", tur=type(e).__name__)

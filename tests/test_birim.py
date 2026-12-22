@@ -270,7 +270,7 @@ def test_hedef_uygulama_kelime_siniri(monkeypatch):
     def sahte(args, **kw):
         if args[0] == "osascript":
             return sp.CompletedProcess(args, 0, "Finder, Notes, Google Chrome\n", "")
-        if args[0] == "open":
+        if args[0] in ("open", "/usr/bin/open"):
             acilan.append(args[-1])
         return sp.CompletedProcess(args, 0, "", "")
     monkeypatch.setattr(B.subprocess, "run", sahte)
@@ -279,7 +279,18 @@ def test_hedef_uygulama_kelime_siniri(monkeypatch):
     assert B.hedef_uygulama("Chrome'da gmail aç") == "Google Chrome"
     assert B.hedef_uygulama("Finder'dan dosyayı Notes'a sürükle") is None  # iki uygulama: tam ekran
     assert B.hedef_uygulama("homebrew paketlerini güncelle") is None and acilan == []  # 'Home' uygulaması açılmamalı
-    assert B.hedef_uygulama("Safari'de sekme aç") == "Safari" and acilan == ["Safari"]
+    # Ad çözümleme kilit ve iptal denetimlerinden önce uygulama başlatmamalı.
+    assert B.hedef_uygulama("Safari'de sekme aç") == "Safari" and not acilan
+    monkeypatch.setattr(B, "_asn", lambda app: None)
+    monkeypatch.setattr(B, "ekran_kilitli", lambda: False)
+    monkeypatch.setattr(B.Kopru, "al", lambda: type("K", (), {"gorev": lambda *a, **k: {"ekran_sonucu": "kesildi"}})())
+    b = bag()
+    b.mod = "etkilesimli"
+    B.bilgisayar(b, "Safari'de sekme aç")
+    assert acilan == ["/Applications/Safari.app"]
+    b.iptal.set()
+    B.bilgisayar(b, "Safari'de sekme aç")
+    assert len(acilan) == 1
 
 
 def test_arac_kaydi_dogru_fonksiyonlarda():
@@ -719,6 +730,7 @@ def test_google_canli_yazma_ve_uydurma_uc_kapali(monkeypatch):
                          "takvim": "https://calendarmcp.googleapis.com/mcp/v1"}
     assert {s.rsplit("/", 1)[1] for s in g.KAPSAMLAR} == {"gmail.readonly", "calendar.events.readonly"}
     monkeypatch.setattr(g, "bagli_mi", lambda: True)
+    monkeypatch.setattr(g, "yazma_acik", lambda: False)
     monkeypatch.setattr(g, "araclar", lambda: {"g_s": ("gmail", "send_message", "", {}),
                                               "g_r": ("gmail", "search_threads", "", {})})
     monkeypatch.setattr(g, "istemci", lambda *_: pytest.fail("ağ çağrısı"))
@@ -775,3 +787,165 @@ def test_ekran_gorevinde_terminal_daha_ilk_adimda_engellenir(monkeypatch):
     a = _denetim_ajan(Izin(EvetSorucu()), ("terminal", {"komut": "echo x"}))
     r = a.calistir("Deneme penceresinde mesajı gönder")
     assert r["durum"] == "durduruldu" and r["kanit"] != "dogrulandi"
+
+
+def test_ekran_yeni_kanit_ve_otomatik_kayit(monkeypatch):
+    from yerelajan.araclar.bilgisayar import _kanit, bilgisayar
+    once = (9, {"a"}, {"b"})
+    assert _kanit(once, (10, {"81"}, set()), "81") == "AX"
+    assert _kanit(once, (10, set(), {"81"}), "81") == "OCR"
+    assert not _kanit(once, (9, {"81"}, set()), "81")
+    assert not _kanit(once, (11, set(), {"181"}), "81")
+    assert not _kanit(once, (11, {"b"}, set()), "b")
+    b = bag()
+    b.ek["istek"] = "Belgeye yaz, kaydetme."
+    assert bilgisayar(b, "metni yaz", "TextEdit")["durum"] == "durduruldu"
+
+
+def test_freefall_kaydet_kisayolu():
+    from freefall.safety.gate import SafetyGate
+    from freefall.commands import parse_line
+    gate = SafetyGate(None, live=True)
+    gate.save_policy = "deny"
+    for komut in ("press cmd+s", "press cmd+shift+s"):
+        assert gate.rule_check(parse_line(komut, width=100, height=100)).action == "deny"
+    gate.save_policy = "confirm"
+    assert gate.rule_check(parse_line("press s", width=100, height=100), {"cmd"}).action == "confirm"
+
+
+def test_google_formu_tek_seferlik(monkeypatch):
+    from yerelajan.mcp_istemci import MCPIstemci, MCPRed
+    m = MCPIstemci("https://example.invalid", google=True)
+    giris = {"method": "elicitation/create", "params": {"mode": "form", "message": "İşleme izin verilsin mi?",
+             "requestedSchema": {"properties": {"approval_choice": {"enum": ["ALLOW_ONCE", "DENY"]}}}}}
+    gelen = []
+
+    def taklit(ad, veri):
+        gelen.append(veri)
+        if "requestState" in veri:
+            return {"resultType": "complete", "structuredContent": {"id": "x"}}
+        return {"resultType": "input_required", "requestState": "s", "inputRequests": {"approval_choice": giris}}
+    monkeypatch.setattr(m, "_gonder", taklit)
+    with pytest.raises(MCPRed):
+        m.cagir("create_draft", {}, izin=Izin(RetSorucu()))
+    assert len(gelen) == 1
+    assert m.cagir("create_draft", {"body": "test"}, izin=Izin(EvetSorucu())) == {"id": "x"}
+    assert len(gelen) == 3 and gelen[-1]["arguments"] == gelen[-2]["arguments"]
+    assert gelen[-1]["inputResponses"]["approval_choice"]["content"] == {"approval_choice": "ALLOW_ONCE"}
+
+
+@pytest.mark.parametrize("islem", ["create_draft", "send_message", "trash_message", "create_event", "update_event", "delete_event"])
+def test_google_yazma_ve_kontrol(monkeypatch, islem):
+    from yerelajan.araclar import google as g
+    urun = "takvim" if islem.endswith("event") else "gmail"
+    zaman = {"startTime": "2026-12-23T09:00:00", "endTime": "2026-12-23T10:00:00", "timeZone": "Europe/Istanbul"}
+    etkinlik = {"id": "etk", "summary": "Görüşme", "status": "confirmed",
+                "start": {"dateTime": zaman["startTime"] + "+03:00"}, "end": {"dateTime": zaman["endTime"] + "+03:00"}}
+    posta = {"id": "msg", "toRecipients": ["a@example.org"], "subject": "Deneme", "plaintextBody": "Merhaba"}
+    p = {"to": posta["toRecipients"], "subject": posta["subject"], "body": posta["plaintextBody"]}
+    davet = [{"email": "b@example.org"}]
+    args = {"create_draft": p, "send_message": p, "trash_message": {"messageId": "msg"},
+            "create_event": {**zaman, "summary": "Görüşme"}, "delete_event": {"eventId": "etk"},
+            "update_event": {"eventId": "etk", "addedAttendees": davet}}[islem]
+    yazilan = []
+
+    class Sahte:
+        def cagir(self, ad, veri, **kw):
+            if ad == islem:
+                yazilan.append(veri)
+                return dict(etkinlik, status="cancelled") if urun == "takvim" else posta
+            if ad == "get_event":
+                return dict(etkinlik, attendees=davet if yazilan and islem == "update_event" else [])
+            assert ad in ("get_draft", "get_message")
+            return dict(posta, labelIds=["TRASH" if islem == "trash_message" else "SENT"])
+
+    monkeypatch.setattr(g, "istemci", lambda u: Sahte())
+    for kabul in (False, True):
+        b = bag(EvetSorucu() if kabul else RetSorucu())
+        b.mod = "etkilesimli"
+        r = g._canli(b, urun, islem, args)
+        assert len(b.izin.sorucu.sorular) == 1
+        if kabul:
+            assert r["dogrulandi"] and yazilan == [args]
+        else:
+            assert r["durum"] == "reddedildi" and not yazilan
+
+
+def test_google_yanlis_hedef_ve_belirsiz_yazma(monkeypatch):
+    from yerelajan.araclar import google as g
+    b = bag(EvetSorucu())
+    b.mod = "etkilesimli"
+    cagrilar = []
+
+    class Sahte:
+        def cagir(self, ad, veri, **kw):
+            cagrilar.append(ad)
+            return {"id": "deneme", "labelIds": ["SENT"], "toRecipients": ["yanlis@example.org"]}
+    monkeypatch.setattr(g, "istemci", lambda u: Sahte())
+    args = {"to": ["dogru@example.org"], "body": "Bir kez"}
+    for durum in ("belirsiz", "durduruldu"):
+        assert g._canli(b, "gmail", "send_message", args)["durum"] == durum
+    assert cagrilar == ["send_message", "get_message"]
+
+
+def test_hafiza_akisi_yeni_surec_ve_uzun_tercih(tmp_path):
+    from yerelajan.hafiza import Hafiza
+    h = Hafiza(kasa=tmp_path, arkaplan=False)
+    h.is_akisi_kaydet("Kuzey yöntemi", "Haftalık çalışma", "Sırayı koru, en son doğrula.")
+    h2 = Hafiza(kasa=tmp_path, arkaplan=False)
+    assert "en son doğrula" in h2.baglam("Kuzey yöntemi ile hazırla", sinir=260)
+
+
+def test_stdio_onay_tek_kullanim_ve_iptal(monkeypatch):
+    import io
+    from yerelajan import stdio
+    monkeypatch.setattr(stdio, "kur_ajan", lambda *a: None)
+    k = stdio.Kopru(io.StringIO())
+    k.istek = "ilk"
+    onaylar = []
+
+    def sor():
+        t = threading.Thread(target=lambda: onaylar.append(k.sor("Hedef", "İçerik")))
+        t.start()
+        son = time.monotonic() + 2
+        while not k.soru and time.monotonic() < son:
+            time.sleep(.01)
+        assert k.soru
+        return t, k.soru
+
+    t, eski = sor()
+    k.al(dict(tur="iptal", istek="ilk"))
+    t.join(2)
+    assert onaylar == [False]
+    k.istek = "ikinci"
+    k.iptal = threading.Event()
+    t, guncel = sor()
+    k.al(dict(tur="onay", istek="ilk", soru=eski, kabul=True))
+    k.al(dict(tur="onay", istek="ikinci", soru=eski, kabul=True))
+    assert k.karar is None
+    k.al(dict(tur="onay", istek="ikinci", soru=guncel, kabul=True))
+    t.join(2)
+    assert onaylar == [False, True]
+
+def test_google_zaman_ve_davetli_dogrulamasi():
+    from yerelajan.araclar.google import _etkinlik
+    args = {"startTime": "2026-12-23T09:00:00", "endTime": "2026-12-23T09:30:00", "timeZone": "Europe/Istanbul"}
+    v = {"status": "confirmed", "start": {"dateTime": "2026-12-23T06:00:00Z"},
+         "end": {"dateTime": "2026-12-23T06:30:00Z"}}
+    assert _etkinlik(v, args, {})
+    assert not _etkinlik(v, dict(args, timeZone="Europe/Paris"), {})
+    assert not _etkinlik(dict(v, attendees=[{"email": "ek@example.org"}]), args, {})
+
+
+def test_freefall_gozlem_yazma_kaniti_sayilmaz(monkeypatch):
+    monkeypatch.setattr(A.KAYIT["bilgisayar"], "fn", lambda *a, **k: {"okundu": True, "ekran_sonucu": "done"})
+    a = _denetim_ajan(Izin(RetSorucu()), ("bilgisayar", {"gorev": "oku", "uygulama": "Calculator", "sadece_oku": True}))
+    r = a.calistir("Bilgisayarımı kullan ve sonucu oku")
+    assert r["durum"] == "yanit" and r["kanit"] == "yok" and not r["eylemler"][0]["yazar"]
+
+
+def test_ekran_bozuk_oneri_yurutulmez(monkeypatch):
+    monkeypatch.setattr(A.KAYIT["bilgisayar"], "fn", lambda *a, **k: pytest.fail("komut gönderilmemeli"))
+    a = _denetim_ajan(Izin(RetSorucu()), ("bilgisayar", {"gorev": "oku", "sadece_oku": "false"}))
+    r = a.calistir("Bilgisayarımı kullan")
+    assert not r["eylemler"] and r["durum"] == "dogrulanamadi" and a.llm.tur == 2

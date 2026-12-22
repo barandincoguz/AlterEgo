@@ -34,7 +34,8 @@ class TerminalUI:
         sys.stdout.flush()
 
     def arac(self, ad, args):
-        ozet = ", ".join(f"{k}={str(v)[:60]!r}" for k, v in list(args.items())[:3])
+        ozet = "" if ad.startswith("g_") or ad in ("bilgisayar", "hafiza_kaydet", "hafiza_ara") else ", ".join(
+            f"{k}={str(v)[:60]!r}" for k, v in list(args.items())[:3])
         if self.yaziyor:
             sys.stdout.write("\n")
             self.yaziyor = False
@@ -248,7 +249,9 @@ def durum():
     print(ok((ayar.ROOT / "bin/ocr").exists()), "Apple Vision OCR")
     print(ok(ayar.WHISPER.exists() and ayar.WHISPER_MODEL.exists()), "Whisper")
     from .araclar import google
-    print(ok(google.bagli_mi()), "Google (resmî MCP)", "" if google.bagli_mi() else "→ ajan google-bagla <Desktop OAuth JSON>")
+    bagli = google.bagli_mi()
+    print(ok(bagli), "Google (resmî MCP)", ("kontrollü yazma" if google.yazma_acik() else "salt okuma")
+          if bagli else "→ ajan google-bagla <Desktop OAuth JSON>")
     print(ok(True), "Hafıza kasası:", ayar.ayarlar().get("hafiza_kasasi") or ayar.EV / "hafiza")
 
 
@@ -279,11 +282,15 @@ def main():
     p.add_argument("istek", nargs="*")
     p.add_argument("--pencere", action="store_true", help="onaylar macOS penceresiyle (Raycast/kısayol)")
     p.add_argument("--zamanli")
+    p.add_argument("--yazma", action="store_true", help="google-bagla için Gmail ve Takvim yazma kapsamı")
     p.add_argument("--yeni", action="store_true", help="önceki oturumu devam ettirme")
     ses = p.add_mutually_exclusive_group()
     ses.add_argument("--ses", action="store_true", help="bas-konuş ve yerel Whisper ile komut")
     ses.add_argument("--ses-dosya", metavar="WAV", help="ses kaydındaki komutu doğrula ve çalıştır")
     a = p.parse_args()
+    if a.istek == ["stdio"]:
+        from .stdio import baslat
+        return baslat()
     if (a.ses or a.ses_dosya) and (a.zamanli or a.istek):
         p.error("Sesli komut yazılı komutla birlikte kullanılamaz.")
     if a.yeni:
@@ -303,7 +310,7 @@ def main():
         if len(a.istek) != 2:
             p.error("google-bagla için Desktop OAuth JSON dosyasının yolunu verin.")
         try:
-            print(google.bagla(os.path.expanduser(a.istek[1])))
+            print(google.bagla(os.path.expanduser(a.istek[1]), yazma=a.yazma))
         except Exception as exc:
             from .baglam import AracHatasi
             print(str(exc) if isinstance(exc, AracHatasi) else "Google bağlantısı kurulamadı. " + type(exc).__name__)

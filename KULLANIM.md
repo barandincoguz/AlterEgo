@@ -2,7 +2,7 @@
 
 Çıkarım Qwen4 ve oMLX üzerinde, konuşma tanıma yerel Whisper ile çalışır. Web araştırması
 dış sitelere ve seçilen arama sağlayıcılarına sorgu gönderir. Google araçları ayrı OAuth izni gerektirir.
-[Son bağımsız denetim](DENETIM.md) hangi görevlerin Mac üzerinde doğrulandığını gösterir.
+[Canlı uygulama denetimi](MVP.md) bu Mac üzerindeki son gözlemleri, [önceki rapor](DENETIM.md) ilk sürümü kapsar.
 
 ## Nereden açılır
 
@@ -15,12 +15,15 @@ dış sitelere ve seçilen arama sağlayıcılarına sorgu gönderir. Google ara
 | Kısayol (⌃Space) | Raycast → Script Commands → Add Directory → `~/YerelAjan-V3/raycast`, "Ajan" komutuna ⌃Space ata | macOS penceresi |
 | Planlı | "her sabah 08:30'da gelen kutumu özetle" de | macOS penceresi (2 dk yanıt yoksa yapılmaz) |
 
-- **Ekran kontrolü** gerçek fare ve klavyeyle yapılır (Freefall Drive modu). Görevde bir uygulama adı geçiyorsa
-  ("Notlar'da…", "Chrome'da…") tıklanacak yerler o uygulamanın erişilebilirlik ağacından bulunur, kapalıysa uygulama
-  açılır. Belirsiz hedefte tüm ekran için ayrı onay gerekir. AX öğesindeki değişimi denetleyemediğinde
-  ajan görevi doğrulanamadı olarak kapatır. `bir uygulama adı + uygulamasında + görev` biçiminde
-  komut doğrudan Freefall'a aktarılabilir. `ayar.json` içinde `"bilgisayar_arkaplan": true` seçeneği
-  hedef uygulamada arka plan modunu etkinleştirir.
+- **Ekran kontrolü** için “Bilgisayarımı kullan” diye başlayabilirsin. Qwen4 uygun uygulamayı seçer.
+  Her adım Freefall Drive ile bir uygulamada çalışır. İsim veya koordinat vermen gerekmez.
+  Aynı uygulamada birden çok belge varsa doğru pencereyi önde bırak. “Önce mevcut değeri oku”
+  dersen Freefall özel uygulama görüntüsünden erişilebilirlik ve OCR metnini alabilir.
+  Gerçek fare ve klavye kullanılır. Eylemden sonra beklenen yeni ekran değeri kontrol edilir.
+  Eşleşme olmazsa sonraki adım durur. Görünen değer diske yazıldığını kanıtlamaz.
+  “Kaydetme” koşulunda otomatik kaydı önlemek için ekran değişikliği başlatılmaz.
+  `ayar.json` içindeki `"bilgisayar_arkaplan": true` seçeneği eski arka plan moduna geçirir.
+  Hedef uygulamasız genel ekran yakalama ayrı onay ister. Özel Freefall akışı tek uygulama ister.
 - Bas-konuş V1 içindeki yerel kayıt düğmesini ve Terminal mikrofon iznini kullanır. En fazla 60 saniye
   basılı tut. Kayıt geçici dizinde işlenir. Bu komut ses dosyasının yanına metin yazmaz.
 - **Ctrl-C** çalışan görevi durdurur (ekran kontrolü dahil). Ekran sürülürken **fareye/klavyeye dokunman** kontrolü
@@ -37,7 +40,8 @@ dış sitelere ve seçilen arama sağlayıcılarına sorgu gönderir. Google ara
 - "Yarınki toplantının saat değişikliğini bildiren kısa bir metin hazırla" (yerel yanıt)
 - "~/kod/proje deposunda log çağrılarını logging modülüne taşı, testleri çalıştır" → ayrı dal + worktree, push onaylı
 - "YouTube'da 'swift concurrency' ara ve en çok izleneni aç"
-- "Safari'de açık formda Ad alanına Ali, Soyad alanına Yılmaz yaz" → ekranda gerçekten yapar
+- "Bilgisayarımı kullan. Önce 12 ile 17’yi ekranda çarp. Sonucu açık boş hesap.txt belgesine yaz."
+- "Bilgisayarımı kullan. Safari’de açık sayfanın Bul alanına proje kodu yaz, alanı açık bırak."
 - "Bundan sonra özetleri madde madde ver, hatırla"
 
 ## Ne serbest, ne sorulur
@@ -45,7 +49,13 @@ Serbest: okuma, arama, dosya oluşturma/düzenleme (üzerine yazmadan önce otom
 taşıma, bağlı Gmail ve Takvimde okuma, belge/hesap/kod (ayrı dalda), uygulama/sekme açma, ekran
 kullanımı, indirme (https'ten git clone, curl/wget GET, pip install, `npm install --ignore-scripts`, yt-dlp).
 
-Google hesabına yazma, gönderme ve davet kapalıdır. Bu sürümde kapsam yükseltmesi yoktur.
+Google bağlantısı varsayılan olarak salt okunur. Yazma kapsamıyla bağlandığında **her yazma için**
+hedef ve içeriği inceleyip onayla. Düz metin Gmail taslağı oluşturma, ileti gönderme, iletiyi Çöp'e taşıma,
+birincil takvimde tekil etkinlik oluşturma, davetli ekleme ve etkinlik silme desteklenir.
+Gmail'de kalıcı silme yoktur. HTML, ek ve yinelenen etkinlikler kapsam dışıdır.
+Sunucu ayrıca onay isterse bu kez yalnız tek çağrı için izin verilir. Eksik hedef veya uzun önizleme
+işlemi durdurur. Belirsiz bir sonuçta göndermeyi veya kaydı yeniden istemeden önce Google'dan kontrol et.
+Zamanlı görevlerde Google yazması ve masaüstü denetimi kapalıdır.
 
 Merkezi onay isteyen işlemler
 - kullanıcı dosyalarını Çöp’e taşıma, `git push` ve geçmişi silen Git işlemleri
@@ -84,7 +94,10 @@ Terminal çekirdek (sandbox) kuralları, komut nasıl yazılırsa yazılsın (`b
 ## Kurulum adımları (bir kez)
 1. **Google** için [kişisel masaüstü istemcisi oluştur](https://console.cloud.google.com/auth/overview/personal?apis=ws%2Cwsmcp%2Ctasksmcp&clientType=desktop&isAgent=true).
    JSON dosyasını yerel olarak indir. `ajan google-bagla "/dosyanın/tam/yolu.json"` komutunu çalıştır.
-   Tarayıcıda yalnız `gmail.readonly` ve `calendar.events.readonly` yetkilerini kabul et.
+   Bu komut `gmail.readonly` ve `calendar.events.readonly` ister. Kontrollü yazma için
+   `ajan --yazma google-bagla "/dosyanın/tam/yolu.json"` ile `gmail.modify` ve `calendar.events` istenir.
+   Bunlar Google düzeyinde geniş kapsamlardır. Yerel izin listesi eylemleri sınırlar.
+   Salt okumaya dönmek için Google hesabındaki uygulama erişimini kaldırıp ilk komutla tekrar bağlan.
    PKCE ile yerel dönüş adresi kullanılır. Belirteç macOS Anahtar Zinciri'nde YerelAjan.V3 altında kalır.
    `ajan durum` kaydı denetler. Fiilî erişimi sınamak için bir okuma isteği gerekir.
    [Google kurulum kılavuzu](https://developers.google.com/workspace/guides/configure-mcp-servers)
@@ -107,7 +120,9 @@ Terminal çekirdek (sandbox) kuralları, komut nasıl yazılırsa yazılsın (`b
 Her konu bir not; gözlemler `- [kategori] olgu (tarih)`. Değişen bilginin eskisi silinmez, üstü çizilip tarihlenir.
 `is-akislari/` otomatik oluşturulabilen yöntemleri, `gorevler/` araç adları ile görev durumunu içerir.
 Hassas bilgi filtresi kusursuz değildir. Parolaları ve anahtarları komuta yazma.
-Oturum geçmişi, görev kaydı ve kalıcı tercihler ayrıdır.
+Oturum geçmişi, görev kaydı ve kalıcı tercihler ayrıdır. Yeni oturumda yöntem adını kullanabilir
+veya önceki işi tarif edebilirsin. Öğrenme her görevde yapılmaz. Yöntem ve tercihler eylem izni vermez.
+Yerel arayüz bağlantısı için `ajan stdio` komutunun [ileti biçimine](MVP.md) bak.
 
 ## Testler
 - `bin/gece-testi [tur]`: birim testleri + 22 uçtan uca senaryo (gerçek yerel model, sentetik veri, tüm onaylar
@@ -115,7 +130,7 @@ Oturum geçmişi, görev kaydı ve kalıcı tercihler ayrıdır.
 - Hızlı: `.venv/bin/python -I -m pytest tests/test_birim.py -q`
 
 ## Geri dönüş
-Denetim öncesindeki sürüme geri dönme ve kapsam sınırları [denetim kaydında](DENETIM.md) yer alır.
+Ajan ve Freefall için birlikte [geri dönüş adımları](MVP.md) uygulanır.
 V1 (`~/YerelAjan-20261221`), V2 (`~/YerelAjan-V2`) ve oMLX ayarlarına dokunulmadı. V3'ü kaldırmak için
 `~/.local/bin/ajan` bağlantısını sil; veriler `~/.yerelajan` altında.
 
@@ -123,8 +138,8 @@ V1 (`~/YerelAjan-20261221`), V2 (`~/YerelAjan-V2`) ve oMLX ayarlarına dokunulma
 - Tek ekran: harici monitördeki pencereler görülmez (Freefall tek ekran yakalar).
 - Model kuyruğu tek: ekran görevi sırasında Freefall'ın planlayıcısı, karar modeli ve beyin aynı modeli sırayla
   kullanır; ekran görevleri 10–60 sn sürebilir.
-- Uygulama adı geçmeyen tam ekran görevlerinde Freefall tıklama noktasını yalnız ekran görüntüsünden tahmin eder;
-  Retina ekranda bu tahmin ~70 pt şaşabildi. Bu yüzden görevde uygulamanın adını söylemek doğruluğu çok artırır.
+- Uygulama kapsamı dışındaki tam ekran işlerinde AX tablosu yoktur. Küçük hedefler, aynı adlı iki pencere
+  ve katmanlı menülerde isabet garantisi yoktur. Görüntü aynı uygulamanın birden çok penceresini içerebilir.
 - Ekran görevleri kullanıcı fareye/klavyeye dokununca durur. Gece ya da ekran kilitliyken ekran işi yapılamaz
   (gözetimsiz testler bu senaryoları "atlandı" diye raporlar).
 - Terminalden arayüz otomasyonunun yakalanması metin ve betik incelemesine dayanır: derlenmiş bir ikili dosyayla
@@ -137,7 +152,7 @@ V1 (`~/YerelAjan-20261221`), V2 (`~/YerelAjan-V2`) ve oMLX ayarlarına dokunulma
 - İptal (Ctrl-C) model akışını, terminal komutlarını ve ekran görevini durdurmayı dener. ffmpeg/Whisper/Kestirme/tarayıcı
   gibi uzun araç adımları ise o adım bitince durur. Açık bir onay penceresi iptalle kapanmaz (2 dk sonra kendiliğinden
   "Vazgeç" sayılır).
-- Google bağlantısı kurulmadan Gmail/Takvim araçları görünmez; gerçek Google MCP sunucularıyla uçtan uca test
-  henüz yapılmadı (sahte sunucuyla test edildi).
+- Google etiket listesi ve dar filtreli Takvim sorgusu canlı sınandı. Yazma testleri sentetik ve
+  reddedilen isteklerle sınırlıdır. Gerçek gönderim, davet ve silme yapılmadı.
 - Zotero kurulu değil (araç hazır; Zotero açılınca çalışır). Docling eklenmedi (taranmış/karmaşık PDF'lerde
   MarkItDown zayıf kalabilir).
