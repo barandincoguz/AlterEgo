@@ -129,14 +129,17 @@ class Kopru(Sessiz):
 
     def _calis(self, metin):
         sonuc = {"durum": "hata", "yanit": "Çalışma kesildi. Son eylemi kontrol edin.", "kanit": "eksik", "ekran_sonucu": None}
+        normal = False
         try:
             sonuc = self.ajan.calistir(metin, self.iptal)
+            normal = True
         except Exception:
             pass  # İstisnanın içinde hassas veri bulunabilir.
         finally:
             with self.kilit:
+                # Dönüş normal değilse ozel bayrağı güvenilmez: gizli kabul et.
                 self.yayin("sonuc", **{k: sonuc.get(k) for k in ("gorev", "durum", "yanit", "kanit", "sure", "ekran_sonucu")},
-                           hassas=bool(getattr(self.ajan, "ozel", False)))
+                           hassas=True if not normal else bool(getattr(self.ajan, "ozel", False)))
                 self.istek = None
 
     def _ses(self, g, k_istek):

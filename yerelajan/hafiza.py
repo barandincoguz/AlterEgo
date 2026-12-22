@@ -145,8 +145,13 @@ class Hafiza:
     def _kasa_mtime_ns(self):
         en = self.kasa.stat().st_mtime_ns
         for d in self.kasa.rglob("*"):
-            if d.is_dir() and "gorevler" not in d.parts:
-                en = max(en, d.stat().st_mtime_ns)
+            if "gorevler" in d.parts:
+                continue
+            try:
+                if d.is_dir() or d.suffix == ".md":  # Obsidian yerinde kaydeder: dizin mtime'ı değişmez.
+                    en = max(en, d.stat().st_mtime_ns)
+            except OSError:
+                pass
         return en
 
     def _degistiyse_esitle(self):

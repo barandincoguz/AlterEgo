@@ -152,11 +152,14 @@ class Kopru:
             if kopru.sorucu is None or olay.is_set():
                 return False
             t = time.time()
+            oturum = gate.s
+            await oturum.label("Waiting for you")  # İstemci "kullanıcı devraldı" sayıp görevi durdurmasın.
             try:
                 kayit["onay"] = bool(await asyncio.to_thread(kopru.sorucu, "bilgisayar", f"Ekranda kritik eylem: {ozet}",
                                                              f"Freefall bu adımı riskli buldu: {neden}"))
             finally:
                 kopru.onay_suresi += time.time() - t  # kullanıcının düşündüğü süre görev süresinden düşmez
+                await oturum.label("Working")
             return kayit["onay"] and kopru.iptal is olay and not olay.is_set()
 
         dispatch.WireGate.ask = ask

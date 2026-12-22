@@ -1206,6 +1206,46 @@ def test_iki_hafiza_birbirini_gorur(tmp_path):
     assert b.ara("kahve")
 
 
+def test_hafiza_yerinde_duzenleme_gorulur(tmp_path):
+    from yerelajan.hafiza import Hafiza
+    h = Hafiza(None, kasa=tmp_path / "kasa", arkaplan=False)
+    h.kaydet("kahve", "şekersiz", "tercih")
+    assert h.ara("kahve")
+    dosya = next((tmp_path / "kasa").rglob("*.md"))
+    metin = dosya.read_text(encoding="utf-8")
+    st = dosya.stat().st_mtime_ns
+    # Obsidian gibi yerinde kaydet: dizin mtime değişmez, dosya mtime değişir.
+    with open(dosya, "r+", encoding="utf-8") as f:
+        f.write(metin.replace("şekersiz", "sütlüyok"))
+    os.utime(dosya, ns=(st + 5_000_000_000, st + 5_000_000_000))
+    assert any("sütlüyok" in r["bilgi"] for r in h.ara("kahve"))
+
+
+def test_freefall_onay_etiketleri_sirali(monkeypatch):
+    import asyncio, threading
+    from types import SimpleNamespace
+    from freefall.providers.openai_compatible import OpenAICompatibleProvider
+    from freefall.server import dispatch
+    from freefall.brain import loop as L
+    from yerelajan.araclar import bilgisayar as B
+    for nesne, ad in ((OpenAICompatibleProvider, "headers"), (dispatch.WireGate, "ask"), (L.Brain, "run")):
+        monkeypatch.setattr(nesne, ad, getattr(nesne, ad))
+    k = object.__new__(B.Kopru)
+    k.onaylar, k.onay_suresi, k.kaydetme = [], 0.0, False
+    k.iptal = threading.Event()
+    olaylar = []
+    k.sorucu = lambda tur, baslik, ayrinti: olaylar.append("soru") or True
+    k._yamala()
+
+    class Oturum:
+        async def label(self, ad):
+            olaylar.append(ad)
+
+    gate = SimpleNamespace(s=Oturum())
+    r = asyncio.run(dispatch.WireGate.ask(gate, SimpleNamespace(raw="press cmd+q"), SimpleNamespace(reason="x")))
+    assert r is True and olaylar == ["Waiting for you", "soru", "Working"]
+
+
 def test_cjk_temizle():
     from yerelajan.ajan import cjk_temizle
     assert cjk_temizle("Günde约 +%0,05") == "Günde +%0,05"
@@ -1236,6 +1276,25 @@ def test_stdio_sonuc_hassas(monkeypatch):
     satirlar = [json.loads(s) for s in cikis.getvalue().splitlines() if s.strip()]
     sonuc = [s for s in satirlar if s["tur"] == "sonuc"][0]
     assert sonuc["hassas"] is True
+
+
+def test_stdio_sonuc_istisnada_hassas_true(monkeypatch):
+    import io
+    from types import SimpleNamespace
+    from yerelajan import stdio
+    sahte = SimpleNamespace(gecmis=[], oturum_gruplar=set(), ozel=False, ozel_gecmis=False, hafiza=None, bekle=lambda: None)
+
+    def calistir(metin, iptal):
+        raise RuntimeError("beklenmeyen")
+    sahte.calistir = calistir
+    monkeypatch.setattr(stdio, "kur_ajan", lambda *a: sahte)
+    cikis = io.StringIO()
+    k = stdio.Kopru(cikis)
+    k.al({"tur": "sohbet", "istek": "h1", "metin": "parolam abc"})
+    k.isci.join(5)
+    satirlar = [json.loads(s) for s in cikis.getvalue().splitlines() if s.strip()]
+    sonuc = [s for s in satirlar if s["tur"] == "sonuc"][0]
+    assert sonuc["durum"] == "hata" and sonuc["hassas"] is True
 
 
 def test_stdio_alt_surec_protokol_borusunu_gormez():
