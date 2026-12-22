@@ -26,6 +26,8 @@
 	<true/>
 	<key>NSHighResolutionCapable</key>
 	<true/>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>Yerel Ajan, uygulamaları sizin isteğinizle kontrol etmek için Apple Events kullanır.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Bas-konuş komutlarını yerel olarak yazıya dökmek için.</string>
 	<key>NSPrincipalClass</key>
