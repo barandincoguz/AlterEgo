@@ -26,6 +26,10 @@ struct ApprovalCard: View {
             let expired = countdown.expired(at: context.date)
             content(remaining: countdown.remaining(at: context.date), expired: expired, now: context.date)
         }
+        // Paneller orderOut sonrası yeniden kullanılır: silahlanma, barındıran yüzey görünür olunca baştan sayılır.
+        .onReceive(NotificationCenter.default.publisher(for: .approvalSurfaceDidShow)) { _ in
+            shownAt = Date()
+        }
     }
 
     private var isExpired: Bool {

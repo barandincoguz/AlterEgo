@@ -4,7 +4,9 @@ import SwiftUI
 import YerelAjanCore
 
 final class CapsulePanel: NSPanel {
-    override var canBecomeKey: Bool { true }
+    /// Yalnız onay beklerken anahtar olabilir; Durdur'a tıklamak başka uygulamanın tuş vuruşlarını çalmaz.
+    var allowsKey: () -> Bool = { false }
+    override var canBecomeKey: Bool { allowsKey() }
     override var canBecomeMain: Bool { false }
 }
 
@@ -61,8 +63,11 @@ final class CapsuleController: NSObject, UNUserNotificationCenterDelegate {
             mainWindowKey: mainWindowKey,
             commandBarVisible: commandBar.isVisible
         )
+        AppModel.surface.mainWindowKey = mainWindowKey
+        AppModel.surface.commandBarVisible = commandBar.isVisible
         notifyIfNeeded()
         guard yeni != mode || panel == nil else { return }
+        let onceki = mode
         mode = yeni
         switch yeni {
         case .hidden:
@@ -73,6 +78,9 @@ final class CapsuleController: NSObject, UNUserNotificationCenterDelegate {
             panel.setContentSize(yeni == .approval ? NSSize(width: 420, height: 320) : NSSize(width: 360, height: 44))
             position(panel)
             panel.orderFrontRegardless()
+            if yeni == .approval || onceki == .hidden {
+                NotificationCenter.default.post(name: .approvalSurfaceDidShow, object: nil)
+            }
         }
     }
 
@@ -103,6 +111,8 @@ final class CapsuleController: NSObject, UNUserNotificationCenterDelegate {
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
         panel.isReleasedWhenClosed = false
         panel.hidesOnDeactivate = false
+        panel.becomesKeyOnlyIfNeeded = true
+        panel.allowsKey = { [weak self] in self?.store.pendingApproval != nil }
         return panel
     }
 
@@ -111,14 +121,21 @@ final class CapsuleController: NSObject, UNUserNotificationCenterDelegate {
     private func notifyIfNeeded() {
         let soru = store.pendingApproval?.soru
         guard soru != lastApprovalSoru else { return }
+        let center = UNUserNotificationCenter.current()
+        if let eski = lastApprovalSoru {
+            // Onay bitti (yanıtlandı, süresi doldu ya da temizlendi): bildirim merkezinde kalmasın.
+            center.removeDeliveredNotifications(withIdentifiers: ["onay-\(eski)"])
+            center.removePendingNotificationRequests(withIdentifiers: ["onay-\(eski)"])
+        }
         lastApprovalSoru = soru
         guard let approval = store.pendingApproval else { return }
         guard !NSApp.isActive else { return }
+        // Başlık ve ayrıntı (yazılan metin, dosya yolu, adres) bildirim merkezine sızmaz.
         let content = UNMutableNotificationContent()
-        content.title = "Onay bekleniyor: \(approval.baslik)"
+        content.title = "Yerel Ajan onay bekliyor"
+        content.body = "Ayrıntı için tıklayın"
         content.sound = .default
         let request = UNNotificationRequest(identifier: "onay-\(approval.soru)", content: content, trigger: nil)
-        let center = UNUserNotificationCenter.current()
         // İzin ilk onayda istenir; verilmediyse bildirim atlanır.
         center.requestAuthorization(options: [.alert, .sound]) { granted, _ in
             guard granted else { return }
@@ -131,7 +148,12 @@ final class CapsuleController: NSObject, UNUserNotificationCenterDelegate {
         didReceive response: UNNotificationResponse,
         withCompletionHandler completionHandler: @escaping () -> Void
     ) {
-        Task { @MainActor in self.panel?.orderFrontRegardless() }
+        Task { @MainActor in
+            // Onay çoktan bittiyse tıklama hiçbir şey yapmaz.
+            if self.store.pendingApproval != nil, self.mode == .approval {
+                self.panel?.orderFrontRegardless()
+            }
+        }
         completionHandler()
     }
 }

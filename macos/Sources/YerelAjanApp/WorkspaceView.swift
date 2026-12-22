@@ -63,7 +63,7 @@ struct WorkspaceView: View {
             Text("Kayıtlı tüm sohbetler bu Mac'ten silinir. Hafıza etkilenmez.")
         }
         .sheet(item: Binding(
-            get: { store.pendingApproval },
+            get: { AppModel.surface.approvalSurface == .sheet ? store.pendingApproval : nil },
             set: { _ in /* Dismissed strictly via explicit Vazgeç / Onayla actions */ }
         )) { approval in
             ApprovalSheetView(approval: approval) { kabul in

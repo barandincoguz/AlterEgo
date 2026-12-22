@@ -11,7 +11,8 @@ Aynı `ajan stdio` oturumunu kullanır, ikinci bir model veya servis başlatmaz.
 
 **Kurulum:** `bin/ajan-ui --kur` uygulamayı derler, `~/Applications/YerelAjan.app` olarak kurar ve iki LaunchAgent
 ekler: `tr.yerelajan.model` (modeli oturum açılışında başlatır) ve `tr.yerelajan.ui` (uygulamayı arka planda başlatır).
-`bin/ajan-ui --kaldir` ikisini ve kurulu uygulamayı kaldırır. `~/.yerelajan` verisine dokunmaz.
+`bin/ajan-ui --kaldir` ikisini kaldırır, çalışan uygulamayı kapatır ve `~/Applications/YerelAjan.app`'i Finder ile Çöp Sepeti'ne taşır
+(`rm` kullanmaz). `~/.yerelajan` verisine dokunmaz. Tek kopya çalışır: `ajan-ui` kuruluysa kurulu kopyayı açar.
 Yalnız derlemek için `bin/ajan-ui --derle`, ana pencereyi açmak için `ajan-ui`.
 
 **Komut çubuğu (⌃Space):**
@@ -20,13 +21,15 @@ Yalnız derlemek için `bin/ajan-ui --derle`, ana pencereyi açmak için `ajan-u
   veya model kapalıysa gönderilmez, taslak olarak çubukta kalır.
 - Menü çubuğundaki **Sesli yanıt** (varsayılan kapalı) açılırsa yanıtlar Yelda sesiyle okunur. Herhangi bir ⌃Space basışı konuşmayı durdurur.
 - Raycast'teki ⌃Space atamasıyla çakışırsa birini kaldır (Raycast artık gerekmez).
+- Klavye giriş kaynağı kısayolu da ⌃Space olabilir: Sistem Ayarları → Klavye → Klavye Kısayolları → Giriş Kaynakları'nda kapat ya da değiştir.
+- Model hazır değilse çubukta "Model başlatılıyor…" ya da "Model kapalı" + **Başlat** görünür; Enter reddedilirse nedeni çubukta yazar, metin silinmez.
 
 **Kapsül (sağ üst):** görevin geçerli adımını gösterir, `Durdur` düğmesi vardır.
-- Onaylar kartta tam ayrıntı ve 120 sn geri sayımla gösterilir. Kart aynı anda yalnız bir yerde görünür:
-  ana penceredeki sayfada, komut çubuğunda ya da kapsülde.
+- Onaylar kartta tam ayrıntı ve 120 sn geri sayımla gösterilir. Kart aynı anda yalnız tek yüzeyde görünür:
+  komut çubuğu açıksa orada, değilse ana pencere önde ise sayfada, hiçbiri değilse kapsülde.
 - `Onayla` kart göründükten 1 sn sonra ve ayrıntı sonuna kadar okunduktan sonra etkinleşir (kısa metinde kaydırma gerekmez).
   Return'e bağlı değildir. `Vazgeç` her zaman çalışır, `Esc` de vazgeçer. Süre dolarsa istek reddedilir.
-- Uygulama önde değilse macOS bildirimi gönderilir.
+- Uygulama önde değilse macOS bildirimi gönderilir (içeriği genel: "Yerel Ajan onay bekliyor"; ayrıntı bildirime yazılmaz).
 - Kapsül Freefall'ın ekran görüntüsünden gizlenir. Ekran sürülürken Freefall kendi göstergesini çıkarır, `Esc×2` durdurur.
 
 **Kenar çubuğu:**
@@ -215,8 +218,8 @@ Kod geri dönüşü OAuth iznini veya kullanıcı verilerini değiştirmez.
   ile "mevcut"u açılış anında ayırır); böyle araçlar `onayli` çalıştırma ister ya da çıktıyı geçici klasöre yazar.
 - Freefall odak bilinmediğinde Enter için gereksiz onay isteyebilir (beyin bu yüzden düğme adını tercih eder).
 - İptal (Ctrl-C) model akışını, terminal komutlarını ve ekran görevini durdurmayı dener. ffmpeg/Whisper/Kestirme/tarayıcı
-  gibi uzun araç adımları ise o adım bitince durur. Açık bir onay penceresi iptalle kapanmaz (2 dk sonra kendiliğinden
-  "Vazgeç" sayılır).
+  gibi uzun araç adımları ise o adım bitince durur. Uygulamada iptal bekleyen onayı hemen bırakır (Vazgeç sayılır); terminal
+  oturumunda açık onay 2 dk sonra kendiliğinden "Vazgeç" sayılır.
 - Google etiket listesi ve dar filtreli Takvim sorgusu canlı sınandı. Yazma testleri sentetik ve
   reddedilen isteklerle sınırlıdır. Gerçek gönderim, davet ve silme yapılmadı.
 - Zotero kurulu değil (araç hazır; Zotero açılınca çalışır). Docling eklenmedi (taranmış/karmaşık PDF'lerde

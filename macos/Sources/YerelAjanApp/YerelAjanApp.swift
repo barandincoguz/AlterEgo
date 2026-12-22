@@ -1,4 +1,5 @@
 import AppKit
+import Observation
 import SwiftUI
 import YerelAjanCore
 
@@ -26,9 +27,22 @@ enum SidebarSection: String, Hashable, Identifiable {
     }
 }
 
+/// Onay kartının hangi yüzeyde görüneceğine karar veren pencere durumu (kapsül denetçisi günceller).
+@MainActor
+@Observable
+final class SurfaceState {
+    var mainWindowKey = false
+    var commandBarVisible = false
+
+    var approvalSurface: ApprovalSurface {
+        CapsuleLogic.approvalSurface(mainWindowKey: mainWindowKey, commandBarVisible: commandBarVisible)
+    }
+}
+
 @MainActor
 enum AppModel {
     static let store = SessionStore.makeDefault()
+    static let surface = SurfaceState()
     /// Ana pencereyi açan eylem; SwiftUI sahnesi kurulunca doldurulur.
     static var openMainWindow: (() -> Void)?
 }
@@ -46,9 +60,40 @@ final class AppLifecycleDelegate: NSObject, NSApplicationDelegate {
     private let recorder = VoiceRecorder()
     private var seenRunning: Set<String> = []
     private var spokenTurnID: String?
+    private var pendingPrompt: String?
+    private var purgeTimer: Timer?
+    private static let showWindowNotification = Notification.Name("tr.yerelajan.v3.ui.pencereAc")
+
+    /// Aynı paket kimliğiyle başka bir kopya çalışıyorsa onu öne alır ve bu süreç backend başlatmadan çıkar.
+    private func yieldToRunningInstance() -> Bool {
+        let me = ProcessInfo.processInfo.processIdentifier
+        let id = Bundle.main.bundleIdentifier ?? "tr.yerelajan.v3.ui"
+        guard let other = NSRunningApplication.runningApplications(withBundleIdentifier: id)
+            .first(where: { $0.processIdentifier != me }) else { return false }
+        if !CommandLine.arguments.contains("--arkaplan") {
+            DistributedNotificationCenter.default().postNotificationName(
+                Self.showWindowNotification, object: nil, userInfo: nil, deliverImmediately: true)
+        }
+        other.activate()
+        return true
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         signal(SIGPIPE, SIG_IGN)
+        if yieldToRunningInstance() {
+            DispatchQueue.main.async { NSApp.terminate(nil) }
+            return
+        }
+        DistributedNotificationCenter.default().addObserver(
+            forName: Self.showWindowNotification, object: nil, queue: .main
+        ) { _ in
+            MainActor.assumeIsolated { Self.focusMainWindow() }
+        }
+        Housekeeping.purgeStaleVoiceFiles(in: Housekeeping.defaultTempDirectory)
+        // Arşiv 30 günlük ömrünü uygulama açıkken de uygular (açılışta init'te bir kez, sonra günlük).
+        purgeTimer = Timer.scheduledTimer(withTimeInterval: 86_400, repeats: true) { _ in
+            MainActor.assumeIsolated { AppModel.store.purgeArchive() }
+        }
         NSApp.setActivationPolicy(.regular)
         applyRequestedAppearanceIfSpecified()
         if !CommandLine.arguments.contains("--arkaplan") {
@@ -166,10 +211,22 @@ final class AppLifecycleDelegate: NSObject, NSApplicationDelegate {
             if let comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
                let metin = comps.queryItems?.first(where: { $0.name == "metin" })?.value,
                !metin.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                onOpenPrompt?(metin)
-                NSApp.activate(ignoringOtherApps: true)
+                if let handler = onOpenPrompt {
+                    handler(metin)
+                } else {
+                    // --arkaplan: pencere yok. Metni sıraya al, pencereyi aç; sahne kurulunca teslim edilir.
+                    pendingPrompt = metin
+                }
+                Self.focusMainWindow()
             }
         }
+    }
+
+    /// Pencere sahnesi kurulunca sıradaki `yerelajan://` metnini teslim eder.
+    func deliverPendingPrompt() {
+        guard let metin = pendingPrompt, let handler = onOpenPrompt else { return }
+        pendingPrompt = nil
+        handler(metin)
     }
 
     @MainActor
@@ -200,7 +257,7 @@ struct YerelAjanApp: App {
     }
 
     var body: some Scene {
-        WindowGroup("Yerel Ajan", id: "main") {
+        Window("Yerel Ajan", id: "main") {
             WorkspaceView(
                 store: store,
                 selectedSection: $selectedSection,
@@ -214,6 +271,7 @@ struct YerelAjanApp: App {
                     draftInput = prompt
                     selectedSection = .chat
                 }
+                delegate.deliverPendingPrompt()
             }
         }
         .defaultLaunchBehavior(CommandLine.arguments.contains("--arkaplan") ? .suppressed : .automatic)

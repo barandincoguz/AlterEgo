@@ -1,4 +1,5 @@
 import AppKit
+import Observation
 import SwiftUI
 import YerelAjanCore
 
@@ -18,17 +19,41 @@ final class CommandBarPanel: NSPanel {
     }
 }
 
+/// Panel anahtar pencere olunca artan sayaç; SwiftUI alanı buna bakıp odağı alır.
+@MainActor
+@Observable
+final class CommandBarFocus {
+    var tick = 0
+}
+
 @MainActor
 final class CommandBarController {
     private let store: SessionStore
     private var panel: CommandBarPanel?
     private let panelWidth: CGFloat = 640
+    private let focus = CommandBarFocus()
+    private var keyObserver: NSObjectProtocol?
 
     var openMainWindow: () -> Void = {}
     var onVisibilityChange: () -> Void = {}
 
     init(store: SessionStore) {
         self.store = store
+        // Panel açılışta (gizli) kurulur: görünüm ilk ⌃Space'ten önce hazır olur.
+        let panel = makePanel()
+        self.panel = panel
+        keyObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.didBecomeKeyNotification, object: panel, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.focus.tick += 1
+                // SwiftUI alanı anahtar olma sonrası bir tur geç hazır olabilir.
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(120))
+                    self?.focus.tick += 1
+                }
+            }
+        }
     }
 
     var isVisible: Bool { panel?.isVisible ?? false }
@@ -40,6 +65,9 @@ final class CommandBarController {
     func show() {
         let panel = self.panel ?? makePanel()
         self.panel = panel
+        // Çubuk etkinleştirici değildir; ⌃Space uygulamayı öne alır ki ilk yazı alana düşsün.
+        NSApp.activate(ignoringOtherApps: true)
+        Task { await store.refreshSystemStatus() }
         let screen = NSScreen.screens.first(where: { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) }) ?? NSScreen.main
         if let vf = screen?.visibleFrame {
             let size = panel.frame.size
@@ -49,7 +77,9 @@ final class CommandBarController {
             ))
         }
         panel.makeKeyAndOrderFront(nil)
+        focus.tick += 1
         NotificationCenter.default.post(name: .commandBarDidShow, object: nil)
+        NotificationCenter.default.post(name: .approvalSurfaceDidShow, object: nil)
         onVisibilityChange()
     }
 
@@ -61,6 +91,7 @@ final class CommandBarController {
     private func makePanel() -> CommandBarPanel {
         let view = CommandBarView(
             store: store,
+            focus: focus,
             onOpenMainWindow: { [weak self] in
                 self?.hide()
                 self?.openMainWindow()
@@ -71,7 +102,7 @@ final class CommandBarController {
         host.sizingOptions = [.preferredContentSize]
         let panel = CommandBarPanel(
             contentRect: NSRect(x: 0, y: 0, width: panelWidth, height: 120),
-            styleMask: [.borderless, .nonactivatingPanel],
+            styleMask: [.borderless],
             backing: .buffered,
             defer: false
         )
@@ -91,10 +122,13 @@ final class CommandBarController {
 
 extension Notification.Name {
     static let commandBarDidShow = Notification.Name("tr.yerelajan.commandBarDidShow")
+    /// Onay kartını barındıran panel görünür olduğunda gönderilir; kartın 1 sn silahlanması baştan sayılır.
+    static let approvalSurfaceDidShow = Notification.Name("tr.yerelajan.approvalSurfaceDidShow")
 }
 
 struct CommandBarView: View {
     let store: SessionStore
+    let focus: CommandBarFocus
     let onOpenMainWindow: () -> Void
     let onClose: () -> Void
 
@@ -133,10 +167,13 @@ struct CommandBarView: View {
                 }
             }
 
+            readinessLine
+
             if let notice = store.statusNotice {
                 Text(notice)
                     .font(.caption)
                     .foregroundStyle(Color(nsColor: .systemOrange))
+                    .accessibilityIdentifier("command-bar-notice")
             }
 
             if let approval = store.pendingApproval {
@@ -189,8 +226,45 @@ struct CommandBarView: View {
         .onExitCommand(perform: onClose)
         .onAppear { focused = true; takeDraft() }
         .onChange(of: store.voiceDraft) { _, _ in takeDraft() }
+        .onChange(of: focus.tick) { _, _ in focused = true }
+        .onChange(of: store.modelState) { _, durum in
+            if durum == .hazir { store.statusNotice = nil }
+        }
         .onReceive(NotificationCenter.default.publisher(for: .commandBarDidShow)) { _ in
             focused = true
+        }
+    }
+
+    @ViewBuilder
+    private var readinessLine: some View {
+        if case .disconnected = store.connectionState {
+            HStack(spacing: Spacing.sm) {
+                Text("Arka plan bağlantısı yok")
+                Button("Yeniden bağlan") { Task { await store.reconnect() } }
+                    .controlSize(.small)
+            }
+            .font(.caption)
+            .foregroundStyle(Color(nsColor: .systemOrange))
+        } else if case .connecting = store.connectionState {
+            Text("Bağlanıyor…").font(.caption).foregroundStyle(Color.secondary)
+        } else if store.modelState == .baslatiliyor {
+            HStack(spacing: Spacing.sm) {
+                ProgressView().controlSize(.small)
+                Text("Model başlatılıyor…")
+            }
+            .font(.caption)
+            .foregroundStyle(Color.secondary)
+            .accessibilityIdentifier("command-bar-model-status")
+        } else if store.modelState == .kapali {
+            HStack(spacing: Spacing.sm) {
+                Text("Model kapalı")
+                Button("Başlat") { Task { await store.startModel() } }
+                    .controlSize(.small)
+                    .accessibilityIdentifier("command-bar-model-start")
+            }
+            .font(.caption)
+            .foregroundStyle(Color(nsColor: .systemOrange))
+            .accessibilityIdentifier("command-bar-model-status")
         }
     }
 
@@ -203,8 +277,22 @@ struct CommandBarView: View {
 
     private func submit() {
         let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, store.canSendMessage else { return }
+        guard !text.isEmpty else { return }
+        guard store.canSendMessage else {
+            store.statusNotice = refusalNotice  // Girdi sessizce yutulmaz; metin kutuda kalır.
+            return
+        }
         input = ""
-        Task { _ = await store.sendMessage(text) }
+        Task {
+            if await !store.sendMessage(text) { input = text }
+        }
+    }
+
+    private var refusalNotice: String {
+        if !store.connectionState.isReady { return "Arka plan bağlantısı hazır değil." }
+        if store.modelState == .baslatiliyor { return "Model başlatılıyor; hazır olunca tekrar Enter'a basın." }
+        if store.modelState == .kapali { return "Model kapalı; Başlat'a basın." }
+        if store.pendingApproval != nil { return "Önce bekleyen onayı yanıtlayın." }
+        return "Görev sürüyor; bitmesini bekleyin ya da Durdur'a basın."
     }
 }

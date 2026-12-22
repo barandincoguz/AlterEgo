@@ -15,6 +15,9 @@ struct MarkdownText: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .textSelection(.enabled)
+        .environment(\.openURL, OpenURLAction { url in
+            LinkPolicy.isOpenable(url) ? .systemAction : .discarded
+        })
     }
 
     @ViewBuilder
