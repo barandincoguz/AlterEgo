@@ -28,15 +28,21 @@ def _saat(v):
             return "Tüm gün"
     v = str(v or "")
     try:
-        return datetime.fromisoformat(v.replace("Z", "+00:00")).strftime("%H:%M")
+        d = datetime.fromisoformat(v.replace("Z", "+00:00"))
+        return (d.astimezone() if d.tzinfo else d).strftime("%H:%M")
     except ValueError:
         return v[:16]
+
+
+def _yerel(d):
+    """MCP yerel saati ofsetsiz ve 'Z' siz bekler."""
+    return d.replace(tzinfo=None).isoformat(timespec="seconds")
 
 
 def _takvim():
     bas = datetime.now().astimezone().replace(hour=0, minute=0, second=0, microsecond=0)
     veri = google.istemci("takvim").cagir("list_events", {
-        "calendarId": "primary", "startTime": bas.isoformat(), "endTime": (bas + timedelta(days=1)).isoformat(),
+        "calendarId": "primary", "startTime": _yerel(bas), "endTime": _yerel(bas + timedelta(days=1)),
         "pageSize": 25, "orderBy": "startTime"})
     ol = [{"saat": _saat(e.get("start") or e.get("startTime")), "baslik": _kisa(e.get("summary") or e.get("title"), 120),
            "yer": _kisa(e.get("location"), 120)} for e in _liste(veri, "events", "items") if isinstance(e, dict)]
@@ -44,9 +50,14 @@ def _takvim():
 
 
 def _posta():
-    veri = google.istemci("gmail").cagir("search_threads", {"query": _SORGU, "pageSize": 10})
+    veri = google.istemci("gmail").cagir("search_threads", {"query": _SORGU, "pageSize": 10, "view": "THREAD_VIEW_SUMMARY"})
     ham = [t for t in _liste(veri, "threads", "messages") if isinstance(t, dict)]
-    ilk = [{"gonderen": _kisa(t.get("from") or t.get("sender"), 80), "konu": _kisa(t.get("subject"), 120)} for t in ham[:3]]
+    ilk = []
+    for t in ham[:3]:
+        ms = [m for m in (t.get("messages") or []) if isinstance(m, dict)]
+        m = ms[0] if ms else {}
+        ilk.append({"gonderen": _kisa(m.get("sender") or m.get("from") or t.get("sender") or t.get("from"), 80),
+                    "konu": _kisa(m.get("subject") or t.get("subject"), 120)})
     sayi = veri.get("resultSizeEstimate") if isinstance(veri, dict) else None
     return {"durum": "tamam", "sayi": sayi if isinstance(sayi, int) and sayi >= len(ham) else len(ham), "ilk": ilk}
 

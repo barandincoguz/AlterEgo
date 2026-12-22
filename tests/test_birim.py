@@ -1428,7 +1428,9 @@ def test_bugun_bolum_hatasi_digerlerini_bozmaz(monkeypatch):
             if self.urun == "takvim":
                 raise RuntimeError("özel ayrıntı")
             assert ad == "search_threads" and veri["query"] == "is:unread is:important newer_than:2d"
-            return {"threads": [{"from": f"K{i} <k{i}@example.com>", "subject": f"Konu {i}"} for i in range(5)]}
+            assert veri["view"] == "THREAD_VIEW_SUMMARY"
+            return {"threads": [{"id": f"t{i}", "messageCount": 1,
+                                 "messages": [{"sender": f"K{i} <k{i}@example.com>", "subject": f"Konu {i}"}]} for i in range(5)]}
     monkeypatch.setattr(google, "bagli_mi", lambda: True)
     monkeypatch.setattr(google, "istemci", Sahte)
     monkeypatch.setattr(mac, "hatirlatici_satirlari", lambda liste=None, bugune_kadar=False: [])
@@ -1449,13 +1451,21 @@ def test_bugun_takvim_etkinlikleri(monkeypatch):
 
         def cagir(self, ad, veri, **k):
             if self.urun == "takvim":
-                return {"events": [{"summary": "Plan", "start": {"dateTime": "2026-12-22T09:30:00+03:00"}, "location": "Ofis"}]}
-            return {"threads": []}
+                import re
+                for k in ("startTime", "endTime"):
+                    assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d", veri[k])
+                return {"events": [{"summary": "Plan", "start": {"dateTime": "2026-12-22T09:30:00+03:00"}, "location": "Ofis"},
+                                   {"summary": "Tatil", "start": {"date": "2026-12-22"}}]}
+            return {}
     monkeypatch.setattr(google, "bagli_mi", lambda: True)
     monkeypatch.setattr(google, "istemci", Sahte)
     monkeypatch.setattr(mac, "hatirlatici_satirlari", lambda liste=None, bugune_kadar=False: [])
     o = bugun.bugun_ozeti()
-    assert o["takvim"]["etkinlikler"] == [{"saat": "09:30", "baslik": "Plan", "yer": "Ofis"}]
+    from datetime import datetime
+    beklenen = datetime.fromisoformat("2026-12-22T09:30:00+03:00").astimezone().strftime("%H:%M")
+    assert o["takvim"]["etkinlikler"] == [{"saat": beklenen, "baslik": "Plan", "yer": "Ofis"},
+                                          {"saat": "Tüm gün", "baslik": "Tatil", "yer": ""}]
+    assert o["posta"] == {"durum": "tamam", "sayi": 0, "ilk": []}
 
 
 def _gecmis_kopru(monkeypatch):
