@@ -274,15 +274,34 @@ def _tarayici(url, bekle=2.0, test=False):
             br.close()
 
 
+ADRES_SURESI = 5  # sn
+
+
+def _adresler(host):
+    """Alan adının adresleri. Ölü bir ad işletim sisteminde 30 sn bekletir; sayfadaki tek bir reklam bütün okumayı durdurmasın."""
+    import socket
+    sonuc = []
+
+    def sor():
+        with contextlib.suppress(OSError):
+            sonuc.append({i[4][0] for i in socket.getaddrinfo(host, None)})
+    t = threading.Thread(target=sor, daemon=True)
+    t.start()
+    t.join(ADRES_SURESI)
+    if not sonuc:
+        raise OSError("ad çözülemedi")
+    return sonuc[0]
+
+
 def _yerel_adres_mi(url):
     """Yerel ağ/bu makine adresi mi? (SSRF: sayfadaki bir talimat ajanı yerel servislere istek attırmasın.)"""
-    import ipaddress, socket
+    import ipaddress
     from urllib.parse import urlsplit
     host = (urlsplit(url).hostname or "").strip("[]")
     if not host or host == "localhost" or host.endswith((".local", ".localhost", ".internal")):
         return True
     try:
-        adresler = {i[4][0] for i in socket.getaddrinfo(host, None)}
+        adresler = _adresler(host)
     except OSError:
         return True
     for a in adresler:

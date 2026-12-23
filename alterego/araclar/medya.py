@@ -49,21 +49,39 @@ def transkript(p, dil=None):
     return metin
 
 
-_FFMPEG_BAYRAKSIZ = {"-vn", "-an", "-sn", "-dn"}
+# Akış belirteci (":v", ":a:0") atılmış adlar. Dosya ya da ağ adresi alan hiçbir seçenek burada yoktur.
+_FFMPEG_BAYRAKSIZ = {"-vn", "-an", "-sn", "-dn", "-shortest", "-hide_banner", "-nostats"}
 _FFMPEG_DEGERLI = {
-    "-ss", "-to", "-t", "-c:v", "-c:a", "-codec:v", "-codec:a", "-vcodec", "-acodec",
-    "-b:v", "-b:a", "-ab", "-vb", "-crf", "-preset", "-tune", "-r", "-s", "-ar", "-ac",
-    "-pix_fmt", "-movflags", "-q:v", "-q:a", "-qscale:v", "-qscale:a", "-metadata",
-    "-map_metadata", "-profile:v", "-level", "-threads", "-fps_mode", "-vsync", "-maxrate", "-bufsize",
+    "-ss", "-to", "-t", "-c", "-codec", "-vcodec", "-acodec", "-map", "-frames", "-vframes", "-aframes",
+    "-b", "-ab", "-vb", "-crf", "-preset", "-tune", "-r", "-s", "-ar", "-ac", "-aspect", "-g", "-tag",
+    "-pix_fmt", "-movflags", "-q", "-qscale", "-metadata", "-map_metadata", "-disposition", "-loglevel", "-v",
+    "-profile", "-level", "-threads", "-fps_mode", "-vsync", "-maxrate", "-bufsize",
 }
+_FFMPEG_SUZGEC = {"-vf", "-af", "-filter", "-filter_complex", "-lavfi"}
 _SUZGEC_IZINLI = {
     "scale", "crop", "pad", "fps", "transpose", "hflip", "vflip", "rotate", "format", "eq", "hue",
     "setsar", "setdar", "fade", "trim", "setpts", "unsharp", "boxblur", "gblur", "yadif", "hqdn3d",
-    "colorspace", "negate", "edgedetect", "thumbnail", "tile", "showinfo", "null",
+    "colorspace", "negate", "edgedetect", "thumbnail", "tile", "showinfo", "null", "reverse", "split", "drawbox",
+    "palettegen", "paletteuse", "overlay", "concat", "hstack", "vstack", "xstack", "select", "zoompan", "vignette",
+    "colorbalance", "colorchannelmixer", "minterpolate", "cropdetect", "blackdetect",
     "volume", "atempo", "afade", "atrim", "asetpts", "aresample", "aformat", "highpass", "lowpass",
     "bandpass", "equalizer", "bass", "treble", "loudnorm", "dynaudnorm", "acompressor", "alimiter",
-    "pan", "channelmap", "anull",
+    "pan", "channelmap", "anull", "areverse", "asplit", "amix", "amerge", "aselect", "adelay", "aecho",
+    "silenceremove", "silencedetect", "showwaves", "showspectrum",
 }
+
+
+def _suzgec_denetle(val):
+    # ffmpeg adları okurken tırnağı ve ters bölüyü atar; ad ve dosya denetimi de onlarsız yapılır.
+    sade = re.sub(r"[\\']", "", val)
+    if "://" in sade or re.search(r"(?i)(textfile|fontfile|filename|file|model_path|commands)\s*=", sade):
+        raise AracHatasi("Dosya okuyan/dış kaynaklı ffmpeg süzgeci kullanılamaz.")
+    # Tırnak içindeki ve kaçışlı virgül süzgeç ayırmaz: scale='min(1280,iw)':-2
+    ayrik = re.sub(r"'[^']*'|\\.", lambda m: re.sub(r"[,;\\']", "", m[0]), val)
+    for parca in re.split(r"[,;]", ayrik):
+        ad = re.sub(r"\[[^\]]*\]", "", parca).split("=", 1)[0].strip().lower()
+        if ad not in _SUZGEC_IZINLI:
+            raise AracHatasi(f"İzin verilmeyen ffmpeg süzgeci: {ad or parca}")
 
 
 def _ffmpeg_secenekleri(secenekler):
@@ -72,36 +90,23 @@ def _ffmpeg_secenekleri(secenekler):
         ham = shlex.split(secenekler or "")
     except ValueError as e:
         raise AracHatasi("ffmpeg seçenekleri ayrıştırılamadı.") from e
-    temiz_ek = []
     i = 0
     while i < len(ham):
-        tok = ham[i]
-        if tok in _FFMPEG_BAYRAKSIZ:
-            temiz_ek.append(tok)
+        ad = ham[i].split(":", 1)[0]
+        if ad in _FFMPEG_BAYRAKSIZ:
             i += 1
-        elif tok in _FFMPEG_DEGERLI:
-            if i + 1 >= len(ham):
-                raise AracHatasi(f"ffmpeg seçeneği eksik değer: {tok}")
-            val = ham[i + 1]
-            if val.startswith("-") or "://" in val or "\n" in val or "\r" in val:
-                raise AracHatasi(f"Güvensiz ffmpeg değer: {tok}")
-            temiz_ek.extend([tok, val])
-            i += 2
-        elif tok in ("-vf", "-af", "-filter:v", "-filter:a"):
-            if i + 1 >= len(ham):
-                raise AracHatasi(f"ffmpeg süzgeci eksik değer: {tok}")
-            val = ham[i + 1]
-            if "://" in val or "\\" in val or re.search(r"(?i)(textfile|fontfile|filename|file|model_path|commands)\s*=", val):
-                raise AracHatasi("Dosya okuyan/dış kaynaklı ffmpeg süzgeci kullanılamaz.")
-            for parca in re.split(r"[,;]", val):
-                ad = parca.strip().split("=", 1)[0].strip().lower()
-                if not ad or ad not in _SUZGEC_IZINLI:
-                    raise AracHatasi(f"İzin verilmeyen ffmpeg süzgeci: {ad or parca}")
-            temiz_ek.extend([tok, val])
-            i += 2
-        else:
-            raise AracHatasi(f"İzin verilmeyen ffmpeg seçeneği: {tok}")
-    return temiz_ek
+            continue
+        if ad not in _FFMPEG_DEGERLI | _FFMPEG_SUZGEC:
+            raise AracHatasi(f"İzin verilmeyen ffmpeg seçeneği: {ham[i]}")
+        if i + 1 >= len(ham):
+            raise AracHatasi(f"ffmpeg seçeneği eksik değer: {ham[i]}")
+        val = ham[i + 1]
+        if ad in _FFMPEG_SUZGEC:
+            _suzgec_denetle(val)
+        elif val.startswith("-") or "://" in val or "\n" in val or "\r" in val:
+            raise AracHatasi(f"Güvensiz ffmpeg değer: {ham[i]}")
+        i += 2
+    return ham
 
 
 @arac("medya", "ffmpeg ile ses/video dönüştürür, keser, sıkıştırır, sesi ayırır. secenekler ffmpeg argümanlarıdır "

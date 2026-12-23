@@ -1017,3 +1017,52 @@ def test_takvim_bilgisiyle_gelen_bos_gun_hata_sayilmaz(monkeypatch):
     assert G._liste(bilgi, "events") == []
     with pytest.raises(ValueError):
         G._liste({**bilgi, "entries": []}, "events")
+
+
+# ---------- güvenlik kuralları gündelik işi kesmez ----------
+@pytest.mark.parametrize("s", [
+    "-ss 00:00:05 -t 10 -c copy", "-map 0:a -c copy", "-ss 1 -frames:v 1", "-vframes 1", "-c:v libx264 -tag:v hvc1 -b:a:0 128k",
+    "-vf \"scale='min(1280,iw)':-2\"", r'-vf "scale=min(1280\,iw):-2"', "-vf reverse -af areverse", "-hide_banner -loglevel error -shortest",
+    '-filter_complex "fps=10,split[a][b];[a]palettegen[p];[b][p]paletteuse"', "-af silenceremove=1:0:-50dB", "-filter:v fps=5"])
+def test_gundelik_ffmpeg_secenekleri_kabul_edilir(s):
+    import shlex
+    from alterego.araclar.medya import _ffmpeg_secenekleri
+    assert _ffmpeg_secenekleri(s) == shlex.split(s)
+
+
+@pytest.mark.parametrize("s", [
+    "-i /etc/hosts", "-y", "-f tee", "-vf movie=/etc/hosts", "-vf subtitles=/etc/hosts", "-filter_complex [0:v]null;movie=/etc/hosts",
+    r"-vf null,mo\vie=/etc/hosts", "-vf null,mo'vie'=/etc/hosts", "-passlogfile /tmp/x", "-progress http://x", "-report", "-map"])
+def test_dosya_okuyan_ffmpeg_secenekleri_reddedilir(s):
+    from alterego.araclar.medya import _ffmpeg_secenekleri
+    with pytest.raises(AracHatasi):
+        _ffmpeg_secenekleri(s)
+
+
+def test_cozulmeyen_alan_adi_sayfayi_bekletmez(monkeypatch):
+    """Gerçek tarayıcı, yerel sunucu: sayfadaki ölü bir çerçevenin DNS sorgusu bütün okumayı 30 sn durduruyordu."""
+    import http.server, socket
+    from alterego.araclar import web
+    dur, gercek = threading.Event(), socket.getaddrinfo
+
+    class S(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.end_headers()
+            self.wfile.write("<p>Asıl içerik</p><iframe src='http://asili.example/'></iframe>".encode())
+    sv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), S)
+    threading.Thread(target=sv.serve_forever, daemon=True).start()
+    monkeypatch.setattr(socket, "getaddrinfo", lambda h, *a, **k: dur.wait(8) and [] if h == "asili.example" else gercek(h, *a, **k))
+    monkeypatch.setattr(web, "ADRES_SURESI", .3, raising=False)
+    t = time.time()
+    try:
+        m = web._tarayici(f"http://127.0.0.1:{sv.server_port}/", bekle=.2, test=True)
+    finally:
+        sure = time.time() - t
+        dur.set()
+        sv.shutdown()
+    assert "Asıl içerik" in m and sure < 5
