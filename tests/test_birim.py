@@ -2136,3 +2136,37 @@ def test_uzun_dosya_eksiksiz_okunur(metin):
         if not d:
             break
     assert satirlar == metin.splitlines()
+
+
+@pytest.mark.parametrize("metin,grup", [
+    ("İSTATİSTİK", "veri"), ("TAKVİM", "google"), ("HATIRLAT", "mac"),
+    ("VI\u0307DEO", "medya"), ("GRAFİK", "veri"),
+])
+def test_turkce_buyuk_harf_grubu(metin, grup):
+    assert grup in A.sec(metin)
+
+
+def test_web_farkli_belgeler():
+    from alterego.araclar.web import _norm
+    url = "https://example.org/Belge?id=Ab"
+    assert _norm(url) == _norm("https://WWW.EXAMPLE.ORG/Belge/?id=Ab&utm_source=x")
+    assert _norm(url) != _norm(url.replace("Belge", "belge"))
+    assert _norm(url) != _norm(url.replace("Ab", "ab"))
+
+
+def test_xlsx_gec_sutun(tmp_path):
+    from openpyxl import load_workbook
+    from alterego.araclar.belge import _xlsx
+    p = tmp_path / "veri.xlsx"
+    _xlsx(p, '[{"ad":"A","adet":1},{"adet":2,"renk":"mavi","ad":"B"}]')
+    assert list(load_workbook(p).active.values) == [
+        ("ad", "adet", "renk"), ("A", 1, None), ("B", 2, "mavi")]
+
+
+@pytest.mark.parametrize("girdi", ['[["00123",0.25]]', '00123;0.25', '| Kod | Oran |\n|---|---|\n| 00123 | 0.25 |'])
+def test_xlsx_sifirli_kod(tmp_path, girdi):
+    from openpyxl import load_workbook
+    from alterego.araclar.belge import _xlsx
+    p = tmp_path / "kod.xlsx"
+    _xlsx(p, girdi)
+    assert list(load_workbook(p).active.values)[-1] == ("00123", 0.25)

@@ -4,6 +4,7 @@ Her istekte bütün araçlar modele verilmez: çekirdek her zaman vardır, diğe
 ipuçlarına göre seçilir; model gerekirse `araclari_yukle` ile başka grup ister.
 """
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from typing import Callable
 
@@ -75,9 +76,10 @@ def arac(grup, aciklama, yazar=False, **params):
 
 def sec(istek: str, onceki=()):
     """İstek metnine göre grupları seç."""
+    t = unicodedata.normalize("NFC", istek)
     gruplar = {"cekirdek", *onceki}
     for g, desen in IPUCLARI.items():
-        if re.search(desen, istek, re.I):  # .lower() İ'yi iki karaktere böler; re.I dört i'yi de eşler
+        if re.search(desen, t, re.I):  # .lower() İ'yi iki karaktere böler; re.I dört i'yi de eşler
             gruplar.add(g)
     return gruplar
 

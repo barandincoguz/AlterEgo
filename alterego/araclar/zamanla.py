@@ -7,6 +7,8 @@ from .. import ayar
 from ..baglam import AracHatasi
 
 GUN = {"pzt": 1, "sal": 2, "car": 3, "çar": 3, "per": 4, "cum": 5, "cmt": 6, "paz": 0}
+GUN.update({"pazartesi": 1, "salı": 2, "sali": 2, "çarşamba": 3, "carsamba": 3,
+            "perşembe": 4, "persembe": 4, "cuma": 5, "cumartesi": 6, "pazar": 0})
 LA = Path.home() / "Library/LaunchAgents"
 
 
@@ -38,7 +40,7 @@ def gorev_zamanla(b, istek, saat, gunler=None, tarih=None):
         aralik = [{"Month": gun.month, "Day": gun.day, "Hour": h, "Minute": dk}]  # launchd yılı bilmez; yılı `zamanli` denetler
     elif gunler:
         try:
-            aralik = [{"Weekday": GUN[x.lower()[:3]], "Hour": h, "Minute": dk} for x in gunler]
+            aralik = [{"Weekday": GUN[x.strip().lower()], "Hour": h, "Minute": dk} for x in gunler]
         except KeyError:
             raise AracHatasi("gün adları: pzt sal car per cum cmt paz")
     else:
@@ -60,7 +62,7 @@ def gorev_zamanla(b, istek, saat, gunler=None, tarih=None):
     if r.returncode != 0:
         raise AracHatasi("launchd yüklemedi: " + r.stderr[:200])
     ok = subprocess.run(["launchctl", "print", f"gui/{os.getuid()}/{etiket}"], capture_output=True).returncode == 0
-    return {"zamanlandi": gid, "istek": istek, "zaman": tarih or (", ".join(gunler) if gunler else "her gün") + " " + saat, "dogrulandi": ok}
+    return {"zamanlandi": gid, "istek": istek, "zaman": (tarih or ", ".join(gunler or []) or "her gün") + " " + saat, "dogrulandi": ok}
 
 
 @arac("zamanla", "Planlanmış görevleri listeler.")

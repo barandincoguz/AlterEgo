@@ -239,7 +239,10 @@ Terminal çekirdek (sandbox) kuralları, komut nasıl yazılırsa yazılsın (`b
    gerekli servisleri ve kişisel hesap adımlarını açıklar.
 2. **Ekran görevleri için izin**: Sistem Ayarları → Gizlilik ve Güvenlik → **Erişilebilirlik** ve **Ekran ve Sistem Ses Kaydı**
    listelerinde ajanı başlatan uygulamayı aç (Raycast kullanıyorsan Raycast, terminalden kullanıyorsan terminal uygulaması, ör. Ghostty).
-   Menü çubuğu uygulamasının kendisi bu izinleri istemez.
+   Menü çubuğundan kullanıyorsan izin kartındaki **İzin Ver** düğmelerini kullan ve her iki listede AlterEgo’yu aç.
+   macOS yeniden başlatma isterse uygulamayı kapatıp aç. İzin hâlâ eksik görünüyorsa eski kayıt önceki imzaya
+   bağlı kalmış olabilir. İlgili satırda **Onar → Kaydı Yenile** ile yalnız AlterEgo’nun o izin kaydını
+   sıfırla, sonra macOS’te yeniden izin ver. Diğer uygulamaların izinleri değişmez.
 3. İsteğe bağlı `~/.alterego/ayar.json`:
    ```json
    {"hafiza_kasasi": "~/Obsidian/Kasa/Ajan",
