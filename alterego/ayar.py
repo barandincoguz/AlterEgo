@@ -98,7 +98,10 @@ def sir_mi(p) -> bool:
     except Exception:
         return False
     for x in SIRLAR:
-        s = str(x.resolve() if x.exists() else x).casefold()
+        try:
+            s = str(x.resolve()).casefold()
+        except OSError:
+            s = str(x).casefold()
         if r == s or r.startswith(s + "/"):
             return True
     return any(re.search(d, r, re.I) for d in SIR_DESEN)

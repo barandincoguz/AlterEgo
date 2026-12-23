@@ -7,6 +7,8 @@ import pytest
 
 from test_birim import IS, A, Izin, RetSorucu, ayar, _senaryo  # noqa: F401  (test alanını ve ortamı kurar)
 from alterego import saglayici as S
+from alterego import model as _MOD
+_GERCEK_BASLAT = _MOD.baslat
 
 
 @pytest.fixture(autouse=True)
@@ -1350,4 +1352,253 @@ def test_ekran_icin_qwen_acilirken_haber_verilir(monkeypatch):
 
 def test_ollama_notu_bulut_modelini_soyler():
     assert "cloud" in S.HAZIR["ollama"].not_ and "dışarı çıkmaz" in S.HAZIR["lmstudio"].not_
+
+
+# ---------- derin denetim (Batch 1) ----------
+def test_sec01_gecmise_zayif_bilinen_sirlari_da_siler():
+    from alterego.sirlar import Maske
+    m = Maske()
+    m.gizle("DB_PASSWORD=kedimavi")
+    sonuc = m.gecmise("Parolan kedimavi olarak ayarlandı.")
+    assert "kedimavi" not in sonuc and "[gizli değer]" in sonuc
+
+
+def test_sec01_gecmise_once_yapisal_sonra_sinirli_fallback():
+    from alterego.sirlar import GIZLI_DEGER, Maske
+    m = Maske()
+    m.gizle("PIN: 1234\nDB_PASSWORD=gizli\nDB_PASS=test123!")
+    # Kısa sır yeni dış sırrı bozmaz; dış sırrın tamamı tek yer tutucuyla maskelenir.
+    yeni = m.gecmise("Yeni anahtar: sk-ab1234cdefghijklmnop ve PIN: 1234")
+    assert "sk-ab1234cdefghijklmnop" not in yeni and "1234" not in yeni
+    assert yeni == f"Yeni anahtar: {GIZLI_DEGER} ve PIN: {GIZLI_DEGER}"
+    # Kısa sırlar sözcük sınırına uyar; [gizli değer] içindeki "gizli" bozulmaz.
+    assert m.gecmise("Sayı 412345 ve kod 1234") == f"Sayı 412345 ve kod {GIZLI_DEGER}"
+    assert m.gecmise(f"Sonuç {GIZLI_DEGER} ve gizli") == f"Sonuç {GIZLI_DEGER} ve {GIZLI_DEGER}"
+    m2 = Maske()
+    m2.gizle("password=test")
+    assert m2.gecmise("pytest ve test") == f"pytest ve {GIZLI_DEGER}"
+
+
+def test_race01_ogrenme_llm_alt_sinif_ve_monkeypatchi_korur(monkeypatch):
+    from alterego.ajan import Ajan
+    from alterego.llm import LLM
+
+    class AltLLM(LLM):
+        pass
+
+    alt = AltLLM("http://127.0.0.1:9/v1")
+    a = Ajan(alt, Izin(RetSorucu()), mod="test", dizin=IS)
+    assert a._ogrenme_llm(threading.Event()) is alt
+
+    duz = LLM("http://127.0.0.1:9/v1")
+    duz.sohbet = lambda *x, **k: {}
+    a2 = Ajan(duz, Izin(RetSorucu()), mod="test", dizin=IS)
+    assert a2._ogrenme_llm(threading.Event()) is duz
+
+    temiz = LLM("http://127.0.0.1:9/v1")
+    a3 = Ajan(temiz, Izin(RetSorucu()), mod="test", dizin=IS)
+    assert a3._ogrenme_llm(threading.Event()) is not temiz
+
+
+def test_sec02_kacisli_tirnak_sir_gizlenir():
+    from alterego.sirlar import Maske
+    m = Maske()
+    for metin_, sir in (
+        ('password="ab\\"cd1234"', 'ab\\"cd1234'),
+        ("password='ab\\'cd1234'", "ab\\'cd1234"),
+        (r'{\"password\": \"ab\\\"cd1234\"}', r'ab\\\"cd1234'),
+        (r'{\"password\": \"gizli1234\"}', "gizli1234"),
+    ):
+        g = m.gizle(metin_)
+        assert sir not in g and m.ac(g) == metin_, metin_
+
+
+def test_sec03_bilinen_alt_dize_buyuk_sirri_bozmaz_ve_ic_ice_acilir():
+    from alterego.sirlar import Maske
+    tam = "sk-proj-AAAABBBBCCCCDDDDEEEEFFFF"
+    alt = "AAAABBBBCCCC"
+    m = Maske([alt])
+    g = m.gizle(f"anahtar={tam}")
+    assert tam not in g and alt not in g and g == "anahtar=⟦SIR-1⟧"
+    assert m.ac(g) == f"anahtar={tam}"
+    # Doğrudan iç içe yer tutucu açma
+    m2 = Maske()
+    m2._sir = {"⟦SIR-1⟧": "dis:⟦SIR-2⟧", "⟦SIR-2⟧": "ic-deger"}
+    assert m2.ac("⟦SIR-1⟧") == "dis:ic-deger"
+
+
+def test_sec04_sir_mi_olmayan_symlink_yolu_cozer(monkeypatch, tmp_path):
+    gercek = tmp_path / "gercek"
+    gercek.mkdir()
+    link = tmp_path / "link"
+    link.symlink_to(gercek)
+    monkeypatch.setattr(ayar, "SIRLAR", [link / "gizli_dosya"])
+    assert ayar.sir_mi(gercek / "gizli_dosya")
+
+
+def test_bug03_tani_sonraki_kimlik_nedenini_ve_kimligini_korur(monkeypatch):
+    def sahte_al(s, yol, basliklar_, tek=False):
+        if s.kimlik == "bearer":
+            raise S.LLMHatasi("bad key", "anahtar")
+        if s.kimlik == "x-api-key":
+            raise S.LLMHatasi("no credits", "kredi")
+        raise AssertionError(s.kimlik)
+    monkeypatch.setattr(S, "_al", sahte_al)
+    s, ham, neden = S.tani(_ds(saglayici="ozel", adres="https://api.ornek.com/v1"), anahtar="k_123456")
+    assert ham is None and s.kimlik == "x-api-key" and neden.kod == "kredi"
+
+
+def test_bug04_hazir_mi_http_hatasinda_false_doner(monkeypatch):
+    import httpx
+    from alterego import model
+
+    class H:
+        def __init__(self):
+            self.n = 0
+
+        def get(self, *a, **k):
+            self.n += 1
+            if self.n == 1:
+                return httpx.Response(401)
+            raise httpx.ReadTimeout("timeout")
+
+    monkeypatch.setattr(ayar, "anahtar", lambda: "test-key")
+    assert model._hazir_mi(H(), object()) is False
+
+
+def test_bug04_baslat_zaman_asiminda_sureci_sonlandirir(tmp_path, monkeypatch):
+    from alterego import model
+    cli = tmp_path / "omlx-cli"
+    cli.write_text("#!/bin/sh\n")
+    sonlandirildi = []
+
+    class Surec:
+        pid = 99999
+
+        def poll(self):
+            return None
+
+        def terminate(self):
+            sonlandirildi.append(True)
+
+    monkeypatch.setattr(model, "ST", tmp_path / "st")
+    monkeypatch.setattr(model, "PID", tmp_path / "st/omlx.pid")
+    monkeypatch.setattr(model, "CLI", cli)
+    monkeypatch.setattr(model, "calisiyor", lambda: None)
+    monkeypatch.setattr(model, "_port_dolu", lambda: False)
+    monkeypatch.setattr(model, "denetle", lambda: None)
+    monkeypatch.setattr(model, "yapilandir", lambda: None)
+    monkeypatch.setattr(model, "_hazir_mi", lambda h, s: False)
+    monkeypatch.setattr(model, "_baslangic", lambda pid: "now")
+    monkeypatch.setattr(model.time, "sleep", lambda s: None)
+    monkeypatch.setattr(model.subprocess, "Popen", lambda *a, **k: Surec())
+    with pytest.raises(SystemExit, match="2 dakikada"):
+        _GERCEK_BASLAT()
+    assert sonlandirildi == [True] and not model.PID.exists()
+
+
+def test_race02_bosta_kapat_kilit_icinde_mtime_yeniden_denetler(yerel_model, monkeypatch):
+    model, d = yerel_model
+    yedek = model.ST / "yedek"
+    yedek.write_text("")
+    eski = time.time() - 700
+    os.utime(yedek, (eski, eski))
+    gercek_kilit = model._kilit
+
+    import contextlib
+
+    @contextlib.contextmanager
+    def tazeleyen_kilit():
+        with gercek_kilit():
+            # Kilit alınana kadar dosya başka iş parçacığınca yenilenmiş olsun
+            os.utime(yedek, None)
+            yield
+
+    monkeypatch.setattr(model, "_kilit", tazeleyen_kilit)
+    assert model.bosta_kapat(600) is False and d["olay"] == [] and yedek.exists()
+
+
+def test_bug05_yerel_akis_index_none_cokmez():
+    from alterego.llm import LLM
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    paket1 = {"choices": [{"delta": {"tool_calls": [
+        {"index": None, "id": "c1", "function": {"name": "dosya_oku", "arguments": '{"yol":"a"}'}},
+        {"index": 1, "id": "c2", "function": {"name": "dosya_oku", "arguments": '{"yol":"b"}'}},
+    ]}}]}
+    paket2 = {"choices": [{"delta": {}, "finish_reason": "tool_calls"}]}
+
+    class H(BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("content-length", 0)))
+            self.send_response(200)
+            self.send_header("content-type", "text/event-stream")
+            self.end_headers()
+            for p in (paket1, paket2):
+                self.wfile.write(f"data: {json.dumps(p)}\n\n".encode())
+            self.wfile.write(b"data: [DONE]\n\n")
+
+        def log_message(self, *a):
+            pass
+
+    s = ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=s.serve_forever, daemon=True).start()
+    try:
+        os.environ["OPENAI_COMPATIBLE_API_KEY"] = "test"
+        y = LLM(f"http://127.0.0.1:{s.server_address[1]}").sohbet(SORU)
+        assert y["cagrilar"][0]["ad"] == "dosya_oku"
+    finally:
+        s.shutdown()
+
+
+def test_bug06_iptal_baglanti_durumunu_ezmez(sahte, monkeypatch):
+    from alterego.llm import Iptal
+    srv, m = sahte(lambda g: time.sleep(5) or metin("geç"))
+    S.baglanti_yaz(m.secim, "kredi")
+    olay = threading.Event()
+    threading.Timer(0.15, olay.set).start()
+    with pytest.raises(Iptal):
+        m.sohbet(SORU, iptal=olay)
+    assert S.baglanti(m.secim) == "kredi"
+
+
+def test_race01_is_akisi_ogrenme_yeni_gorevle_yarismaz(sahte, tmp_path, monkeypatch):
+    from alterego.ajan import Ajan
+    from alterego.hafiza import Hafiza
+    from alterego import llm as L
+    basladi, serbest = threading.Event(), threading.Event()
+    srv, m = sahte(
+        cagri("dosya_listele", {"yol": "."}, "c1"),
+        cagri("dosya_oku", {"yol": "a.txt"}, "c2"),
+        cagri("dosya_oku", {"yol": "a.txt"}, "c3"),
+        metin("tamam"),
+        metin("yeni gorev"),
+    )
+    (IS / "a.txt").write_text("merhaba")
+    gorulen = []
+    gercek_json_sor = L.LLM.json_sor
+
+    def sahte_json_sor(self, *a, **k):
+        gorulen.append((self, self.maske, self.iptal))
+        basladi.set()
+        serbest.wait(2)
+        return {"genel": False}
+
+    monkeypatch.setattr(L.LLM, "json_sor", sahte_json_sor)
+
+    class H(Hafiza):
+        def gorev_kaydet(self, *a):
+            pass
+
+    h = H(None, kasa=tmp_path / "kasa", arkaplan=False)
+    a = Ajan(m, Izin(RetSorucu()), hafiza=h, mod="test", dizin=IS)
+    monkeypatch.setattr(S, "secim", lambda: m.secim)
+    a.calistir("dosyayı oku")
+    assert basladi.wait(2)
+    t = threading.Thread(target=lambda: (time.sleep(0.05), serbest.set()), daemon=True)
+    t.start()
+    r2 = a.calistir("ikinci")
+    a.bekle()
+    assert r2["durum"] == "yanit"
+    assert gorulen and gorulen[0][0] is not m and gorulen[0][2].is_set()
 

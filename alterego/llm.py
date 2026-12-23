@@ -292,7 +292,8 @@ class LLM:
                                 if akis:
                                     akis(d["content"])
                             for it in d.get("tool_calls") or []:
-                                rec = cagrilar.setdefault(it.get("index", 0), {"id": "", "ad": "", "arguman": ""})
+                                idx = 0 if it.get("index") is None else it.get("index")
+                                rec = cagrilar.setdefault(idx, {"id": "", "ad": "", "arguman": ""})
                                 f = it.get("function") or {}
                                 rec["id"] += it.get("id") or ""
                                 rec["ad"] += f.get("name") or ""
@@ -334,15 +335,15 @@ class LLM:
         return {"icerik": "".join(icerik).strip(), "cagrilar": liste, "kullanim": self.son_kullanim, "bitis": bitis, "dusunce": {}}
 
     async def _bulut(self, s, *args):
-        kod = ""
         try:
-            return await self._bulut_iste(s, *args)
+            yanit = await self._bulut_iste(s, *args)
         except LLMHatasi as e:
-            kod = e.kod
-            raise
-        finally:
             if not self.anahtar:  # denenen yeni anahtar, kayıtlı bağlantının durumunu değiştirmez
-                saglayici.baglanti_yaz(s, kod)
+                saglayici.baglanti_yaz(s, e.kod)
+            raise
+        if not self.anahtar:
+            saglayici.baglanti_yaz(s, "")
+        return yanit
 
     async def _bulut_iste(self, s, olay, mesajlar, araclar, profil, max_tokens, akis, sicaklik, hassas):
         """Seçilen sağlayıcı. Yalnız yanıt başlamadan gelen geçici hatalar aynı modele yeniden sorulur."""
@@ -457,10 +458,10 @@ class LLM:
             raise saglayici.akis_hatasi(s)
         y.olc()
 
-    def json_sor(self, sistem, soru, profil="hizli", max_tokens=400):
+    def json_sor(self, sistem, soru, profil="hizli", max_tokens=400, iptal=None):
         """Kısa, yapılandırılmış yan sorular (çelişki kontrolü, iş akışı özeti...)."""
         y = self.sohbet([{"role": "system", "content": sistem}, {"role": "user", "content": soru}],
-                        profil=profil, max_tokens=max_tokens, sicaklik=0, hassas=True, yedek=False)  # yan soru için 22 GB'lık model açılmaz
+                        profil=profil, max_tokens=max_tokens, sicaklik=0, iptal=iptal, hassas=True, yedek=False)  # yan soru için 22 GB'lık model açılmaz
         izleme.model_olayi("yan", profil, y["kullanim"], self.secim.saglayici, self.secim.model, sure=y["kullanim"].get("sure"))
         t = y["icerik"]
         a, b = t.find("{"), t.rfind("}")
