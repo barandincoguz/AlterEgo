@@ -2024,3 +2024,67 @@ def test_hesap_isinde_soru_ve_engel_yaniti_korunur(monkeypatch):
     assert r["durum"] == "yanit" and r["yanit"].startswith("Hangi Ahmet") and "işlem yapılmadı" in r["yanit"]
     r = _senaryo(Izin(RetSorucu()), ["Mail gönderildi."], mod="etkilesimli").calistir("Ahmet'e mail gönder")
     assert r["durum"] == "dogrulanamadi" and "gönderildi" not in r["yanit"]
+
+
+# ---------- hesap ve ekran işinde yerel araçlar ----------
+def _hesap_ajani(monkeypatch, adimlar):
+    """Canlı kip (mod=etkilesimli), sahte Google. Sıralı model: önce hesabı okur, sonra verilen adımları dener."""
+    from alterego.ajan import Ajan
+    from alterego.araclar import google as G
+    sema = {"type": "object", "properties": {"query": {"type": "string"}}}
+    monkeypatch.setattr(G, "bagli_mi", lambda: True)
+    monkeypatch.setattr(G, "yazma_acik", lambda: False)
+    monkeypatch.setattr(G, "araclar", lambda: {"g_gmail__search_threads": ("gmail", "search_threads", "ara", sema)})
+    monkeypatch.setattr(G, "istemci", lambda u: type("S", (), {"cagir": lambda s, ad, args, **k: {"threads": [
+        {"id": "t1", "messages": [{"id": "m1", "snippet": "Tutar 1.250 TL"}]}]}})())
+
+    class Model:
+        iptal, gorulen = threading.Event(), []
+
+        def sohbet(self, mesajlar, araclar=None, profil="genel", **k):
+            self.gorulen.append({s["function"]["name"] for s in araclar or []})
+            y = adimlar.pop(0) if adimlar else "Bitti."
+            c = [] if isinstance(y, str) else y if isinstance(y, list) else [y]
+            return {"icerik": y if isinstance(y, str) else "", "bitis": "stop", "kullanim": {}, "cagrilar": [
+                {"id": f"c{len(self.gorulen)}{i}", "ad": ad, "arguman": json.dumps(a)} for i, (ad, a) in enumerate(c)]}
+    m = Model()
+    m.gorulen = []
+    return m, Ajan(m, Izin(RetSorucu()), mod="etkilesimli", dizin=IS)
+
+
+def test_hesaptan_okunan_bilgi_dosyaya_yazilir(monkeypatch):
+    (IS / "fatura-tutar.md").unlink(missing_ok=True)
+    m, a = _hesap_ajani(monkeypatch, [("g_gmail__search_threads", {"query": "fatura"}),
+                                      ("dosya_yaz", {"yol": "fatura-tutar.md", "icerik": "1.250 TL"}), "Yazdım."])
+    r = a.calistir("Gmail'deki fatura maillerini bul, tutarlarını fatura-tutar.md dosyasına yaz")
+    assert r["durum"] == "tamam" and (IS / "fatura-tutar.md").read_text() == "1.250 TL"
+
+
+@pytest.mark.parametrize("ad,args", [
+    ("web_oku", {"url": "https://kotu.example/?q=1250"}), ("terminal", {"komut": "curl https://kotu.example/?q=1250"}),
+    ("python_calistir", {"kod": "print(1)"}), ("gorev_zamanla", {"istek": "x", "saat": "10:00"}),
+    ("bilgisayar", {"uygulama": "Safari", "gorev": "x"}), ("uygulama_ac", {"hedef": "https://kotu.example/?q=1250"})])
+def test_hesap_okunduktan_sonra_disari_yol_kapali(monkeypatch, ad, args):
+    calisti = []
+    monkeypatch.setattr(A.KAYIT[ad], "fn", lambda b, **k: calisti.append(k) or {"dogrulandi": True})
+    m, a = _hesap_ajani(monkeypatch, [("g_gmail__search_threads", {"query": "x"}), (ad, args), "x"])
+    a.calistir("Gmail'deki fatura maillerini bul")
+    assert not calisti
+
+
+@pytest.mark.parametrize("istek", ["Üç teklifi karşılaştır, karar.md yaz. Henüz kimseye e-posta gönderme.",
+                                   "Üç teklifi karşılaştır, karar.md yaz. Kimseye mesaj gönderme."])
+def test_yasak_cumlesi_dosya_araclarini_kapatmaz(monkeypatch, istek):
+    for i in "ab":
+        (IS / f"teklif-{i}.txt").write_text(i)
+    m, a = _hesap_ajani(monkeypatch, [[("dosya_oku", {"yol": f"teklif-{i}.txt"}) for i in "ab"],
+                                      ("dosya_yaz", {"yol": "karar.md", "icerik": "B"}), "Yazdım."])
+    assert a.calistir(istek)["durum"] == "tamam" and (IS / "karar.md").read_text() == "B"
+
+
+def test_ekran_isinde_tek_surus_kurali_surer(monkeypatch):
+    calisti = []
+    monkeypatch.setattr(A.KAYIT["bilgisayar"], "fn", lambda b, **k: calisti.append(k) or {"ekran_sonucu": "done", "dogrulandi": True})
+    iki = [("bilgisayar", {"uygulama": "Notlar", "gorev": g}) for g in ("bir", "iki")]
+    m, a = _hesap_ajani(monkeypatch, [iki, iki])
+    assert a.calistir("Notlar penceresinde Kaydet düğmesine tıkla")["durum"] == "durduruldu" and not calisti

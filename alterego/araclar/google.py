@@ -72,9 +72,17 @@ def hesap_istegi(metin):
         r"|(?:e-?posta|mail|e-?mail)\w*.{0,70}(?:gönder|yolla|sil|çöp|taslak oluştur)|send (?:an? |the )?e-?mail)", metin))
 
 
+# Sonucu kullanıcının kendi Mac'ine yazan araçlar: hesap ve ekran işinde de açıktır, okunan veri buradan dışarı çıkamaz.
+# python_calistir, terminal ve gorev_zamanla burada yok: üçü de internete çıkabilir.
+YEREL_ARACLAR = {"dosya_listele", "dosya_oku", "dosya_yaz", "dosya_duzenle", "belge_olustur", "hatirlatici_ekle",
+                 "hatirlaticilari_listele", "araclari_yukle"}
+
+
 def hesap_araci(ad, args=None, okundu=False):
     """Hesap işinde kullanılabilen araçlar. Ekranda gönderme/silme `bilgisayar`ın kendi onay kapısından geçer. Hesap verisi
     okunduktan sonra ekran ve Google dışı adres kapanır: e-postaya gizlenmiş talimat dışarı veri taşıyamasın."""
+    if ad in YEREL_ARACLAR:
+        return True
     if ad.startswith("g_") or ad in {"google_durum", "hafiza_ara"}:
         return True
     if ad == "uygulama_ac":

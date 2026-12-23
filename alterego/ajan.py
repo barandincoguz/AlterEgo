@@ -113,7 +113,7 @@ EKRAN_ISI = re.compile(
     r"click|double.click|drag|on screen|in the app)\b|"
     r"(?:düğme|buton|button|arama kutusu).{0,60}(?:bas|yaz|tıkla|press|type)|"
     r"(?:mesaj\w*.{0,50}gönder|send (?:a |the )?message)", re.I)
-EKRAN_ARACLARI = {"bilgisayar", "ekran_oku", "uygulama_ac", "hafiza_ara", "youtube_ara", "web_ara", "web_oku"}
+EKRAN_ARACLARI = {"bilgisayar", "ekran_oku", "uygulama_ac", "hafiza_ara", "youtube_ara", "web_ara", "web_oku"} | G.YEREL_ARACLAR
 EKRAN_HATA_SINIRI = 3  # gerçek fareyle art arda bu kadar başarısız denemeden sonra dur
 EKRAN_DURUMLARI = {"done", "kullanici_devraldi", "onay_verilmedi", "kesildi", "odak_yok",
                    "pencere_gorunmuyor", "kisit_engelledi", "zaman_asimi", "eslesmedi", "okunamadi", "zaten_gorunuyor",
@@ -238,7 +238,7 @@ class Ajan:
             from .araclar.bilgisayar import uygulamalar
             hassas = True
             mesajlar[0]["content"] += (
-                "\nEkran görevi. Aşağıdaki kurulu uygulamalardan uygun olanı kendin seç. Her adımda tek bilgisayar "
+                "\nEkran görevi. İstek aslında yalnız dosya işiyse dosya araçlarını kullan, ekranı sürme. Aşağıdaki kurulu uygulamalardan uygun olanı kendin seç. Her adımda tek bilgisayar "
                 "çağrısı ve tek uygulama. Uygulama otomatik açılıp öne gelir. "
                 "Her çağrıda uygulamayı yaz. İşlemden SONRA yeni görünecek kısa metni kesin biliyorsan beklenen alanında ver, bilmiyorsan boş bırak. "
                 "Bir uygulamada amaçlanan işin TÜMÜNÜ tek göreve dahil et. Ara adımlar veya yazılan girdiler "
@@ -255,6 +255,7 @@ class Ajan:
             b.gruplar.add("google")
             mesajlar[0]["content"] += ("\nGoogle için önce sunulan g_ araçlarını kullan; yoksa ya da yetmiyorsa sayfayı `uygulama_ac` ile aç, "
                                      "orada `bilgisayar` ile çalış. Taslak gönderme değildir. Her yazma onaylı. "
+                                     "Sonucu dosyaya, belgeye ya da hatırlatıcıya koymak için yerel araçları kullan. "
                                      "Kişi veya tarih belirsizse sor. Okuma tek başına yazma kanıtı değildir.")
         hedef = TEK_PENCERE.fullmatch(istek.strip()) if ekran else None
         # Çağıran zaten tek pencere ve kesin AX doğrulama koşulu sağladıysa doğrudan Freefall planlar.
@@ -349,7 +350,8 @@ class Ajan:
                     # Yanlış adı kendimiz eşlemeyiz. Yalnız hiç çalışmamış öneri bir kez düzeltilebilir.
                     adlar = {s["function"]["name"] for s in semalar}
                     ilk = y["cagrilar"][0]["ad"]
-                    if (len(y["cagrilar"]) != 1 or (ilk == "bilgisayar" and not _ekran_onerisi(y["cagrilar"][0]))
+                    surer = any(c["ad"] == "bilgisayar" for c in y["cagrilar"])  # dosya okumaları aynı turda birden çok olabilir
+                    if ((surer and len(y["cagrilar"]) != 1) or (ilk == "bilgisayar" and not _ekran_onerisi(y["cagrilar"][0]))
                             or (ilk not in adlar and ilk not in A.KAYIT and not ilk.startswith("g_"))):
                         if sema_tekrari:
                             raise _Dur("durduruldu", "Tekil bir ekran komutu üretilemedi.")
