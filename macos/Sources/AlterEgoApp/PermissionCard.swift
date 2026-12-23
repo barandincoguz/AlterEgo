@@ -9,6 +9,10 @@ struct PermissionCard: View {
     let store: SessionStore
     let missing: [MacPermissions.Kind]
 
+    @State private var repair: MacPermissions.Kind?
+    @State private var repairing = false
+    @State private var notice: String?
+
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.md) {
             HStack(spacing: Spacing.md) {
@@ -19,7 +23,7 @@ struct PermissionCard: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Bilgisayarı kullanabilmem için izin gerekiyor")
                         .font(.headline)
-                    Text("Listede AlterEgo'yu açın. Kapalıysa ekrandaki işleri yapamam.")
+                    Text("İzin zaten açık görünüyorsa Onar ile eski kaydı yenileyin.")
                         .font(.callout)
                         .foregroundStyle(Color.secondary)
                 }
@@ -39,12 +43,41 @@ struct PermissionCard: View {
                         Text(kind.reasonTR).font(.caption).foregroundStyle(Color.secondary)
                     }
                     Spacer()
+                    Button("Onar") { repair = kind }
+                        .accessibilityLabel("\(kind.titleTR) iznini onar")
+                        .disabled(store.isBusy || repairing)
                     Button("İzin Ver") { Self.request(kind) }
                         .buttonStyle(.borderedProminent)
                         .controlSize(.small)
                         .accessibilityIdentifier("permission-\(kind.rawValue)")
                 }
             }
+            if let notice {
+                Text(notice).font(.callout)
+            }
+        }
+        .disabled(repairing)
+        .alert("İzin kaydı yenilensin mi?", isPresented: Binding(
+            get: { repair != nil }, set: { if !$0 { repair = nil } }
+        ), presenting: repair) { kind in
+            Button("Vazgeç", role: .cancel) {}
+            Button("Kaydı Yenile", role: .destructive) {
+                guard !store.isBusy, missing.contains(kind) else { return }
+                repairing = true
+                Task {
+                    let ok = await Self.reset(kind)
+                    repairing = false
+                    if ok {
+                        notice = "Ayarlar’da AlterEgo’yu açın. macOS isterse uygulamayı yeniden başlatın."
+                        Self.request(kind)
+                    } else {
+                        notice = "Kayıt yenilenemedi. Ayarlar’da eski AlterEgo kaydını kaldırıp İzin Ver’e basın."
+                    }
+                    await store.refreshSystemStatus()
+                }
+            }
+        } message: { kind in
+            Text("Yalnızca AlterEgo’nun “\(kind.titleTR)” kaydı silinecek. Ardından macOS’te yeniden izin vermeniz gerekecek.")
         }
         .padding(Spacing.lg)
         .background(Color(nsColor: .systemOrange).opacity(0.10))
@@ -70,6 +103,17 @@ struct PermissionCard: View {
             _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
         }
         if let url = URL(string: kind.settingsURL) { NSWorkspace.shared.open(url) }
+    }
+
+    private nonisolated static func reset(_ kind: MacPermissions.Kind) async -> Bool {
+        await Task.detached {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/tccutil")
+            process.arguments = kind.resetArguments
+            do { try process.run() } catch { return false }
+            process.waitUntilExit()
+            return process.terminationStatus == 0
+        }.value
     }
 
     static func relaunch() {

@@ -285,6 +285,12 @@ public struct MacPermissions: Sendable, Equatable {
             }
         }
 
+        /// Onarım yalnız seçilen servisin bu uygulamaya ait kaydını yeniler.
+        public var resetArguments: [String] {
+            let service = self == .screenRecording ? "ScreenCapture" : "Accessibility"
+            return ["reset", service, "tr.alterego.app"]
+        }
+
         public var settingsURL: String {
             let pane = self == .screenRecording ? "Privacy_ScreenCapture" : "Privacy_Accessibility"
             return "x-apple.systempreferences:com.apple.preference.security?\(pane)"

@@ -61,6 +61,8 @@ struct CodecTests {
         #expect(MacPermissions(json: ["ekran_kaydi": true, "erisilebilirlik": true])?.missing == [])
         #expect(MacPermissions(json: nil) == nil)
         #expect(MacPermissions(json: ["baska": true]) == nil)
+        #expect(eksik?.missing.map { $0.resetArguments } == [["reset", "ScreenCapture", "tr.alterego.app"]])
+        #expect(MacPermissions.Kind.accessibility.resetArguments == ["reset", "Accessibility", "tr.alterego.app"])
         #expect(MacPermissions.Kind.accessibility.settingsURL.hasSuffix("?Privacy_Accessibility"))
     }
 
