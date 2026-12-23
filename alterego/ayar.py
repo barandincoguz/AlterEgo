@@ -106,6 +106,7 @@ def sir_mi(p) -> bool:
 
 # Ajanın kendi kodu, ayarları, defteri, yedekleri: terminal/python asla yazamaz (onaylı komut dahil).
 DAIMA_KORUNAN = [ROOT, EV / "oturum.json", EV / "hafiza", EV / "google_araclar.json", EV / "ayar.json", EV / "eylemler.db", EV / "hafiza.db", EV / "iz", EV / "gizli", EV / "yedek",
+                 EV / "is-defteri.jsonl",
                  EV / "zamanli", EV / "calisma_alanlari.json", EV / "freefall", HOME / ".local/bin"]
 
 

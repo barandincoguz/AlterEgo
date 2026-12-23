@@ -3,7 +3,7 @@ Okuma/dönüştürme için dosya_oku (MarkItDown) kullanılır."""
 import csv, io, json, re
 from pathlib import Path
 from . import arac
-from .cekirdek import yol as _yol, yazma_denetimi, yedekle
+from .cekirdek import olusturdu, yol as _yol, yazma_denetimi, yedekle
 from ..baglam import AracHatasi
 
 
@@ -68,13 +68,32 @@ def _tablo_ayristir(icerik):
         ayrac = ";" if satir and satir[0].count(";") > satir[0].count(",") else ","
         return {"Sayfa1": list(csv.reader(io.StringIO(icerik), delimiter=ayrac))}
     if isinstance(v, dict) and "sayfalar" in v:
-        return {s.get("ad", f"Sayfa{i+1}"): s["satirlar"] for i, s in enumerate(v["sayfalar"])}
-    if isinstance(v, list) and v and isinstance(v[0], dict):
-        bas = list(v[0])
-        return {"Sayfa1": [bas] + [[r.get(k) for k in bas] for r in v]}
+        return {s.get("ad", f"Sayfa{i+1}"): _satirlar(s["satirlar"]) for i, s in enumerate(v["sayfalar"])}
     if isinstance(v, list):
-        return {"Sayfa1": v}
+        return {"Sayfa1": _satirlar(v)}
     raise AracHatasi("Excel içeriği: CSV metni, satır listesi, nesne listesi ya da {\"sayfalar\":[{\"ad\",\"satirlar\"}]} olmalı.")
+
+
+def _satirlar(v):
+    """Satır listesi ya da nesne listesi. Nesnelerde sütunlar bütün satırlardan toplanır: sonradan gelen alan kaybolmaz."""
+    if v and all(isinstance(r, dict) for r in v):
+        bas = list(dict.fromkeys(k for r in v for k in r))
+        v = [bas] + [[r.get(k) for k in bas] for r in v]
+    return [list(r) if isinstance(r, (list, tuple)) else [r] for r in v]
+
+
+def _hucreler(satirlar):
+    """Sayı gibi görünen metin sayıya çevrilir. Sıfırla başlayan ya da Excel'in 15 basamağına sığmayan değer koddur (posta kodu,
+    ürün kodu, kart); öyle bir değerin geçtiği sütunun tamamı metin kalır."""
+    kod = {j for r in satirlar for j, x in enumerate(r) if isinstance(x, str) and re.fullmatch(r"-?0\d+|-?\d{16,}", x)}
+
+    def cevir(j, x):
+        if isinstance(x, (dict, list)):
+            return json.dumps(x, ensure_ascii=False)
+        if j in kod or not isinstance(x, str) or not re.fullmatch(r"-?\d+(\.\d+)?", x):
+            return x
+        return float(x) if "." in x else int(x)
+    return [[cevir(j, x) for j, x in enumerate(r)] for r in satirlar]
 
 
 def _xlsx(p, icerik):
@@ -82,10 +101,13 @@ def _xlsx(p, icerik):
     from openpyxl.styles import Font
     wb = Workbook()
     wb.remove(wb.active)
+    beklenen = []
     for ad, satirlar in _tablo_ayristir(icerik).items():
         ws = wb.create_sheet(str(ad)[:31])
+        satirlar = _hucreler(satirlar)
+        beklenen.append(satirlar)
         for r in satirlar:
-            ws.append([(float(x) if isinstance(x, str) and re.fullmatch(r"-?\d+(\.\d+)?", x) else x) for x in r])
+            ws.append(r)
         for c in ws[1]:
             c.font = Font(bold=True)
         for col in ws.columns:
@@ -93,7 +115,11 @@ def _xlsx(p, icerik):
         ws.freeze_panes = "A2"
     wb.save(p)
     wb2 = load_workbook(p)
-    return {"sayfalar": {s.title: s.max_row for s in wb2.worksheets}}
+    ayni = lambda x, y: x == y or (x in (None, "") and y in (None, ""))  # noqa: E731
+    dogru = len(wb2.worksheets) == len(beklenen) and all(
+        ayni(s.cell(i, j).value, x) for s, satirlar in zip(wb2.worksheets, beklenen)
+        for i, r in enumerate(satirlar, 1) for j, x in enumerate(r, 1))
+    return {"sayfalar": {s.title: s.max_row for s in wb2.worksheets}, "dogrulandi": dogru}
 
 
 def _pptx(p, md):
@@ -164,7 +190,7 @@ def _pdf(p, md):
       yol=("string", "çıktı dosyası (uzantı türü belirler)"), icerik=("string", "içerik"))
 def belge_olustur(b, yol, icerik):
     p = _yol(b, yol)
-    return yazma_denetimi(b, p, "Belge yazılıyor", lambda: _olustur(b, p, icerik))
+    return yazma_denetimi(b, p, "Belge yazılıyor", lambda: _olustur(b, p, icerik), tam=True)
 
 
 def _olustur(b, p, icerik):
@@ -184,5 +210,5 @@ def _olustur(b, p, icerik):
     else:
         raise AracHatasi("Desteklenen türler: docx, xlsx, pptx, pdf, md, txt, html")
     if not vardi:
-        b.olusturulan.add(str(p))
-    return {"dosya": str(p), "boyut": p.stat().st_size, **bilgi, "yedek": yedek, "dogrulandi": p.stat().st_size > 0}
+        olusturdu(b, p)
+    return {"dosya": str(p), "boyut": p.stat().st_size, "yedek": yedek, "dogrulandi": p.stat().st_size > 0, **bilgi}

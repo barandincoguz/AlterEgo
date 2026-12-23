@@ -75,10 +75,9 @@ def arac(grup, aciklama, yazar=False, **params):
 
 def sec(istek: str, onceki=()):
     """İstek metnine göre grupları seç."""
-    t = istek.lower()
     gruplar = {"cekirdek", *onceki}
     for g, desen in IPUCLARI.items():
-        if re.search(desen, t):
+        if re.search(desen, istek, re.I):  # .lower() İ'yi iki karaktere böler; re.I dört i'yi de eşler
             gruplar.add(g)
     return gruplar
 

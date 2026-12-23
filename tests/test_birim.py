@@ -139,6 +139,9 @@ def test_dosya_sil_onaysiz_silmez_ve_olusturulani_serbest_siler():
 def test_dosya_yaz_yedek_alir_ve_sir_okunmaz():
     b = bag()
     (IS / "plan.md").write_text("ilk")
+    with pytest.raises(AracHatasi):  # kullanıcının dosyası okunmadan ezilmez
+        A.KAYIT["dosya_yaz"].fn(b, "plan.md", "ikinci")
+    A.KAYIT["dosya_oku"].fn(b, "plan.md")
     r = A.KAYIT["dosya_yaz"].fn(b, "plan.md", "ikinci")
     assert r["yedek"] and Path(r["yedek"]).read_text() == "ilk" and r["dogrulandi"]
     with pytest.raises(AracHatasi):

@@ -731,6 +731,34 @@ def calistir_adim_adim(komut, dizin, zaman_asimi=120, iptal=None):
     return out
 
 
+OKUYAN = {"grep", "egrep", "fgrep", "rg", "ls", "cat", "head", "tail", "wc", "stat", "file", "find", "mdfind", "which", "diff", "cmp",
+             "test", "[", "uniq", "cut", "tr", "du", "df", "date", "echo", "printf", "pwd", "tree", "pgrep"}
+BULAMADI_1 = {"grep", "egrep", "fgrep", "rg", "diff", "cmp", "test", "[", "pgrep"}  # 1 = "eşleşme yok" ya da "farklı": hata değil
+
+
+def salt_okur(komut):
+    """Komut yalnız okuyorsa son programının adı, değilse ''. Yönlendirme, iç komut ve silen/çalıştıran seçenekler okuma sayılmaz."""
+    try:
+        x = shlex.shlex(re.sub(r"\d?>\s*/dev/null|2>&1", " ", komut).replace("\n", " ; "), posix=True, punctuation_chars=True)
+        x.whitespace_split = True
+        parcalar = list(x)
+    except ValueError:
+        return ""
+    if "`" in komut or "$(" in komut or any(p in ("-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fls") for p in parcalar):
+        return ""
+    ad, basta = "", True
+    for p in parcalar:
+        if p and set(p) <= set("|&;"):
+            basta = True
+        elif set(p) & set("<>()") and set(p) <= set("<>()&|"):
+            return ""
+        elif basta:
+            ad, basta = p.rsplit("/", 1)[-1], False
+            if ad not in OKUYAN:
+                return ""
+    return ad
+
+
 def calistir(komut, dizin, zaman_asimi=120, iptal=None, onayli=False):
     """Sandbox içinde çalıştırır; çıktıyı (kısaltılmış) ve çıkış kodunu döndürür. Arka plana atılan (&) süreçler
     beklenmez: kabuk bitince en çok 1 sn daha çıktı toplanır."""

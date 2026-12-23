@@ -8,7 +8,7 @@ import sys
 import threading
 import time
 import uuid
-from . import ayar, izleme
+from . import ayar, defter, izleme
 from .ajan import Sessiz, _hata_yeri
 from .izin import temiz
 from .__main__ import kur_ajan
@@ -171,6 +171,7 @@ class Kopru(Sessiz):
             with self.kilit:
                 # Dönüş normal değilse ozel bayrağı güvenilmez: gizli kabul et.
                 self.yayin("sonuc", **{k: sonuc.get(k) for k in ("gorev", "durum", "yanit", "kanit", "sure", "ekran_sonucu")},
+                           teslim=sonuc.get("teslim") or [],
                            hassas=True if not normal else bool(getattr(self.ajan, "ozel", False)))
                 self.istek = None
 
@@ -305,6 +306,8 @@ class Kopru(Sessiz):
                                            for r, a in (("user", "kullanici"), ("assistant", "asistan"))]
                     self.ajan.oturum_gruplar.clear()
                     self.ajan.ozel_gecmis = False
+                    self.ajan.yarim = None
+                    self.ajan.gorevler = [t["gorev"] for t in turlar if isinstance(t.get("gorev"), str)]  # açılan sohbette de "geri al"
                     self.yayin("gecmis_yuklendi", istek=k_istek, adet=len(turlar))
                 else:
                     self.yayin("hata", istek=k_istek, kod="gecersiz")
@@ -312,7 +315,11 @@ class Kopru(Sessiz):
                 self.ajan.gecmis.clear()
                 self.ajan.oturum_gruplar.clear()
                 self.ajan.ozel_gecmis = False
+                self.ajan.yarim, self.ajan.gorevler = None, []
                 self.yayin("yeni", istek=k_istek)
+            elif tur == "geri_al" and isinstance(g.get("gorev"), str) and g["gorev"] and isinstance(g.get("yol"), (str, type(None))):
+                # Kullanıcı kartta bastı. Yalnız defterdeki, o günden beri değişmemiş dosyalara dokunulur.
+                self.yayin("geri_alindi", istek=k_istek, gorev=g["gorev"], veriler=defter.geri_al(g["gorev"], g.get("yol")))
             elif tur == "sistem_durumu":
                 self.yayin("sistem_durumu", istek=k_istek, **_sistem_durumu())
             elif tur == "model_baslat":

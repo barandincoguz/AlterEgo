@@ -205,6 +205,15 @@ def zamanli(gid):
     from .izin import PencereSorucu
     from .araclar.mac import osa
     k = json.loads((ayar.EV / "zamanli" / f"{gid}.json").read_text())
+    gecikme = 0
+    if k.get("tarih"):
+        import datetime as dt
+        try:
+            gecikme = (dt.date.today() - dt.date.fromisoformat(k["tarih"])).days
+        except ValueError:
+            pass
+        if gecikme < 0:  # launchd yalnız ay ve güne bakar: yılı henüz gelmedi, kayıt durur
+            return 0
     if k.get("tarih"):  # tek seferlik: önce kaydı kaldır (launchd bootout bu süreci sonlandırabilir; yıl sonra yeniden tetiklenmesin)
         from .araclar.zamanla import zamanli_sil
         from .baglam import Baglam
@@ -214,10 +223,13 @@ def zamanli(gid):
             pass
     s = {"yanit": "", "durum": "hata"}
     try:
-        ui = ToplaUI()
-        a = kur_ajan("zamanli", ui, PencereSorucu(sure=120))
-        s = a.calistir(k["istek"])
-        a.bekle()
+        if gecikme > 1:  # Mac o gün kapalıydı: günler sonra kendiliğinden çalıştırmak yerine söylenir
+            s = {"yanit": f"{k['tarih']} {k['saat']} için planlanan iş kaçırıldı ve çalıştırılmadı. Hâlâ gerekiyorsa yeniden isteyin.", "durum": "kacirildi"}
+        else:
+            ui = ToplaUI()
+            a = kur_ajan("zamanli", ui, PencereSorucu(sure=120))
+            s = a.calistir(k["istek"])
+            a.bekle()
     except Exception as e:
         s = {"yanit": f"Planlı görev çalışırken hata: {type(e).__name__}: {str(e)[:300]}", "durum": "hata"}
     d = ayar.EV / "sonuclar"

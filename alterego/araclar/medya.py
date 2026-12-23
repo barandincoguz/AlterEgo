@@ -64,11 +64,14 @@ def medya_donustur(b, girdi, cikti, secenekler=""):
         raise AracHatasi("Bu seçenekler kullanılamaz (-y, -f, -i, ek dosya/ağ çıktısı, dosya okuyan süzgeç).")
     c.parent.mkdir(parents=True, exist_ok=True)
     b.durum("🎬 ffmpeg çalışıyor…")
-    r = subprocess.run(["ffmpeg", "-nostdin", "-n", "-i", str(g), *ek, str(c)], capture_output=True, timeout=3600)
-    if r.returncode != 0:
-        raise AracHatasi("ffmpeg: " + r.stderr.decode(errors="replace")[-400:])
-    b.olusturulan.add(str(c))
-    return {"cikti": str(c), **medya_bilgi(b, str(c)), "dogrulandi": c.exists() and c.stat().st_size > 0}
+
+    def yaz():
+        r = subprocess.run(["ffmpeg", "-nostdin", "-n", "-i", str(g), *ek, str(c)], capture_output=True, timeout=3600)
+        if r.returncode != 0:
+            raise AracHatasi("ffmpeg: " + r.stderr.decode(errors="replace")[-400:])
+        olusturdu(b, c)
+        return {"cikti": str(c), **medya_bilgi(b, str(c)), "dogrulandi": c.exists() and c.stat().st_size > 0}
+    return yazma_denetimi(b, c, "Medya yazılıyor", yaz)
 
 
 @arac("medya", "Ses/video dosyasının süresi, çözünürlüğü, kodekleri.", dosya=("string", "dosya"))

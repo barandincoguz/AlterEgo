@@ -60,6 +60,20 @@ def slug(s):
     return re.sub(r"[^a-z0-9]+", "-", s.lower()).strip("-")[:60] or "not"
 
 
+def _ad(s):
+    """Karşılaştırma için ad: büyük/küçük harf, boşluk ve noktalama fark etmez; ü ile u fark eder."""
+    s = unicodedata.normalize("NFC", str(s)).replace("İ", "i").replace("I", "ı" if re.search("[çğıöşüÇĞİÖŞÜ]", str(s)) else "i").lower()
+    return " ".join(re.sub(r"[^\w]+", " ", s).split())
+
+
+def _baslik(yol):
+    try:
+        m = re.search(r"^title:\s*(.+?)\s*$", yol.read_text(encoding="utf-8")[:2000], re.M)
+    except (OSError, UnicodeDecodeError):
+        m = None
+    return m[1].strip("'\"") if m else yol.stem
+
+
 def bugun():
     return dt.date.today().isoformat()
 
@@ -227,8 +241,10 @@ class Hafiza:
 
     def _dosya(self, konu, tur="kisi"):
         yol = self.kasa / (slug(konu) + ".md")
+        if yol.exists() and _ad(_baslik(yol)) != _ad(konu):  # Gül ile Gul aynı dosya adını verir ama ayrı kişilerdir
+            yol = self.kasa / f"{slug(konu)}-{hashlib.sha256(_ad(konu).encode()).hexdigest()[:6]}.md"
         if not yol.exists():
-            yol.write_text(f"---\ntitle: {konu}\ntype: {tur}\npermalink: {slug(konu)}\ntags: [alterego]\n"
+            yol.write_text(f"---\ntitle: {konu}\ntype: {tur}\npermalink: {yol.stem}\ntags: [alterego]\n"
                            f"created: {bugun()}\nupdated: {bugun()}\n---\n# {konu}\n\n## Gözlemler\n", encoding="utf-8")
         return yol
 

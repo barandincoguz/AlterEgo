@@ -7,13 +7,18 @@ _SORGU = "is:unread is:important newer_than:2d"
 
 
 def _liste(veri, *anahtarlar):
+    """Beklenen liste. Hiç liste yoksa boş gündür; tanınmayan bir liste ya da metin geldiyse "boş" denmez, hata verilir."""
     if isinstance(veri, list):
         return veri
     if isinstance(veri, dict):
         for k in anahtarlar:
             if isinstance(veri.get(k), list):
                 return veri[k]
-    return []
+        if not any(isinstance(v, list) and v for v in veri.values()):
+            return []
+    elif not veri:
+        return []
+    raise ValueError("tanınmayan yanıt biçimi")
 
 
 def _kisa(v, n=200):

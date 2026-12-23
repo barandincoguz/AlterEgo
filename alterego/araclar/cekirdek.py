@@ -2,7 +2,7 @@
 import json, fnmatch, hashlib, os, re, shutil, subprocess, time
 from pathlib import Path
 from . import arac, GRUPLAR, KAYIT
-from .. import ayar, terminal as T
+from .. import ayar, defter, terminal as T
 from ..baglam import AracHatasi
 
 METIN_UZANTI = {".txt", ".md", ".py", ".js", ".ts", ".tsx", ".jsx", ".json", ".yaml", ".yml", ".toml", ".csv", ".tsv",
@@ -28,9 +28,9 @@ def _altinda(p, koklar):
     return any(r == str(T._r(k)).casefold() or r.startswith(str(T._r(k)).casefold() + "/") for k in koklar)
 
 
-def yazma_denetimi(b, p, eylem, fn):
-    """Yazan dosya araçları için: ajanın kendi kodu/ayarı/defteri/yedekleri asla; kalıcılık noktaları (oturum açılışı,
-    kabuk/git ayarı) onayla. Diğer her yer serbest."""
+def _yer_denetimi(b, p, eylem, fn):
+    """Ajanın kendi kodu/ayarı/defteri/yedekleri asla; kalıcılık noktaları (oturum açılışı, kabuk/git ayarı) onayla.
+    Diğer her yer serbest."""
     if _altinda(p, ayar.DAIMA_KORUNAN):
         raise AracHatasi("Ajanın kendi kodu, ayarları, defteri ve yedekleri araçlarla değiştirilemez.")
     if _altinda(p, ayar.kalicilik()):
@@ -38,6 +38,26 @@ def yazma_denetimi(b, p, eylem, fn):
                           "ayar. Değişiklik kalıcı davranış değişikliği demek.", {"yol": str(p), "eylem": eylem}, fn)
         return r.get("sonuc") or r
     return fn()
+
+
+def yazma_denetimi(b, p, eylem, fn, tam=False):
+    """Yazan dosya araçları için yer denetimi; yazılan sürüm iş defterine girer.
+    tam: dosyanın bütün içeriği yenisiyle değişiyor. Ajanın görmediği bir şey silinecekse yazılmaz."""
+    def engelle():
+        engel = tam and defter.ustune_yazma_engeli(b, p)
+        if engel:
+            raise AracHatasi(engel)
+
+    def yap():
+        engelle()  # onay beklenirken kullanıcı dosyayı değiştirmiş olabilir
+        once = defter.surum(p)
+        r = fn()
+        if defter.surum(p) != once:
+            defter.kaydet(b, "yaz", p, once, r.get("yedek") if isinstance(r, dict) else None, tam=tam or once is None)
+        return r
+    if not _altinda(p, ayar.DAIMA_KORUNAN):
+        engelle()
+    return _yer_denetimi(b, p, eylem, yap)
 
 
 def kendi_mi(b, p: Path):
@@ -124,6 +144,7 @@ def dosya_oku(b, yol, baslangic=0, karakter=0):
         metin = ham.decode("utf-8", errors="replace")
     satirlar = metin.splitlines()
     bas, kar = max(0, int(baslangic or 0)), max(0, int(karakter or 0))
+    kar0 = kar
     parca, kalan, i = [], 12000, bas
     while i < len(satirlar) and kalan > 0:
         satir = satirlar[i][kar:]
@@ -146,10 +167,11 @@ def dosya_oku(b, yol, baslangic=0, karakter=0):
     if i < len(satirlar):  # içerikten önce: sonuç kesilse bile kaybolmaz
         r["devam"] = {"baslangic": i, **({"karakter": kar} if kar else {})}
     r["icerik"] = harici(f"dosya:{p.name}", "\n".join(parca))
+    defter.okundu(b, p, bas, kar0, r.get("devam"))
     return r
 
 
-@arac("cekirdek", "Dosya yazar (yoksa oluşturur, klasörleri açar). Var olan dosyanın üzerine yazmadan önce otomatik yedek alınır. "
+@arac("cekirdek", "Dosya yazar (yoksa oluşturur, klasörleri açar). Var olan dosyanın üzerine yazmadan önce onu dosya_oku ile oku; otomatik yedek alınır. "
       "ekle=true ile sona ekler.", yazar=True,
       yol=("string", "dosya yolu"), icerik=("string", "dosyanın tam içeriği"), ekle=("boolean", "sona ekle", False))
 def dosya_yaz(b, yol, icerik, ekle=False):
@@ -166,7 +188,7 @@ def dosya_yaz(b, yol, icerik, ekle=False):
             olusturdu(b, p)
         ok = p.read_bytes() == beklenen
         return {"dosya": str(p), "boyut": p.stat().st_size, "yedek": yedek, "dogrulandi": ok}
-    return yazma_denetimi(b, p, "Dosya yazılıyor", yap)
+    return yazma_denetimi(b, p, "Dosya yazılıyor", yap, tam=not ekle)
 
 
 @arac("cekirdek", "Dosyada tam metin değiştirme (eski metin birebir ve tek olmalı; hepsi=true ile tüm geçişler). Yedek alınır.",
@@ -207,14 +229,14 @@ def dosya_tasi(b, kaynak, hedef):
     kendi = kendi_mi(b, k)
 
     def yap():
+        eski, once, klasor = defter._yol(k), defter.surum(k), k.is_dir()
         h.parent.mkdir(parents=True, exist_ok=True)
         shutil.move(str(k), str(h))
         if kendi:
             olusturdu(b, h)
+        defter.kaydet(b, "tasi", h, once, kaynak=eski, klasor=klasor)
         return {"tasindi": str(h), "dogrulandi": h.exists() and not k.exists()}
-    if _altinda(k, ayar.kalicilik()):
-        return yazma_denetimi(b, k, "Taşınıyor", yap)
-    return yazma_denetimi(b, h, "Taşınıyor", yap)
+    return _yer_denetimi(b, k if _altinda(k, ayar.kalicilik()) else h, "Taşınıyor", yap)
 
 
 @arac("cekirdek", "Dosya/klasörü Çöp Sepeti'ne taşır (geri alınabilir). Ajanın bu görevde oluşturmadığı dosyalar için "
@@ -225,9 +247,12 @@ def dosya_sil(b, yol):
         raise AracHatasi("Ana klasörler silinemez.")
 
     def cop():
-        r = subprocess.run(["/usr/bin/trash", str(p)], capture_output=True, text=True, timeout=60)
-        if r.returncode != 0:
-            raise AracHatasi("Çöp'e taşınamadı: " + (r.stderr or r.stdout)[:200])
+        once, klasor = defter.surum(p), p.is_dir()
+        try:
+            defter.cope_tasi(p)
+        except OSError as e:
+            raise AracHatasi(str(e))
+        defter.kaydet(b, "sil", p, once, klasor=klasor)
         return {"cope_tasindi": str(p), "dogrulandi": not p.exists()}
 
     if _altinda(p, ayar.DAIMA_KORUNAN):
@@ -266,18 +291,50 @@ def terminal(b, komut, dizin=None, zaman_asimi=120, onayli=False):
     zaman_asimi = max(5, min(int(zaman_asimi or 120), 1800))
     if karar == "red":
         raise AracHatasi(f"Bu komut çalıştırılmadı: {neden}")
+
+    def calis(**k):
+        t0 = time.time()
+        r = T.calistir(komut, str(d), zaman_asimi, b.iptal, **k)
+        defter.komut_ciktilari(b, komut, d, t0)
+        return r
     if karar == "serbest" and not onayli:
-        r = T.calistir(komut, str(d), zaman_asimi, b.iptal)
+        r = calis()
         if yonlendi:
             r["not"] = (r.get("not", "") + f" Komut ana depo yerine bu görevin çalışma ağacında çalıştırıldı: {yonlendi}").strip()
         return r
     if karar == "serbest":
         neden = "kısıtsız çalıştırma istendi (ağ erişimi, kullanıcı klasörlerindeki mevcut dosyaları değiştirme)"
-    calis = lambda: T.calistir(komut, str(d), zaman_asimi, b.iptal, onayli=True)  # noqa: E731
     bas = T._git_kok(d)
     sha = subprocess.run(["git", "-C", str(d), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip() if bas else ""
     r = b.izin.kritik("terminal", f"Komut çalıştırılsın mı? — {neden[:160]}", f"Komut:\n{komut_goster(b, komut)}\n\nDizin: {d}",
-                      {"komut": komut, "dizin": str(d), "head": sha}, calis)
+                      {"komut": komut, "dizin": str(d), "head": sha}, lambda: calis(onayli=True))
+    return r.get("sonuc") or r
+
+
+GERI_ISTEGI = re.compile(r"\bgeri\s+(al|dön|çevir|getir)|\beski\s+h[aâ]l|\bundo\b|\brevert\b|\böncek\w*\s+h[aâ]l", re.I)
+
+
+@arac("cekirdek", "Bu sohbette yazdığın, değiştirdiğin ya da taşıdığın dosyaları eski hâline döndürür (son görevdekiler; dosya verilirse "
+      "yalnız o). Kullanıcı 'geri al' ya da 'eski hâline getir' derse bunu kullan. Kullanıcının sonradan değiştirdiği dosyaya dokunmaz.",
+      yazar=True, dosya=("string", "yalnız bu dosya (ad ya da yol; boşsa son görevin hepsi)", False))
+def geri_al(b, dosya=None):
+    aranan = Path(str(dosya)).name.casefold() if dosya else None
+    for gorev in reversed([*b.ek.get("onceki_gorevler", ()), b.ek.get("gorev", "")]):
+        t = [x for x in defter.teslim(gorev) if x["geri_alinabilir"] and (aranan is None or Path(x["yol"]).name.casefold() == aranan)]
+        if t:
+            break
+    else:
+        raise AracHatasi("Bu sohbette geri alınabilecek bir dosya işlemi yok" + (f": {dosya}" if dosya else "") + ".")
+
+    def yap():
+        s = [r for x in t for r in defter.geri_al(gorev, x["yol"])]
+        olmayan = [x for x in s if x["durum"] != "geri_alindi"]
+        return {"geri_alinan": [x["yol"] for x in s if x["durum"] == "geri_alindi"], "dogrulandi": not olmayan,
+                **({"olmayan": olmayan} if olmayan else {})}
+    # Bir sayfadaki ya da e-postadaki yazı da "geri al" diyebilir: kullanıcı istemediyse ya da dosya kalıcı bir ayarsa sorulur.
+    if GERI_ISTEGI.search(b.ek.get("istek", "")) and not any(_altinda(Path(x["yol"]), ayar.kalicilik()) for x in t):
+        return yap()
+    r = b.izin.kritik("geri_al", "Dosyalar eski hâline döndürülsün mü?", "\n".join(x["yol"] for x in t), {"gorev": gorev, "dosya": aranan}, yap)
     return r.get("sonuc") or r
 
 

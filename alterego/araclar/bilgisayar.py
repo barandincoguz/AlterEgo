@@ -29,15 +29,36 @@ openai-compatible = "{url}"
 """
 
 
-KAYDETME = re.compile(r"\b(?:kaydetme(?:den|yin|sin)?|kaydedilme(?:sin|den)?|saklama(?:dan|yın)?)\b(?!\s+(?:diyalo|pencere|ekran|düğme|tuş|seçene|işlem))|\b(?:do not save|don['’]t save|without saving|never save|no saving)\b", re.I)
+_KAYDET_ADI = r"(?:diyalo|pencere|ekran|düğme|tuş|seçene|işlem|uygulama|klasör|yeri|konum)"
+KAYDETME = re.compile(
+    rf"\b(?:kaydetme(?:den|yin|sin)?|kaydedilme(?:sin|den)?|saklama(?:dan|yın)?)\b(?!\s+(?:önce|{_KAYDET_ADI}))"
+    # "Kaydet'e basma", "Kaydet düğmesine sakın tıklama", "kaydet deme"
+    r"|\b(?:kaydet|save)\b[^.,;!?\n]{0,40}?\b(?:bas(?:ıl)?|tıkla(?:n)?|dokun(?:ul)?|de|seç(?:il)?|kullan(?:ıl)?|yap(?:ıl)?)m[ae]"
+    r"(?:d[ae]n|y[ıi]n(?:[ıi]z)?|s[ıi]n)?\b(?!\s+önce)"
+    r"|\b(?:do not|don['’]?t|never|without|avoid|no)\s+(?!forget)(?:[\w'’]+\s+){0,3}?sav(?:e|ing)\b", re.I)
+# "kaydetmeden kapatma", "kaydetmeyi unutma", "don't forget to save": iki olumsuz bir isteği anlatır
+KAYDETMEYI_UNUTMA = re.compile(r"\bkaydetmeden\s+(?:kapat|çık|bırak|geç|bitir|ayrıl)m[ae](?:y[ıi]n)?\b|\b(?:kaydetmeyi|kaydı)\s+unutma\w*|"
+                               r"\b(?:do not|don['’]?t)\s+(?:forget\s+to\s+save|(?:close|quit|leave|exit)(?:\s+\w+){0,3}?\s+without\s+saving)\b", re.I)
 
 
 def _kayit_politikasi(istek):
     """Yalnız KULLANICININ sözüne bakar; modelin yazdığı alt görevdeki "kaydetme diyaloğu" yasak sayılmaz.
-    deny: "kaydetme" dedi · replace: kaydetmeyi kendisi istedi, yalnız var olanın üzerine yazmak sorulur · confirm: söylemedi."""
-    if KAYDETME.search(istek or ""):
+    deny: "kaydetme" ya da "Kaydet'e basma" dedi · replace: kaydetmeyi kendisi istedi, yalnız var olanın üzerine yazmak sorulur ·
+    confirm: söylemedi ya da ne dediği belirsiz ("Kaydet'i elleme")."""
+    istek = KAYDETMEYI_UNUTMA.sub(" kaydet ", istek or "")
+    if KAYDETME.search(istek):
         return "deny"
-    return "replace" if re.search(r"(?i)\b(kaydet|kaydedip|kaydederek|save)\b", istek or "") else "confirm"
+    for m in re.finditer(r"\b(?:kaydet|kaydedip|kaydederek|save)\b([^.,;!?\n]*)", istek, re.I):
+        olumsuz = re.search(r"\b\w{2,}m[ae](?:y[ıi]n|s[ıi]n)?\b(?!\s+önce)", m[1], re.I)
+        return "confirm" if olumsuz else "replace"
+    return "confirm"
+
+
+def _dokunma_ayari():
+    """Fareye ne kadar dokununca kontrol kullanıcıya geçer? Varsayılan: masaya çarpma, titreme durdurmaz; bilerek hareket (yarım
+    saniyede ~48 nokta), tık, tuş ve kaydırma hemen durdurur. ayar.json `fare_duyarliligi`: sensitive | standard | assistive."""
+    a = ayar.ayarlar().get("fare_duyarliligi")
+    return a if a in ("sensitive", "standard", "assistive") else "assistive"
 
 
 def _metin(s):
@@ -101,11 +122,13 @@ def _asn(ad=None):
 def _istemci_args(port, uygulama, surus):
     args = [str(ayar.FREEFALL_CLIENT), "connect", "--brain", f"ws://127.0.0.1:{port}", "--confirm", "no", "--fps", "4", "--overlay"]
     if uygulama and surus:  # sürüş + hedef uygulama: gerçek fare/klavye, hedefleri erişilebilirlik ağacından
-        args += ["--mode", "drive", "--drive-consent", "--target-app", uygulama, "--capture", "app", "--interrupt-on-input", "yes"]
+        args += ["--mode", "drive", "--drive-consent", "--target-app", uygulama, "--capture", "app", "--interrupt-on-input", "yes",
+                 "--pointer-tolerance", _dokunma_ayari()]
     elif uygulama:  # arka plan: imleç oynamaz, kullanıcı çalışmaya devam edebilir
         args += ["--mode", "background", "--target-app", uygulama, "--capture", "app", "--interrupt-on-input", "no"]
     else:  # sürüş: gerçek fare/klavye; kullanıcı dokunursa durur (kontrol kullanıcıya geçer), Esc×2 her şeyi durdurur
-        args += ["--mode", "drive", "--drive-consent", "--capture", "screen", "--full-display", "--interrupt-on-input", "yes"]
+        args += ["--mode", "drive", "--drive-consent", "--capture", "screen", "--full-display", "--interrupt-on-input", "yes",
+                 "--pointer-tolerance", _dokunma_ayari()]
     return args
 
 
@@ -191,11 +214,18 @@ class Kopru:
         self.sorucu = None  # (tur, baslik, ayrinti) -> bool ; görev başında ayarlanır
         self.sonuclar = {}
         self.onaylar = []
-        self.onay_suresi = 0.0
+        self.onay_suresi, self.onay_basi = 0.0, None
         self._yamala()
         self.loop = asyncio.new_event_loop()
         threading.Thread(target=self.loop.run_forever, daemon=True, name="freefall").start()
         asyncio.run_coroutine_threadsafe(self._sunucu(), self.loop).result(15)
+
+    PAY = 30  # sn: görev süresi dolduktan sonra düzgün kapanma payı
+
+    def bekleme(self):
+        """Onay bekleyerek geçen süre; soru hâlâ açıksa şu ana kadarki dahil. Görev süresinden düşülür."""
+        t = self.onay_basi
+        return self.onay_suresi + (time.time() - t if t else 0.0)
 
     def ayarla(self, secim):
         """Sonraki ekran oturumunun modelini belirler. Açık oturum varken çağrılmaz (gorev denetler)."""
@@ -215,6 +245,7 @@ class Kopru:
         cfgp.write_text(CONFIG.format(model=ayar.MODEL, runs=d / "runs", url=ayar.OMLX), encoding="utf-8")
         cfg = load_config(path=cfgp)
         cfg.max_turns = 15
+        cfg.max_seconds = 3600.0  # Freefall'ın kendi 120 sn sınırı onay beklemeyi de sayıyordu; süreyi _gorev tutar
         if not s.bulut:
             return cfg
         satici = saglayici.HAZIR[s.saglayici].freefall
@@ -257,14 +288,14 @@ class Kopru:
             olay = kopru.iptal
             if kopru.sorucu is None or olay.is_set():
                 return False
-            t = time.time()
+            t = kopru.onay_basi = time.time()
             oturum = gate.s
             await oturum.label("Waiting for you")  # İstemci "kullanıcı devraldı" sayıp görevi durdurmasın.
             try:
                 kayit["onay"] = bool(await asyncio.to_thread(kopru.sorucu, "bilgisayar", f"Ekranda kritik eylem: {ozet}",
                                                              f"Freefall bu adımı riskli buldu: {neden}"))
             finally:
-                kopru.onay_suresi += time.time() - t  # kullanıcının düşündüğü süre görev süresinden düşmez
+                kopru.onay_suresi, kopru.onay_basi = kopru.onay_suresi + time.time() - t, None  # kullanıcının düşündüğü süre
                 # Hangi kural sordu? Ekrandaki adlar tırnak içinde gelir ve kayda girmez.
                 izleme.olay("ekran_onayi", fiil=cmd.verb, onay=kayit["onay"], neden=re.sub(r'"[^"]*"?', '"…"', neden))
                 await oturum.label("Working")
@@ -419,7 +450,7 @@ class Kopru:
                           + ". Never type a predicted result instead of doing the requested work. "
                           "If it differs, stop and report the actual result.")
             await s.receive(json.dumps({"type": "input.text.append", "data": {"text": metin}}))
-            while time.time() - t0 < zaman_asimi + self.onay_suresi:
+            while time.time() - t0 < zaman_asimi + self.bekleme():
                 if iptal.is_set():
                     await s.stop(False)
                     break
@@ -430,7 +461,7 @@ class Kopru:
                 await s.stop(False)
             sonuc, said = self.sonuclar.pop(metin, (None, []))
             eylemler = [str(a[2])[:120] for a in list(s.acted) if a[0] >= tc]
-            durum = getattr(sonuc, "status", "zaman_asimi" if time.time() - t0 >= zaman_asimi + self.onay_suresi else "kesildi")
+            durum = getattr(sonuc, "status", "zaman_asimi" if time.time() - t0 >= zaman_asimi + self.bekleme() else "kesildi")
             bu_gorev = oku()
             if yasak:
                 durum = "kisit_engelledi"
@@ -489,12 +520,19 @@ class Kopru:
         self.sadece_oku = sadece_oku
         self.sorucu = sorucu
         self.onaylar = []
-        self.onay_suresi = 0.0
+        self.onay_suresi, self.onay_basi = 0.0, None
         self.iptal = iptal = iptal or threading.Event()
         try:
             f = asyncio.run_coroutine_threadsafe(self._gorev(metin, uygulama, zaman_asimi, iptal, surus, beklenen), self.loop)
+            t0 = time.time()
             try:
-                r = f.result(zaman_asimi + 30)
+                while True:
+                    try:
+                        r = f.result(max(.05, min(1.0, t0 + zaman_asimi + self.PAY + self.bekleme() - time.time())))
+                        break
+                    except TimeoutError:
+                        if f.done() or time.time() - t0 >= zaman_asimi + self.PAY + self.bekleme():
+                            raise
             except TimeoutError:
                 iptal.set()
                 f.cancel()
@@ -665,7 +703,7 @@ def bilgisayar(b, gorev, uygulama=None, zaman_asimi=180, sonuc_ogesi=None, bekle
         r["mesaj"] = r["not"] = "Onay verilmediği için o adım yapılmadı."
         return r
     if r["ekran_sonucu"] == "kullanici_devraldi":
-        r["not"] = "Kullanıcı fareye/klavyeye dokundu; kontrol kullanıcıda. Tekrar deneme, kullanıcıya sor."
+        r["not"] = "Kullanıcı fareye/klavyeye dokundu; kontrol kullanıcıda. Kendiliğinden yeniden deneme."
     elif r["ekran_sonucu"] == "eslesmedi":
         r["not"] = "Beklenen değer güncel gözlemde bulunamadı. Yeni eylem gönderilmedi."
     elif r["ekran_sonucu"] == "asked":

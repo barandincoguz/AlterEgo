@@ -105,6 +105,7 @@ class Izin:
         self._kilit = threading.Lock()
         self._db_kilit = threading.RLock()
         self.iptal = threading.Event()
+        self.bekleme = 0.0  # kullanıcının yanıtını bekleyerek geçen toplam süre; görev süresinden düşülür
         self.db = sqlite3.connect(ayar.EV / "eylemler.db", check_same_thread=False, timeout=30)
         self.db.execute("pragma journal_mode=wal")  # aynı anda çalışan iki `alterego` birbirini kilitlemesin
         self.db.execute(
@@ -114,9 +115,12 @@ class Izin:
 
     def sor(self, tur, baslik, ayrinti=""):
         with self._kilit:
-            olay = self.iptal
-            ok = (not olay.is_set() and bool(self.sorucu(temiz(baslik, 300), temiz(ayrinti, 1500)))
-                  and not olay.is_set() and self.iptal is olay)
+            olay, t0 = self.iptal, time.time()
+            try:
+                ok = (not olay.is_set() and bool(self.sorucu(temiz(baslik, 300), temiz(ayrinti, 1500)))
+                      and not olay.is_set() and self.iptal is olay)
+            finally:
+                self.bekleme += max(0.0, time.time() - t0)
         self.iz("izin", tur=tur, onay=ok)
         return ok
 

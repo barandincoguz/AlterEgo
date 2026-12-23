@@ -24,7 +24,7 @@ def _norm(u):
     try:
         p = urllib.parse.urlsplit(u)
         q = "&".join(x for x in p.query.split("&") if x and not x.lower().startswith(("utm_", "fbclid", "gclid", "ref=")))
-        return (p.netloc.lower().removeprefix("www.") + p.path.rstrip("/") + ("?" + q if q else "")).lower()
+        return p.netloc.lower().removeprefix("www.") + p.path.rstrip("/") + ("?" + q if q else "")  # yol harf duyarlı: youtu.be/Aa ≠ /aa
     except Exception:
         return u
 
@@ -146,6 +146,7 @@ def ara(sorgular, n=8, tur="genel", reranker=None):
             if not h.get("ozet") and x.get("ozet"):
                 h["ozet"] = x["ozet"]
     liste = sorted(havuz.values(), key=lambda x: -x["puan"])[: max(n * 2, 12)]
+    sirali = True
     if reranker and liste:
         try:
             skor = reranker(" ".join(sorgular), [f"{x.get('baslik','')}. {x.get('ozet','')}"[:600] for x in liste])
@@ -153,7 +154,7 @@ def ara(sorgular, n=8, tur="genel", reranker=None):
                 x["puan"] = x["puan"] * 30 + float(s_)  # anlamsal benzerlik baskın, RRF eşitlik bozucu
             liste.sort(key=lambda x: -x["puan"])
         except Exception:
-            pass
+            sirali = False  # sıralayıcı henüz yükleniyor: bu sıra saklanmaz
     cikti = []
     for x in liste[:n]:
         d = {"baslik": (x.get("baslik") or "")[:200], "url": x["url"], "ozet": (x.get("ozet") or "")[:400],
@@ -164,7 +165,7 @@ def ara(sorgular, n=8, tur="genel", reranker=None):
             d["teyit"] = len(x["kaynaklar"])
         cikti.append(d)
     r = {"sonuclar": cikti, "saglayicilar": sorted({a for a, _ in sonuclar}), **({"hatalar": hatalar} if hatalar else {})}
-    if cikti:
+    if cikti and sirali:
         _onbellek[anahtar] = (time.time(), r)
     return r
 

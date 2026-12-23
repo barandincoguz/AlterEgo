@@ -1,6 +1,6 @@
 """Planlanmış/periyodik görevler: launchd (LaunchAgents). Gece/arkaplan çalışmasında onay gereken adımlar
 macOS penceresiyle sorulur; 2 dk yanıt gelmezse yapılmaz. Sonuç bildirim olarak gelir ve ~/.alterego/sonuclar/ altına yazılır."""
-import json, os, plistlib, re, subprocess, time, uuid
+import datetime as dt, json, os, plistlib, re, subprocess, time, uuid
 from pathlib import Path
 from . import arac
 from .. import ayar
@@ -28,8 +28,14 @@ def gorev_zamanla(b, istek, saat, gunler=None, tarih=None):
     h, dk = int(m[1]), int(m[2])
     aralik = []
     if tarih:
-        y, ay, g = map(int, tarih.split("-"))
-        aralik = [{"Month": ay, "Day": g, "Hour": h, "Minute": dk}]
+        try:
+            gun = dt.date.fromisoformat(tarih.strip())
+        except ValueError:
+            raise AracHatasi("tarih YYYY-MM-DD olmalı ve takvimde bulunmalı")
+        if dt.datetime.combine(gun, dt.time(h, dk)) <= dt.datetime.now():
+            raise AracHatasi(f"{tarih} {saat} geçmişte kalıyor; ileri bir zaman ver.")
+        tarih = gun.isoformat()
+        aralik = [{"Month": gun.month, "Day": gun.day, "Hour": h, "Minute": dk}]  # launchd yılı bilmez; yılı `zamanli` denetler
     elif gunler:
         try:
             aralik = [{"Weekday": GUN[x.lower()[:3]], "Hour": h, "Minute": dk} for x in gunler]

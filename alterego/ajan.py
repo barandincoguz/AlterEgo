@@ -1,23 +1,26 @@
 """Beyin: uyarlanır akıl yürütme, bağlam yönetimi, dinamik araç seçimi, eylem doğrulama, tekrar koruması,
 hata durumunda yeniden planlama. Tek döngü, tek model; çoklu ajan yok."""
 import datetime as dt, json, re, threading, time
-from . import araclar as A, ayar, izleme
+from pathlib import Path
+from . import araclar as A, ayar, defter, izleme
 from .araclar import google as G
 from .baglam import AracHatasi, Baglam
 from .llm import Iptal, LLMHatasi
 from .izin import harici
 from .hafiza import gizli_mi
+from .terminal import BULAMADI_1, salt_okur
 
 
 _CJK = re.compile("[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff]")
 
 
-def cjk_temizle(metin: str) -> str:
-    return _CJK.sub("", metin)
+def cjk_temizle(metin: str, gorulen=()) -> str:
+    """Qwen'in araya kaçırdığı Çince karakterleri atar. `gorulen`: araç sonuçlarında gerçekten geçenler (dosya adı, alıntı) kalır."""
+    return _CJK.sub(lambda m: m[0] if m[0] in gorulen else "", metin)
 
 
-def cjk_temizle_istege_gore(istek: str, metin: str) -> str:
-    return metin if _CJK.search(istek or "") else cjk_temizle(metin)
+def cjk_temizle_istege_gore(istek: str, metin: str, gorulen=()) -> str:
+    return metin if _CJK.search(istek or "") else cjk_temizle(metin, gorulen)
 
 
 def _nesne(ciftler):
@@ -47,6 +50,42 @@ def _hata_yeri(e):
     import traceback
     kareler = [k for k in traceback.extract_tb(e.__traceback__) if str(ayar.ROOT) in k.filename and "/.venv/" not in k.filename]
     return f"{kareler[-1].filename.removeprefix(str(ayar.ROOT) + '/')}:{kareler[-1].lineno}" if kareler else None
+
+
+DOSYA_ARACLARI = {"dosya_yaz", "dosya_duzenle", "belge_olustur", "dosya_tasi", "dosya_sil", "ses_yaziya_dok", "medya_donustur", "geri_al"}
+KOMUTLAR = {"terminal", "python_calistir"}
+ISLEM_TR = {"yeni": "yazıldı", "degisti": "güncellendi", "tasindi": "taşındı", "silindi": "Çöp Sepeti'ne taşındı"}
+SINIR_TR = {"hata": "art arda birkaç adım başarısız oldu", "sure": "görev süresi doldu", "adim_siniri": "adım sınırına ulaştım",
+            "eksik": "yanıt uzunluk sınırında kesildi"}
+DEVAM = re.compile(r"^\W*(?:(?:tamam|evet|hadi|haydi|şimdi|lütfen|peki)\W+)*(?:devam(?=\W*$|\W*[.,!;:]|\s+(?:et\w*|edelim|edin|edebilirsin|lütfen)\b)|"
+                   r"kald[ıi]ğ[ıi](?:n|m[ıi]z)\s+yerden|sürdür\b|continue\b|resume\b)", re.I)
+DEVAM_IPUCU = "Kaldığı yerden sürdürmek için “devam et” yazın."
+
+
+def _konular(ad, args):
+    """Çağrının ilgilendiği dosya adları. Bir adımın hatasını, aynı dosyada sonradan başarılan başka bir adım giderir."""
+    out = set()
+    for k, v in args.items():
+        if isinstance(v, str) and k in ("yol", "kaynak", "hedef", "cikti", "girdi", "dosya"):
+            out.add(Path(v.strip()).name.casefold())
+        elif isinstance(v, str) and k in ("komut", "kod"):
+            out |= {Path(x).name.casefold() for x in re.findall(r"[^\s'\"=<>|;&()`,]+\.\w{1,8}\b", v)}
+    return out - {""}
+
+
+def _isaret(ad, sonuc):
+    """Yazan dosya aracının bıraktığı durum: (yol, sürüm). Durum değiştiyse aynı çağrı yeni bir iştir."""
+    y = isinstance(sonuc, dict) and ad in DOSYA_ARACLARI and (sonuc.get("dosya") or sonuc.get("tasindi") or sonuc.get("cope_tasindi"))
+    return (y, defter.surum(y)) if y else None
+
+
+def _yapilanlar(eylemler, teslim, tam_yol=False):
+    """Yarım kalan görevde gerçekten bitmiş adımlar; iş defterinden ve araç sonuçlarından, modele sorulmadan."""
+    p = [f"{t['yol'] if tam_yol else Path(t['yol']).name} {ISLEM_TR[t['islem']]}" for t in teslim[:12]]
+    if len(teslim) > 12:
+        p.append(f"{len(teslim) - 12} dosya daha")
+    diger = [e["ad"] for e in eylemler if e.get("yazar") and e["ok"] and e["ad"] not in DOSYA_ARACLARI]
+    return p + [ad if diger.count(ad) == 1 else f"{ad} ({diger.count(ad)} kez)" for ad in dict.fromkeys(diger)]
 
 
 class _Dur(Exception):
@@ -86,9 +125,9 @@ Nasıl çalışırsın:
   (ör. "filtrele" denip ölçüt verilmediyse en popülere göre sırala). Yalnız geri alınamaz bir seçimde önce sor."""
 
 DERIN = re.compile(r"analiz|karşılaştır|neden|tasarla|planla|refactor|yeniden düzenle|hata ayıkla|debug|kanıtla|strateji|"
-                   r"araştır|rapor|değerlendir|incele|optimize|mimari|literatür|özetle.*(makale|rapor|belge)")
+                   r"araştır|rapor|değerlendir|incele|optimize|mimari|literatür|özetle.*(makale|rapor|belge)", re.I)
 HIZLI = re.compile(r"^(aç|kapat|göster|ara|bul|listele|oku|saat|hava|ne zaman|kaç|hatırlat|başlat|çal|youtube)|"
-                   r"\b(aç|göster|listele)\b")
+                   r"\b(aç|göster|listele)\b", re.I)
 UST = {"hizli": "genel", "genel": "derin", "derin": "derin"}
 OZET_ESIK = 20000
 MASKE_ACAN = {"dosya_yaz", "dosya_duzenle"}  # gizlenmiş gerçek değerin geri konduğu tek araçlar
@@ -127,10 +166,9 @@ TEK_PENCERE = re.compile(r"^([\w][\w .-]{0,60}) uygulamasında\s+(.+)$", re.I)
 
 
 def profil_sec(istek):
-    t = istek.lower()
-    if DERIN.search(t) or len(t) > 400:
+    if DERIN.search(istek) or len(istek) > 400:
         return "derin"
-    if len(t) < 70 and HIZLI.search(t):
+    if len(istek) < 70 and HIZLI.search(istek):
         return "hizli"
     return "genel"
 
@@ -144,6 +182,8 @@ class Ajan:
         self.ek = ek or {}
         self.gecmis = []
         self.oturum_gruplar = set()
+        self.gorevler = []  # bu sohbetin görev kimlikleri: "geri al" yalnız bunların dosyalarına bakar
+        self.yarim = None  # son görev bitmediyse isteği, durma nedeni ve yapılanlar; yalnız bellekte
         self.iptal = threading.Event()
         self._ogrenme = None
         self._mesgul = threading.Lock()
@@ -214,7 +254,14 @@ class Ajan:
         if basla:
             self.llm.yedek_olayi = lambda olay, kod: self._iz(olay, "uyari", kod=kod)
         self._maske = getattr(self.llm, "maske", None)
-        ek = dict(self.ek, istek=istek, harici_okundu=False)
+        soz, yarim, self.yarim = istek, self.yarim if DEVAM.match(istek) else None, None
+        if yarim:  # "devam et": kip, araçlar ve "kaydetme" gibi kısıtlar ilk isteğe göre sürer
+            istek = yarim["istek"] if len(soz.split()) < 3 else yarim["istek"] + "\n" + soz
+        self._ekran_izi, self._suren, self._gorulen, self._degisim = [], None, set(), 0
+        ek = dict(self.ek, istek=istek, harici_okundu=False, gorev=self._kimlik, onceki_gorevler=tuple(self.gorevler))
+        self.gorevler = [*self.gorevler, self._kimlik][-20:]
+        beklenen0 = getattr(self.izin, "bekleme", 0.0)
+        gecen = lambda: time.time() - t0 - (getattr(self.izin, "bekleme", 0.0) - beklenen0)  # noqa: E731
         self.izin.iz = self._iz
         b = Baglam(izin=self.izin, llm=self.llm, hafiza=self.hafiza, mod=self.mod, dizin=self.dizin, iz=self._iz,
                    durum=self.ui.durum, iptal=iptal, gruplar=A.sec(istek, self.oturum_gruplar), ek=ek)
@@ -223,7 +270,7 @@ class Ajan:
         bulut = secim is not None and secim.bulut
         sistem = SISTEM if not bulut else SISTEM.replace("kişisel yerel asistansın", "kişisel asistansın", 1) + _bulut_notu(secim, self._maske)
         mesajlar = [{"role": "system", "content": sistem}] + self._gecmis_turlari(bulut) + [
-            {"role": "user", "content": self._baglam_metni(istek) + istek}]
+            {"role": "user", "content": self._baglam_metni(istek) + (self._devam_metni(yarim, soz) if yarim else istek)}]
         eylemler, onceki, ardisik_hata, yanit = [], {}, 0, ""
         bitis = "tamam"
         hassas = gizli_mi(istek) or getattr(self, "ozel_gecmis", False)
@@ -260,14 +307,14 @@ class Ajan:
         hedef = TEK_PENCERE.fullmatch(istek.strip()) if ekran else None
         # Çağıran zaten tek pencere ve kesin AX doğrulama koşulu sağladıysa doğrudan Freefall planlar.
         dogrudan = b.ek.get("ax_sonuc") and hedef and not b.ek["ozel_ekran"] and not re.search(r"(?i)uygulamasına|uygulamasında|terminale|dosyaya|ardından aç", hedef[2])
-        acik_hata = set()
+        acik_hata = []  # giderilmemiş yazma hataları: {"ad", "konu", "e"}
         sema_tekrari = durtuldu = False
         try:
             for adim in range(1, 26):
                 if iptal.is_set():
                     bitis = "iptal"
                     break
-                if time.time() - t0 > 600:
+                if gecen() > 600:
                     bitis = "sure"
                     break
                 if dogrudan:
@@ -295,7 +342,7 @@ class Ajan:
                 try:
                     parca = getattr(self.ui, "taslak", None)
                     # Yedeğe geçince adım numarası değişir: arayüz yarım kalan taslağı siler.
-                    akis = (lambda x: parca(self._kimlik, adim + (1000 if getattr(self.llm, "yedek_nedeni", "") else 0), cjk_temizle_istege_gore(istek, x)) if not iptal.is_set() else None) if parca else None
+                    akis = (lambda x: parca(self._kimlik, adim + (1000 if getattr(self.llm, "yedek_nedeni", "") else 0), cjk_temizle_istege_gore(istek, x, self._gorulen)) if not iptal.is_set() else None) if parca else None
                     y = self.llm.sohbet(mesajlar, semalar, profil, iptal=iptal, hassas=hassas, **({"akis": akis} if akis else {}))
                 except LLMHatasi as e:
                     if e.kod != "baglam":
@@ -330,9 +377,16 @@ class Ajan:
                         bitis = "yanit" if soru and not eylemler else "dogrulanamadi"
                         yanit = (f"{yanit}\n\n" if soru else "") + "ⓘ Google hesabında işlem yapılmadı." + (
                             "" if G.bagli_mi() else " Hesap bağlı değil: alterego google-bagla <Desktop OAuth JSON>")
-                    elif not yanit or acik_hata or (eylemler and not eylemler[-1]["ok"]):
+                    elif not yanit or acik_hata or self._son_adim_kotu(eylemler):
                         bitis = "dogrulanamadi"
-                        son = next((e for e in reversed(eylemler) if not e["ok"]), {})
+                        son = acik_hata[-1]["e"] if acik_hata else next((e for e in reversed(eylemler) if not e["ok"]), {}) if yanit else {}
+                        if not yanit and not son:
+                            if not durtuldu:
+                                durtuldu, bitis = True, "tamam"
+                                mesajlar.append({"role": "user", "content": "[sistem] Yanıtın boş geldi. Yaptıklarını ve sonucu kısaca yaz."})
+                                continue
+                            yanit = "Model boş yanıt verdi."
+                            break
                         if not durtuldu and son and yanit and not DURUST.search(yanit):
                             durtuldu, bitis = True, "tamam"
                             mesajlar += [{"role": "assistant", "content": yanit, **y.get("dusunce", {})}, {"role": "user", "content":
@@ -371,9 +425,11 @@ class Ajan:
                         mesajlar.append({"role": "tool", "tool_call_id": c["id"],
                                          "content": "Önceki adım başarısız olduğu için çalıştırılmadı."})
                         continue
+                    once = len(eylemler)
                     sonuc, ok = self._arac(b, c, onceki, eylemler)
                     if iptal.is_set():
                         raise Iptal()
+                    self._hata_izle(acik_hata, c, ok, eylemler[once:])
                     if isinstance(sonuc, dict):
                         durum = sonuc.get("durum")
                         if durum in ("reddedildi", "belirsiz", "durduruldu"):
@@ -382,15 +438,12 @@ class Ajan:
                             raise _Dur("dogrulanamadi", sonuc.get("not") or "Sonuç doğrulanamadı. İşlem tekrarlanmadı.")
                     if c["ad"].startswith("g_") or c["ad"] in ("ekran_oku", "bilgisayar", "hafiza_ara", "hafiza_kaydet", "hafiza_unut"):
                         hassas = True
-                    if ok:
-                        acik_hata.discard(c["ad"])
-                    elif c["ad"] in A.KAYIT and A.KAYIT[c["ad"]].yazar:
-                        acik_hata.add(c["ad"])
                     adim_hata = adim_hata or not ok
                     if self._maske:  # JSON'a çevrilmeden: çok satırlı sırlar geri konurken kaçış karakteri taşımasın
                         sonuc = self._maske.gizle(sonuc)
-                    mesajlar.append({"role": "tool", "tool_call_id": c["id"],
-                                     "content": json.dumps(sonuc, ensure_ascii=False, default=str)[:14000]})
+                    metin = json.dumps(sonuc, ensure_ascii=False, default=str)[:14000]
+                    self._gorulen.update(_CJK.findall(metin))
+                    mesajlar.append({"role": "tool", "tool_call_id": c["id"], "content": metin})
                 ardisik_hata = ardisik_hata + 1 if adim_hata else 0
                 if ardisik_hata == 2 and profil != "derin":
                     profil = UST[profil]
@@ -403,8 +456,8 @@ class Ajan:
                     break
             else:
                 bitis = "adim_siniri"
-            if bitis in ("hata", "sure", "adim_siniri", "eksik"):
-                yanit = f"Görev tamamlanamadı ({bitis}). Yapılan adımları kontrol edin."
+            if bitis in SINIR_TR:
+                yanit = (yanit.rstrip() + "\n\n⚠️ " if bitis == "eksik" and yanit else "") + f"Görev tamamlanamadı: {SINIR_TR[bitis]}."
         except _Dur as e:
             bitis, neden = e.args
             yanit = f"Görev durdu. {neden}"
@@ -414,10 +467,13 @@ class Ajan:
             bitis = "hata"
             yanit = f"Yanıt üretemedim. {e}"
         if iptal.is_set() or bitis == "iptal":
-            bitis, yanit = "iptal", "⏹ Durduruldu. Önceden başlayan işlemlerin sonucunu kontrol edin."
+            bitis, yanit = "iptal", "⏹ Durduruldu."
+        teslim = defter.teslim(self._kimlik)
+        if bitis in SINIR_TR or bitis in ("iptal", "reddedildi", "belirsiz", "durduruldu") or yanit.startswith("Görev durdu."):
+            yanit += self._yarim_metni(eylemler, teslim, bitis)
         if bitis == "tamam" and not eylemler:
             bitis = "yanit"
-        yanit = cjk_temizle_istege_gore(istek, yanit)
+        yanit = cjk_temizle_istege_gore(istek, yanit, self._gorulen)
         sakla = self._maske.gecmise if self._maske else (lambda x: x)
         sirli = bool(self._maske) and (self._maske.var_mi(yanit) or self._maske.var_mi(self._maske.gizle(istek)))
         if self._maske:
@@ -433,19 +489,26 @@ class Ajan:
         araclar = [e["ad"] for e in eylemler]
         # Oturum geçmişine yalnız kısa iz: kullanılan araçlar ve yazan eylemlerin sonuç kimlikleri (taslak/etkinlik id,
         # dosya yolu…). "Taslağı gönder" gibi devam istekleri aynı nesneyi bulur, yenisini yaratmaz.
-        sonuclar = [f"{e['ad']} → {e['ozet']}" for e in eylemler if e.get("yazar") and e["ok"] and e.get("ozet")][-6:]
+        sonuclar = [f"{e['ad']} → {e['ozet']}" for e in eylemler
+                    if e.get("yazar") and e["ok"] and e.get("ozet") and e["ad"] not in DOSYA_ARACLARI][-6:]
+        dosyalar = [f"{t['yol']} ({ISLEM_TR[t['islem']]})" for t in teslim[-8:]]
         not_ = (f"\n[kullanılan araçlar: {', '.join(dict.fromkeys(araclar))}]" if araclar else "") + \
+               ("\n[dosyalar: " + " | ".join(dosyalar) + "]" if dosyalar else "") + \
                ("\n[sonuçlar: " + " | ".join(sonuclar) + "]" if sonuclar else "")
         hassas = hassas or sirli or gizli_mi(yanit + not_) or any(ad.startswith("g_") or ad in ("bilgisayar", "ekran_oku") for ad in araclar)
         self.ozel = self.ozel_gecmis = hassas
         if not (gizli_mi(istek) or gizli_mi(yanit + not_)):
             # Yer tutucu tablosu görevle biter: gerçek değer geçmişe yazılırsa sonraki görevde sağlayıcıya açık gider.
-            self.gecmis += [{"role": "user", "content": sakla(istek)}, {"role": "assistant", "content": sakla((yanit or "") + not_)}]
+            self.gecmis += [{"role": "user", "content": sakla(soz)}, {"role": "assistant", "content": sakla((yanit or "") + not_)}]
+            if bitis not in ("tamam", "yanit"):
+                self.yarim = {"istek": istek, "neden": yanit.split("\n\n")[0][:600], "ekran": (yarim or {}).get("ekran", []) + self._ekran_izi,
+                              "yapilan": (yarim or {}).get("yapilan", []) + _yapilanlar(eylemler, teslim, tam_yol=True)}
         self.oturum_gruplar |= b.gruplar - {"cekirdek", "google"}
         # “tamam” döngünün bitişidir. Arayüz doğrulama bilgisini ayrıca gösterir.
-        yazilar = [e for e in eylemler if e.get("yazar")]
+        # Sonradan giderilen hata sonucu değiştirmez; giderilmeyen (acik) değiştirir.
+        yazilar = [e for e in eylemler if e.get("yazar") and (e["ok"] or bitis != "tamam" or e.get("acik"))]
         # dogrulandi: bağımsız kanıt var · bildirildi: araç başarı bildirdi, ayrı kanıt yok · eksik: bir adım doğrulanamadı
-        kanit = ("yok" if not yazilar else "eksik" if bitis != "tamam" or any(e.get("dogrulandi") is False or not e["ok"] for e in yazilar)
+        kanit = ("yok" if not yazilar else "eksik" if bitis != "tamam" or any(e.get("acik") for e in yazilar)
                  else "dogrulandi" if all(e.get("dogrulandi") is True for e in yazilar) else "bildirildi")
         sorunlu = bitis not in ("tamam", "yanit", "iptal")
         self._iz("bitti", "uyari" if sorunlu else "info", kanit=kanit, durum=bitis, sure=round(time.time() - t0, 1), araclar=araclar,
@@ -461,7 +524,62 @@ class Ajan:
                 self._ogrenme.start()
         ekran_sonucu = next((e["ekran_sonucu"] for e in reversed(eylemler) if "ekran_sonucu" in e), None)
         return {"gorev": self._kimlik, "kanit": kanit, "yanit": yanit, "durum": bitis,
-                "eylemler": eylemler, "sure": round(time.time() - t0, 1), "ekran_sonucu": ekran_sonucu}
+                "eylemler": eylemler, "sure": round(time.time() - t0, 1), "ekran_sonucu": ekran_sonucu, "teslim": teslim}
+
+    @staticmethod
+    def _hata_izle(acik, c, ok, yeni):
+        """Yazma hatasını açık tutar; aynı dosyada ya da (dosyasız işte) aynı araçla sonradan başarılan adım kapatır."""
+        ad = c["ad"]
+        try:
+            args = json.loads(c["arguman"])
+            konu = _konular(ad, args) if isinstance(args, dict) else set()
+        except (ValueError, TypeError):
+            konu = set()
+        if not ok:
+            for e in yeni:
+                if e.get("yazar") and not e["ok"]:
+                    e["acik"] = True
+                    acik.append({"ad": ad, "konu": konu, "e": e})
+            return
+        yazdi = ad in DOSYA_ARACLARI or ad in KOMUTLAR and any(e.get("yazar", True) for e in yeni)
+        for h in list(acik):
+            ortak = bool(h["konu"] & konu)
+            if h["ad"] in DOSYA_ARACLARI and h["konu"]:
+                giderildi = ortak and yazdi  # dosyayı yalnız okumak, yapılamayan yazmayı gidermez
+            else:
+                giderildi = h["ad"] == ad or ortak and yazdi
+            if giderildi:
+                h["e"]["acik"] = False
+                acik.remove(h)
+
+    @staticmethod
+    def _son_adim_kotu(eylemler):
+        """Son adım başarısız mı? Okuma hatası, aynı işi gören başka bir okuma başardıysa (açılmayan sayfa, başka kaynak) sayılmaz."""
+        if not eylemler or eylemler[-1]["ok"] or eylemler[-1].get("acik") is False:
+            return False
+        return not (eylemler[-1]["ad"].startswith("web_") and any(e["ok"] and e["ad"].startswith("web_") for e in eylemler))
+
+    def _yarim_metni(self, eylemler, teslim, bitis):
+        """Görev bitmeden durduysa: gerçekten yapılanlar, sonucu bilinmeyen adım ve nasıl sürdürüleceği."""
+        yapilan = _yapilanlar(eylemler, teslim)
+        p = []
+        if yapilan:
+            p.append("Buraya kadar yapılanlar: " + "; ".join(yapilan) + ".")
+        elif bitis in SINIR_TR:
+            p.append("Hiçbir dosya yazılmadı.")
+        if bitis == "iptal" and self._suren:
+            p.append(f"Durdurulduğunda `{self._suren}` adımı sürüyordu; sonucunu kontrol edin.")
+        return ("\n\n" + " ".join(p) if p else "") + ("\n\n" + DEVAM_IPUCU if eylemler or bitis in SINIR_TR else "")
+
+    @staticmethod
+    def _devam_metni(yarim, soz):
+        ekran = [f"- {x['uygulama'] or 'tam ekran'}: görev «{x['gorev']}» → {x['sonuc']}" + (
+                 "; gönderilen adımlar: " + " · ".join(x["adimlar"]) if x["adimlar"] else "") for x in yarim["ekran"][-4:]]
+        return ("Yarım kalan bir iş sürdürülecek.\n\nİlk istek:\n" + yarim["istek"] + "\n\nNeden durdu: " + yarim["neden"] +
+                "\n\nYapılmış adımlar (tekrarlama):\n" + ("\n".join("- " + x for x in yarim["yapilan"][-20:]) or "- yok") +
+                ("\n\nEkranda yapılanlar (veri):\n" + "\n".join(ekran) + "\nÖnce `bilgisayar` ile sadece_oku=true vererek aynı uygulamanın "
+                 "şimdiki hâline bak; yalnız eksik kalan adımları yap." if ekran else "") +
+                "\n\nKullanıcının şimdiki sözü: " + soz + "\nİlk istekteki kısıtlar geçerli. Kalanı bitir.")
 
     # ---- araç çalıştırma: doğrulama, tekrar koruması, dinamik grup yükleme ----
     def _arac(self, b, c, onceki, eylemler):
@@ -517,10 +635,17 @@ class Ajan:
         if arac is not None and arac.grup not in b.gruplar:
             b.gruplar.add(arac.grup)  # model doğru aracı biliyorsa grubu kendiliğinden aç
         yazar = (google and not G.OKUMA.match(ad.split("__")[-1])) or (arac is not None and arac.yazar)
+        okur = salt_okur(args.get("komut", "")) if ad == "terminal" and not args.get("onayli") else ""
+        yazar = yazar and not okur
         if ad == "bilgisayar" and args.get("sadece_oku") is True:
             yazar = False
         if anahtar in onceki:
             kayit = onceki[anahtar]
+            # Arada durum değiştiyse aynı çağrı yeni bir iştir: dosyada son sürüme, komut ve okumada başka bir yazmaya bakılır.
+            if (not defter.ayni_mi(kayit["isaret"]) if kayit.get("isaret") else
+                    kayit["ok"] and kayit.get("degisim") != self._degisim and (not yazar or ad in KOMUTLAR)):
+                del onceki[anahtar]
+        if anahtar in onceki:
             if yazar and kayit["ok"] and ad != "uygulama_ac":
                 return {"hata": f"Bu eylem bu görevde zaten başarıyla yapıldı (adım {kayit['sira']}); tekrarlanmadı.",
                         "onceki_sonuc": kayit["ozet"]}, True
@@ -533,6 +658,7 @@ class Ajan:
             if not yazar and kayit["sayi"] >= 2:
                 return {"not": "Aynı çağrı üçüncü kez; sonuç değişmez. Farklı bir şey dene.", "onceki_sonuc": kayit["ozet"]}, False
         self.ui.arac(ad, args)
+        self._suren = ad if yazar else None
         t = time.time()
         try:
             if b.iptal.is_set():
@@ -552,8 +678,8 @@ class Ajan:
                 if sonuc.get("ekran_sonucu") == "onay_verilmedi":
                     sonuc["durum"] = "reddedildi"
                 if sonuc.get("ekran_sonucu") == "kullanici_devraldi":
-                    sonuc.update(durum="durduruldu", mesaj="Kontrol kullanıcıya geçti.")
-                if "cikis_kodu" in sonuc and sonuc["cikis_kodu"] != 0:
+                    sonuc.update(durum="durduruldu", mesaj="Fareye ya da klavyeye dokunduğunuz için kontrol size geçti.")
+                if "cikis_kodu" in sonuc and sonuc["cikis_kodu"] != 0 and not (sonuc["cikis_kodu"] == 1 and okur in BULAMADI_1):
                     sonuc["hata"] = f"Komut çıkış kodu {sonuc['cikis_kodu']}. " + str(sonuc.get("not", ""))[:160]
                 ok = (sonuc.get("durum") not in ("reddedildi", "durduruldu", "belirsiz")
                       and sonuc.get("dogrulandi") is not False and not sonuc.get("hata")
@@ -569,13 +695,18 @@ class Ajan:
         except Exception as e:
             sonuc, ok = {"hata": f"{type(e).__name__}: {str(e)[:300]}"}, False
             self._iz("arac_istisna", "hata", ad=ad, tip=type(e).__name__, hata_metni=izleme.guvenli(e), yer=_hata_yeri(e))
+        self._suren = None
         sure = round(time.time() - t, 2)
         dog = sonuc.get("dogrulandi") if isinstance(sonuc, dict) else None
         kayit = onceki.setdefault(anahtar, {"sayi": 0, "sira": len(eylemler) + 1})
-        kayit.update(sayi=kayit["sayi"] + 1, ok=ok, dogrulandi=dog, ozet=json.dumps(sonuc, ensure_ascii=False, default=str)[:300])
+        self._degisim += bool(yazar and ok)
+        kayit.update(sayi=kayit["sayi"] + 1, ok=ok, dogrulandi=dog, isaret=_isaret(ad, sonuc) if ok else None, degisim=self._degisim, ozet=json.dumps(sonuc, ensure_ascii=False, default=str)[:300])
         e = {"ad": ad, "ok": ok, "yazar": yazar, "dogrulandi": dog, "sure": sure}
         if ad == "bilgisayar" and ok and sonuc.get("okundu"):
             e.update(yazar=False, okundu=True)
+        elif ad == "bilgisayar" and isinstance(sonuc, dict) and sonuc.get("ekran_sonucu"):
+            self._ekran_izi.append({"uygulama": str(args.get("uygulama") or b.ek.get("son_uygulama") or ""), "gorev": str(args.get("gorev", ""))[:600],
+                                    "sonuc": str(sonuc["ekran_sonucu"]), "adimlar": [str(x) for x in sonuc.get("eylemler") or []][-12:]})
         if yazar and ok and ad != "bilgisayar":
             e["ozet"] = kayit["ozet"][:160]
         if not ok:
@@ -601,9 +732,12 @@ class Ajan:
             sinir = 1500 if zorla and m in araclar[-3:] else 400
             if len(m["content"]) > sinir:
                 m["content"] = m["content"][:sinir - 50] + " …[bağlam için kısaltıldı; gerekirse aracı yeniden çağır]"
-        for m in mesajlar[1:-1]:
-            if m["role"] in ("user", "assistant") and isinstance(m.get("content"), str) and len(m["content"]) > 2500:
-                m["content"] = m["content"][:2000] + " …[kısaltıldı]"
+        # Şimdiki istek korunur, diğerlerinin de sonu kalır: kısıtlar ("kimseye gönderme") çoğu kez en sondadır.
+        istek = next((m for m in reversed(mesajlar) if m["role"] == "user" and not str(m.get("content")).startswith("[sistem]")), None)
+        for m in mesajlar[1:]:
+            sinir = 16000 if m is istek else 2500
+            if m["role"] in ("user", "assistant") and isinstance(m.get("content"), str) and len(m["content"]) > sinir:
+                m["content"] = m["content"][:sinir * 3 // 5] + "\n…[kısaltıldı]…\n" + m["content"][-sinir * 3 // 10:]
             for tc in m.get("tool_calls") or []:
                 f = tc["function"]
                 if len(f["arguments"]) > 3000:
