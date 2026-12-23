@@ -264,7 +264,7 @@ def durum():
     from .araclar import google
     bagli = google.bagli_mi()
     print(ok(bagli), "Google (resmî MCP)", ("kontrollü yazma" if google.yazma_acik() else "salt okuma")
-          if bagli else "→ ajan google-bagla <Desktop OAuth JSON>")
+          if bagli else "→ alterego google-bagla <Desktop OAuth JSON>")
     otomatik = otomatik_baslatma_var()
     print(ok(otomatik), "Otomatik başlatma", "" if otomatik else "→ bin/alterego-ui --kur")
     print(ok(True), "Hafıza kasası:", ayar.ayarlar().get("hafiza_kasasi") or ayar.EV / "hafiza")

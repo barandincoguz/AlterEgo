@@ -244,7 +244,8 @@ public enum StdioDecoder {
                     ocr: ocr,
                     whisper: whisper,
                     google: google,
-                    omlxSurec: (object["omlx_surec"] as? Bool) ?? false
+                    omlxSurec: (object["omlx_surec"] as? Bool) ?? false,
+                    permissions: MacPermissions(json: object["izinler"])
                 )
             ))
 

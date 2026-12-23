@@ -110,7 +110,7 @@ def _token():
     from google.auth.transport.requests import Request
     s = keyring.get_password(SERVIS, "google")
     if not s or not _kapsam(json.loads(s)):
-        raise AracHatasi("Google okuma bağlantısı gerekli. ajan google-bagla <Desktop OAuth JSON yolu>")
+        raise AracHatasi("Google okuma bağlantısı gerekli. alterego google-bagla <Desktop OAuth JSON yolu>")
     c = Credentials.from_authorized_user_info(json.loads(s))
     if not c.valid:
         c.refresh(Request())

@@ -239,6 +239,51 @@ public enum ModelState: Sendable, Equatable {
     case kapali
 }
 
+/// Computer use için gereken macOS izinleri. Arka uç bunları Freefall `doctor` ile, her seferinde yeni bir
+/// süreçte okur; böylece uygulama açıkken verilen izin de hemen görünür.
+public struct MacPermissions: Sendable, Equatable {
+    public enum Kind: String, Sendable, CaseIterable, Identifiable {
+        case screenRecording = "ekran_kaydi"
+        case accessibility = "erisilebilirlik"
+
+        public var id: String { rawValue }
+
+        public var titleTR: String {
+            switch self {
+            case .screenRecording: return "Ekran ve Sistem Ses Kaydı"
+            case .accessibility: return "Erişilebilirlik"
+            }
+        }
+
+        public var reasonTR: String {
+            switch self {
+            case .screenRecording: return "Ekranda ne olduğunu görmem için."
+            case .accessibility: return "Tıklayıp yazabilmem ve parola alanlarını gizleyebilmem için."
+            }
+        }
+
+        public var settingsURL: String {
+            let pane = self == .screenRecording ? "Privacy_ScreenCapture" : "Privacy_Accessibility"
+            return "x-apple.systempreferences:com.apple.preference.security?\(pane)"
+        }
+    }
+
+    public let granted: [Kind: Bool]
+
+    public init(granted: [Kind: Bool]) { self.granted = granted }
+
+    /// `izinler` alanı yoksa ya da okunamadıysa nil: bilinmeyen izin eksik sayılmaz.
+    public init?(json: Any?) {
+        guard let ham = json as? [String: Any] else { return nil }
+        var g: [Kind: Bool] = [:]
+        for k in Kind.allCases { if let v = ham[k.rawValue] as? Bool { g[k] = v } }
+        guard !g.isEmpty else { return nil }
+        granted = g
+    }
+
+    public var missing: [Kind] { Kind.allCases.filter { granted[$0] == false } }
+}
+
 public struct SystemHealthStatus: Sendable, Equatable {
     public let omlx: Bool
     public let omlxSurec: Bool
@@ -247,8 +292,11 @@ public struct SystemHealthStatus: Sendable, Equatable {
     public let ocr: Bool
     public let whisper: Bool
     public let google: GoogleConnectionMode
+    public let permissions: MacPermissions?
 
-    public init(omlx: Bool, model: String, freefall: Bool, ocr: Bool, whisper: Bool, google: GoogleConnectionMode, omlxSurec: Bool = false) {
+    public init(omlx: Bool, model: String, freefall: Bool, ocr: Bool, whisper: Bool, google: GoogleConnectionMode,
+                omlxSurec: Bool = false, permissions: MacPermissions? = nil) {
+        self.permissions = permissions
         self.omlx = omlx
         self.omlxSurec = omlxSurec
         self.model = model

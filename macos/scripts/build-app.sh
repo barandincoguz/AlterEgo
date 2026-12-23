@@ -1,6 +1,6 @@
 #!/bin/sh
 # Build and bundle AlterEgo.app (macOS 26+, Swift 6, Command Line Tools compatible).
-# Uses ad-hoc signing without unnecessary entitlements, sandbox exceptions, or background helpers.
+# Signed with a stable local identity (imza.sh) so macOS permissions survive rebuilds.
 set -eu
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -23,7 +23,16 @@ cp "$PKG_DIR/Resources/AppIcon.icns" "$APP_BUNDLE/Contents/Resources/AppIcon.icn
 printf 'APPL????' > "$APP_BUNDLE/Contents/PkgInfo"
 
 plutil -lint "$APP_BUNDLE/Contents/Info.plist" >/dev/null
-codesign --force --sign - "$APP_BUNDLE"
+
+# codesign kimliği yalnız arama listesindeki zincirlerde bulur: derleme sürerken eklenir, çıkışta liste geri konur.
+SIGN_ID="$("$SCRIPT_DIR/imza.sh")"
+KC="$HOME/Library/Keychains/alterego-imza.keychain-db"
+listele() { security list-keychains -d user | sed -e 's/^[[:space:]]*"//' -e 's/"$//' | grep -v '/alterego-imza\.keychain-db$' || true; }
+ayarla() { set --; while IFS= read -r k; do [ -z "$k" ] || set -- "$@" "$k"; done; security list-keychains -d user -s "$@"; }
+ESKI="$(listele)"
+trap 'printf "%s\n" "$ESKI" | ayarla' EXIT
+printf '%s\n%s\n' "$ESKI" "$KC" | ayarla
+codesign --force --timestamp=none --keychain "$KC" --sign "$SIGN_ID" "$APP_BUNDLE"
 codesign --verify --strict "$APP_BUNDLE"
 
 echo "==> Hazır: $APP_BUNDLE"

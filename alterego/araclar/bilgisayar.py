@@ -101,6 +101,54 @@ def _istemci_args(port, uygulama, surus):
     return args
 
 
+# macOS izinleri bu süreci başlatan uygulamaya aittir: AlterEgo.app'ten çalışınca AlterEgo'nun, terminalden
+# çalışınca terminalin izni geçerlidir. Freefall `doctor` izin istemeden yalnız durumu bildirir.
+IZIN_SATIRI = {"Screen Recording": "ekran_kaydi", "Accessibility": "erisilebilirlik", "Listen to input": "girdi_izleme"}
+IZIN_TR = {"ekran_kaydi": "Ekran ve Sistem Ses Kaydı", "erisilebilirlik": "Erişilebilirlik"}
+
+
+def izinler():
+    """{"ekran_kaydi": bool, …}; okunamazsa None (bilinmiyor, engel sayılmaz)."""
+    try:
+        r = subprocess.run([str(ayar.FREEFALL_CLIENT), "doctor"], capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    sonuc = {}
+    for satir in r.stdout.splitlines():
+        for ad, anahtar in IZIN_SATIRI.items():
+            if satir[5:].startswith(ad) and satir[:4] in ("ok  ", "MISS"):
+                sonuc[anahtar] = satir[:4] == "ok  "
+    return sonuc or None
+
+
+def _izin_yok(eksik):
+    adlar = " ve ".join(f"“{IZIN_TR[e]}”" for e in eksik)
+    return {"ekran_sonucu": "izin_yok", "durum": "durduruldu", "eksik_izinler": eksik, "eylemler": [],
+            "mesaj": f"macOS izni eksik: {adlar}. Sistem Ayarları › Gizlilik ve Güvenlik bölümünde AlterEgo'yu aç, "
+                     "sonra uygulamayı yeniden başlat. AlterEgo penceresindeki “İzin ver” düğmeleri doğru sayfayı açar."}
+
+
+def _yakalama_hatasi(kayit):
+    """İstemci günlüğündeki capture_start hatasını gerçek nedenine çevirir; hata yoksa None."""
+    m = re.search(r"error capture_start: ?(.*)", kayit)
+    if not m:
+        return None
+    if "permission" in m[1].lower():
+        return _izin_yok(["ekran_kaydi"])
+    return {"ekran_sonucu": "pencere_gorunmuyor", "eylemler": [], "neden": [temiz(m[1], 200)]}
+
+
+def pencere_ac(uygulama, one_al=True):
+    """Gizli, küçültülmüş, kapalı ya da başka masaüstündeki pencereyi görünür kılar. (oldu_mu, adımlar)"""
+    args = [str(ayar.FREEFALL_CLIENT), "reveal", "--app", uygulama] + (["--activate"] if one_al else [])
+    try:
+        r = subprocess.run(args, capture_output=True, text=True, timeout=15)
+        y = json.loads(r.stdout or "null")
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return True, ["bilinmiyor"]  # Denetlenemediyse Freefall kendi yakalama denetimini yapar.
+    return (bool(y.get("ok")), list(y.get("steps") or [])) if isinstance(y, dict) else (True, ["bilinmiyor"])
+
+
 class Kopru:
     _tek = None
 
@@ -221,9 +269,9 @@ class Kopru:
                     break
             if s is None or not await s.ring.wait_first(8):
                 kayit = oku()
-                if "error capture_start" in kayit:  # hiçbir komut çalışmadı; pencere görünmüyor
-                    return {"ekran_sonucu": "pencere_gorunmuyor", "yakalama_yok": True, "eylemler": [],
-                            "neden": ["Uygulama penceresi ekranda görünmüyor (küçültülmüş, başka masaüstünde ya da başka ekranda)."]}
+                hata = _yakalama_hatasi(kayit)  # hiçbir komut çalışmadı
+                if hata:
+                    return hata
                 raise AracHatasi("Freefall ekranı alamadı (Ekran Kaydı/Erişilebilirlik izni?). " + kayit[-600:])
             olaylar = []
             asil = s.emit
@@ -433,6 +481,10 @@ def bilgisayar(b, gorev, uygulama=None, zaman_asimi=180, sonuc_ogesi=None, bekle
                          "deneme; kullanıcıya bildir.")
     if b.mod == "zamanli":
         return {"durum": "durduruldu", "mesaj": "Ekran işlemi etkileşimli oturum gerektirir."}
+    durum = izinler()
+    eksik = [i for i in IZIN_TR if durum and durum.get(i) is False]
+    if eksik:
+        return _izin_yok(eksik)
     if b.mod == "test" and b.ek.get("bilgisayar_test") and not uygulama:
         uygulama = "FixtureApp"  # test donanımı: ekran yalnız FixtureApp
     if b.mod != "test":
@@ -497,14 +549,23 @@ def bilgisayar(b, gorev, uygulama=None, zaman_asimi=180, sonuc_ogesi=None, bekle
             time.sleep(.7)
         if b.iptal.is_set():
             return {"durum": "durduruldu"}
+        if uygulama and b.mod != "test":
+            acik, adimlar = pencere_ac(uygulama, one_al=surus)
+            if not acik:
+                return {"ekran_sonucu": "pencere_gorunmuyor", "dogrulandi": False, "eylemler": [],
+                        "not": f"{uygulama} çalışıyor ama görünür bir penceresi yok ve açamadım "
+                               f"(denenen: {', '.join(adimlar) or 'yok'})."}
+            if b.iptal.is_set():
+                return {"durum": "durduruldu"}
         r = Kopru.al().gorev(gorev, b.izin.sor, uygulama, sure, b.iptal, surus=surus,
                              beklenen=beklenen if not sonuc_ogesi else None,
                              sadece_oku=sadece_oku, kaydetme=bool(KAYDETME.search(b.ek.get("istek", "") + " " + gorev)))
-        r.pop("yakalama_yok", None)
         sonraki = _ax_deger(uygulama, sonuc_ogesi) if not b.iptal.is_set() and r["ekran_sonucu"] == "done" else None
     finally:
         fcntl.flock(kilit, fcntl.LOCK_UN)
         kilit.close()
+    if r["ekran_sonucu"] == "izin_yok":
+        return r
     r["mod"] = ("sürüş" if surus else "arka plan") + (f" · {uygulama}" if uygulama else " · tam ekran")
     if sadece_oku and r.get("sadece_oku"):
         r["okundu"] = True  # Bir gözlem, istenen değişikliğin kanıtı olamaz.
@@ -532,8 +593,7 @@ def bilgisayar(b, gorev, uygulama=None, zaman_asimi=180, sonuc_ogesi=None, bekle
     elif r["ekran_sonucu"] == "zaten_gorunuyor":
         r["not"] = "Beklenen metin zaten görünüyordu. Tekrarı önlemek için işlem yapılmadı."
     elif r["ekran_sonucu"] == "pencere_gorunmuyor":
-        r["not"] = ("Uygulamanın penceresi ekranda görünmüyor (küçültülmüş, başka masaüstünde ya da başka ekranda). "
-                    "Kullanıcıdan pencereyi ana ekrana getirmesini iste; terminal/AppleScript ile dolanma.")
+        r["not"] = f"{uygulama or 'Uygulama'} penceresi yakalanamadı; görev başlamadı."
     elif r["ekran_sonucu"] not in ("done", "asked"):
         r["not"] = "Görev ekranda tamamlanamadı/doğrulanamadı. Aynı görevi aynen tekrarlama; ekran_oku ile durumu gör, farklı yol dene ya da kullanıcıya söyle."
     return r
@@ -556,9 +616,8 @@ def hedef_uygulama(gorev):
     hiç yoksa None: tam ekran."""
     t = gorev.lower()
     try:
-        r = subprocess.run(["osascript", "-e", 'tell application "System Events" to get name of every process whose background only is false'],
-                           capture_output=True, text=True, timeout=5)
-        calisan = [x.strip() for x in r.stdout.split(",") if x.strip()]
+        r = subprocess.run(["/usr/bin/lsappinfo", "visibleProcessList"], capture_output=True, text=True, timeout=5)
+        calisan = [x.replace("_", " ") for x in re.findall(r'-"([^"]+)":', r.stdout)]
     except Exception:
         calisan = []
     gecer = lambda ad: re.search(r"(?<!\w)" + re.escape(ad.lower()) + r"(?!\w)", t) is not None

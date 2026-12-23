@@ -187,7 +187,9 @@ struct WorkspaceView: View {
             if let health = store.systemHealth {
                 VStack(alignment: .leading, spacing: Spacing.xs) {
                     statusRow(label: "Model", value: health.omlx ? health.model : "oMLX kapalı", ok: health.omlx)
-                    statusRow(label: "Freefall", value: health.freefall ? "Hazır" : "Derlenmemiş", ok: health.freefall)
+                    let izinEksik = !(health.permissions?.missing.isEmpty ?? true)
+                    statusRow(label: "Freefall", value: !health.freefall ? "Derlenmemiş" : izinEksik ? "İzin gerekli" : "Hazır",
+                              ok: health.freefall && !izinEksik)
                     statusRow(label: "Google", value: health.google.labelTR, ok: health.google != .kapali)
                 }
             }
@@ -291,6 +293,10 @@ struct WorkspaceView: View {
                     Divider()
                 }
                 .accessibilityIdentifier("disconnected-banner")
+            }
+
+            if let missing = store.systemHealth?.permissions?.missing, !missing.isEmpty {
+                PermissionCard(store: store, missing: missing)
             }
 
             if store.freefallState != .idle {

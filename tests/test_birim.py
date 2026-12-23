@@ -268,8 +268,8 @@ def test_hedef_uygulama_kelime_siniri(monkeypatch):
     acilan = []
 
     def sahte(args, **kw):
-        if args[0] == "osascript":
-            return sp.CompletedProcess(args, 0, "Finder, Notes, Google Chrome\n", "")
+        if args[-1] == "visibleProcessList":
+            return sp.CompletedProcess(args, 0, 'ASN:0x0-0x1-"Finder": ASN:0x0-0x2-"Notes": ASN:0x0-0x3-"Google_Chrome": ', "")
         if args[0] in ("open", "/usr/bin/open"):
             acilan.append(args[-1])
         return sp.CompletedProcess(args, 0, "", "")
@@ -1625,3 +1625,68 @@ def test_model_denetimi_boyut_kod_ve_baglanti(tmp_path, monkeypatch):
     (klasor / "model.safetensors").symlink_to(tmp_path / "model-bildirimi.json")
     with pytest.raises(SystemExit):
         model.denetle()
+
+
+# ---- Ekran izinleri ve pencereyi öne getirme (23 Aralık: "pencere görünmüyor" aslında eksik izindi) ----
+def _doctor(ekran=True, erisim=True):
+    im = lambda v: "ok  " if v else "MISS"
+    return (f"{im(ekran)} Screen Recording\n{im(erisim)} Accessibility\nok   Post events\n"
+            "MISS Listen to input  (needed to stop when you touch the mouse or keyboard)\n     display 1: 1496x967 pt\n")
+
+
+def _ekran_bagi(monkeypatch, cikti, reveal='{"ok": true, "steps": []}'):
+    """Freefall istemcisinin çıktısını taklit eder; çağrılan alt komutları kaydeder."""
+    import subprocess as sp
+    from alterego.araclar import bilgisayar as B
+    cagri = []
+
+    def sahte(args, **kw):
+        args = [str(a) for a in args]
+        if args[0] == str(ayar.FREEFALL_CLIENT):
+            cagri.append(args[1:])
+            return sp.CompletedProcess(args, 0, {"doctor": cikti, "reveal": reveal}.get(args[1], ""), "")
+        return sp.CompletedProcess(args, 0, "", "")
+    monkeypatch.setattr(B.subprocess, "run", sahte)
+    monkeypatch.setattr(B, "ekran_kilitli", lambda: False)
+    monkeypatch.setattr(B, "_asn", lambda app=None: "ASN:0x0-0x1")
+    b = bag()
+    b.mod = "etkilesimli"
+    return B, b, cagri
+
+
+def test_ekran_izni_yoksa_gercek_neden_soylenir(monkeypatch):
+    B, b, cagri = _ekran_bagi(monkeypatch, _doctor(ekran=False, erisim=False))
+    monkeypatch.setattr(B.Kopru, "al", lambda: pytest.fail("izin yokken Freefall başlatılmamalı"))
+    r = B.bilgisayar(b, "Safari'de sekme aç", uygulama="Safari")
+    assert r["ekran_sonucu"] == "izin_yok" and r["durum"] == "durduruldu"
+    assert r["eksik_izinler"] == ["ekran_kaydi", "erisilebilirlik"]
+    assert "Ekran ve Sistem Ses Kaydı" in r["mesaj"] and "Erişilebilirlik" in r["mesaj"] and "görünmüyor" not in r["mesaj"]
+
+
+def test_yakalama_hatasi_nedenine_gore_ayrilir():
+    from alterego.araclar import bilgisayar as B
+    assert B._yakalama_hatasi("[ 0.1] error capture_start: Check Screen Recording permission")["ekran_sonucu"] == "izin_yok"
+    assert B._yakalama_hatasi("[ 0.1] error capture_start: Show the shared app's window")["ekran_sonucu"] == "pencere_gorunmuyor"
+    assert B._yakalama_hatasi("[ 0.1] frame seq=1") is None
+
+
+def test_ekran_isinden_once_pencere_one_getirilir(monkeypatch):
+    B, b, cagri = _ekran_bagi(monkeypatch, _doctor())
+    monkeypatch.setattr(B.Kopru, "al", lambda: type("K", (), {"gorev": lambda *a, **k: {"ekran_sonucu": "kesildi"}})())
+    B.bilgisayar(b, "Safari'de sekme aç", uygulama="Safari")
+    assert ["reveal", "--app", "Safari", "--activate"] in cagri
+
+
+def test_pencere_acilamazsa_durust_mesaj(monkeypatch):
+    B, b, _ = _ekran_bagi(monkeypatch, _doctor(), reveal='{"ok": false, "steps": ["reopen"], "error": "no window"}')
+    monkeypatch.setattr(B.Kopru, "al", lambda: pytest.fail("pencere yokken Freefall başlatılmamalı"))
+    r = B.bilgisayar(b, "Safari'de sekme aç", uygulama="Safari")
+    assert r["ekran_sonucu"] == "pencere_gorunmuyor" and "açamadım" in r["not"]
+
+
+def test_stdio_sistem_durumu_izinleri_bildirir(monkeypatch):
+    from alterego import stdio
+    from alterego.araclar import bilgisayar as B
+    monkeypatch.setattr(B, "izinler", lambda: {"ekran_kaydi": False, "erisilebilirlik": True, "girdi_izleme": True})
+    monkeypatch.setattr(stdio, "_omlx_surec", lambda: False)
+    assert stdio._sistem_durumu()["izinler"] == {"ekran_kaydi": False, "erisilebilirlik": True, "girdi_izleme": True}

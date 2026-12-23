@@ -54,6 +54,16 @@ private func waitUntil(
 
 @Suite("JSONL Framer and Protocol Decoder")
 struct CodecTests {
+    @Test("macOS izinleri: eksik olan listelenir, bilinmeyen eksik sayılmaz")
+    func permissionsDecode() {
+        let eksik = MacPermissions(json: ["ekran_kaydi": false, "erisilebilirlik": true, "girdi_izleme": false])
+        #expect(eksik?.missing == [.screenRecording])
+        #expect(MacPermissions(json: ["ekran_kaydi": true, "erisilebilirlik": true])?.missing == [])
+        #expect(MacPermissions(json: nil) == nil)
+        #expect(MacPermissions(json: ["baska": true]) == nil)
+        #expect(MacPermissions.Kind.accessibility.settingsURL.hasSuffix("?Privacy_Accessibility"))
+    }
+
     @Test("Handles split multibyte Turkish UTF-8 chunks and malformed lines without crashing")
     func framerHandlesSplitUTF8AndMalformedLines() {
         var buffer = JSONLLineBuffer(maxLineBytes: 256)

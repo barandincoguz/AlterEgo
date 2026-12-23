@@ -190,12 +190,21 @@ final class AppLifecycleDelegate: NSObject, NSApplicationDelegate {
 
     @MainActor
     static func focusMainWindow() {
+        NSApp.unhide(nil)
         NSApp.activate(ignoringOtherApps: true)
-        if let open = AppModel.openMainWindow {
-            open()
-        } else if let w = NSApp.windows.first(where: { $0.title == "AlterEgo" }) {
+        if let w = NSApp.windows.first(where: { $0.title == "AlterEgo" && !($0 is NSPanel) && ($0.isVisible || $0.isMiniaturized) }) {
+            if w.isMiniaturized { w.deminiaturize(nil) }
             w.makeKeyAndOrderFront(nil)
+        } else {
+            AppModel.openMainWindow?()
         }
+    }
+
+    /// Dock tıklaması. Uygulama açılışta penceresiz (`--arkaplan`) başladığında SwiftUI bu olaya pencere açmıyor;
+    /// kapsül gibi paneller de "görünür pencere" sayılabiliyor. Bu yüzden ana pencereyi her zaman kendimiz getiririz.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        Self.focusMainWindow()
+        return false
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {

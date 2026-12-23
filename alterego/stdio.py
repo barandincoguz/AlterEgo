@@ -36,7 +36,7 @@ def _model_baslat():
 
 def _sistem_durumu():
     import httpx
-    from .araclar import google
+    from .araclar import bilgisayar, google
     omlx = False
     try:
         r = httpx.get(
@@ -58,6 +58,7 @@ def _sistem_durumu():
         "ocr": (ayar.ROOT / "bin/ocr").exists(),
         "whisper": ayar.WHISPER.exists() and ayar.WHISPER_MODEL.exists(),
         "google": google_durum,
+        "izinler": bilgisayar.izinler(),
     }
 
 

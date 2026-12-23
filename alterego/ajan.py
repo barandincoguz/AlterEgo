@@ -87,7 +87,8 @@ EKRAN_ISI = re.compile(
     r"(?:mesaj\w*.{0,50}gönder|send (?:a |the )?message)", re.I)
 EKRAN_ARACLARI = {"bilgisayar", "ekran_oku", "uygulama_ac", "hafiza_ara"}
 EKRAN_DURUMLARI = {"done", "kullanici_devraldi", "onay_verilmedi", "kesildi", "odak_yok",
-                   "pencere_gorunmuyor", "kisit_engelledi", "zaman_asimi", "eslesmedi", "okunamadi", "zaten_gorunuyor"}
+                   "pencere_gorunmuyor", "kisit_engelledi", "zaman_asimi", "eslesmedi", "okunamadi", "zaten_gorunuyor",
+                   "izin_yok"}
 TEK_PENCERE = re.compile(r"^([\w][\w .-]{0,60}) uygulamasında\s+(.+)$", re.I)
 
 
@@ -260,7 +261,7 @@ class Ajan:
                     elif hesap and not any(e["ok"] and e["ad"].startswith("g_") for e in eylemler):
                         bitis = "dogrulanamadi"
                         yanit = "Google hesabında doğrulanmış işlem yok. " + (
-                            "Bağlantı yok. ajan google-bagla <Desktop OAuth JSON> ile bağlanın."
+                            "Bağlantı yok. alterego google-bagla <Desktop OAuth JSON> ile bağlanın."
                             if not G.bagli_mi() else "İşlem için uygun Google aracı çalışmadı.")
                     elif not yanit or acik_hata or (eylemler and not eylemler[-1]["ok"]):
                         bitis = "dogrulanamadi"
