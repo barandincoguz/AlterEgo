@@ -731,8 +731,8 @@ def calistir_adim_adim(komut, dizin, zaman_asimi=120, iptal=None):
     return out
 
 
-OKUYAN = {"grep", "egrep", "fgrep", "rg", "ls", "cat", "head", "tail", "wc", "stat", "file", "find", "mdfind", "which", "diff", "cmp",
-             "test", "[", "uniq", "cut", "tr", "du", "df", "date", "echo", "printf", "pwd", "tree", "pgrep"}
+OKUYAN = {"grep", "egrep", "fgrep", "rg", "ls", "cat", "head", "tail", "wc", "stat", "find", "mdfind", "which", "diff", "cmp",
+             "test", "[", "cut", "tr", "du", "df", "echo", "printf", "pwd", "pgrep"}
 BULAMADI_1 = {"grep", "egrep", "fgrep", "rg", "diff", "cmp", "test", "[", "pgrep"}  # 1 = "eşleşme yok" ya da "farklı": hata değil
 
 
@@ -740,11 +740,11 @@ def salt_okur(komut):
     """Komut yalnız okuyorsa son programının adı, değilse ''. Yönlendirme, iç komut ve silen/çalıştıran seçenekler okuma sayılmaz."""
     try:
         x = shlex.shlex(re.sub(r"\d?>\s*/dev/null|2>&1", " ", komut).replace("\n", " ; "), posix=True, punctuation_chars=True)
-        x.whitespace_split = True
+        x.whitespace_split, x.commenters = True, ""  # "#" sonrası atılırsa alt satırdaki komut görülmez
         parcalar = list(x)
     except ValueError:
         return ""
-    if "`" in komut or "$(" in komut or any(p in ("-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fls") for p in parcalar):
+    if "`" in komut or "$(" in komut or any(p.startswith(("-exec", "-ok", "-delete", "-fprint", "-fls", "--pre")) for p in parcalar):
         return ""
     ad, basta = "", True
     for p in parcalar:

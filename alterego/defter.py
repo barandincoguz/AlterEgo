@@ -5,7 +5,6 @@ from pathlib import Path
 from . import ayar
 
 SAKLA_GUN = 30
-BUYUK = 2_000_000  # defter bu boyu geçince eski kayıtlar atılır
 _kilit = threading.RLock()
 
 
@@ -38,7 +37,7 @@ def _yol(p):
 
 def _oku():
     try:
-        satirlar = dosya().read_text(encoding="utf-8").splitlines()
+        satirlar = dosya().read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError:
         return []
     out = []
@@ -52,12 +51,22 @@ def _oku():
     return out
 
 
+def _eskimis(p):
+    """İlk kayıt saklama süresini geçti mi? Kayıtlar zaman sırasındadır, ilk satır yeter."""
+    with open(p, encoding="utf-8", errors="replace") as f:
+        ilk = f.readline()
+    try:
+        return bool(ilk) and json.loads(ilk).get("zaman", 0) < time.time() - SAKLA_GUN * 86400
+    except (ValueError, AttributeError):
+        return True  # bozuk satır da temizlenir
+
+
 def _yaz(k):
     p = dosya()
     p.parent.mkdir(parents=True, exist_ok=True)
     with _kilit, open(os.open(p, os.O_RDWR | os.O_APPEND | os.O_CREAT, 0o600), "a", encoding="utf-8") as f:
         fcntl.flock(f, fcntl.LOCK_EX)
-        if os.fstat(f.fileno()).st_size > BUYUK:
+        if _eskimis(p):
             kalan = [x for x in _oku() if x.get("zaman", 0) > time.time() - SAKLA_GUN * 86400]
             f.truncate(0)
             f.writelines(json.dumps(x, ensure_ascii=False) + "\n" for x in kalan)
@@ -72,8 +81,11 @@ def kaydet(b, islem, p, once=None, yedek=None, tam=False, **ek):
         if okunan.get(y) == once:
             okunan[y] = sonra
         tam = tam or _tam_mi(y, once)
-    _yaz({"gorev": b.ek.get("gorev", ""), "zaman": round(time.time(), 3), "islem": islem, "yol": y, "once": once, "sonra": sonra,
-          "yedek": yedek, "tam": tam, **ek})
+    try:
+        _yaz({"gorev": b.ek.get("gorev", ""), "zaman": round(time.time(), 3), "islem": islem, "yol": y, "once": once, "sonra": sonra,
+              "yedek": yedek, "tam": tam, **ek})
+    except OSError:
+        pass  # disk dolu: yapılan iş yapılmıştır; yalnız kartta görünmez ve geri alınamaz
     if tam:
         okunan[y] = sonra
 
@@ -81,6 +93,11 @@ def kaydet(b, islem, p, once=None, yedek=None, tam=False, **ek):
 def _tam_mi(y, v):
     son = next((k for k in reversed(_oku()) if k["yol"] == y), None)
     return bool(son and son.get("tam") and son.get("sonra") == v)
+
+
+def kendi_surumu(p):
+    """Dosyanın şimdiki hâlini baştan sona ajan mı yazdı?"""
+    return _tam_mi(_yol(p), surum(p))
 
 
 # ---------- okumadan üzerine yazmama ----------
@@ -137,25 +154,46 @@ def komut_ciktilari(b, metin, dizin, t0):
 
 
 # ---------- görevin sonucu ----------
+def _yeniden_yerlestir(isler, eski, yeni):
+    """Klasör taşınınca içindeki işlerin yolu da taşınır."""
+    for i in isler:
+        for a in ("ilk", "yol"):
+            if i[a].startswith(eski + "/"):
+                i[a] = yeni + i[a][len(eski):]
+
+
 def _isler(gorev, kayitlar=None):
-    """Aynı dosyaya yapılan ardışık işlemleri tek işe indirger: ilk hâl, son hâl, ilk yedek."""
+    """Aynı dosyaya yapılan ardışık işlemleri tek işe indirger: ilk hâl, son hâl, ilk yedek. Sonuçta her yol bir kez geçer."""
     isler = []
     for k in _oku() if kayitlar is None else kayitlar:
         if k.get("gorev") != gorev or not gorev:
             continue
-        aranan = k.get("kaynak") if k["islem"] == "tasi" else k["yol"]
-        i = next((i for i in reversed(isler) if i["yol"] == aranan and not i["silindi"]), None)
         if k["islem"] == "geri_al":
-            isler = [x for x in isler if x["yol"] != k["yol"]]
+            x = next((i for i in isler if i["yol"] == k["yol"] and not i["silindi"]), None)
+            if x:
+                isler.remove(x)
+                if x["klasor"]:
+                    _yeniden_yerlestir(isler, x["yol"], x["ilk"])
             continue
+        aranan = k.get("kaynak") if k["islem"] == "tasi" else k["yol"]
+        i = next((i for i in reversed(isler) if i["yol"] == aranan), None)
         if i is None:
-            i = {"ilk": aranan, "once": k.get("once"), "yedek": k.get("yedek"), "komut": k["islem"] == "komut", "silindi": False,
-                 "klasor": bool(k.get("klasor"))}
+            i = {"no": (k.get("zaman"), k["yol"]), "ilk": aranan, "yol": aranan, "once": k.get("once"), "yedek": k.get("yedek"), "komut": k["islem"] == "komut",
+                 "silindi": False, "klasor": bool(k.get("klasor")), "karisik": False, "copte": False}
             isler.append(i)
+        elif k.get("once") != i["sonra"]:
+            i["karisik"] = True  # iki adımın arasında dosyayı başkası değiştirmiş: ilk hâle dönmek onun yazdığını silerdi
         if not i["yedek"] and k.get("once") == i["once"]:  # önce taşındı, sonra değişti: ilk hâlin yedeği
             i["yedek"] = k.get("yedek")
-        i.update(yol=k["yol"], sonra=k.get("sonra"), silindi=k["islem"] == "sil")
-    return [i for i in isler if not (i["silindi"] and i["once"] is None)]  # görevin kendi geçici dosyası
+        if i["klasor"] and k["islem"] == "tasi":
+            _yeniden_yerlestir(isler, aranan, k["yol"])
+        elif i["klasor"] and k["islem"] == "sil":
+            isler = [x for x in isler if not x["yol"].startswith(aranan + "/")]
+        i.update(yol=k["yol"], sonra=k.get("sonra"), silindi=k["islem"] == "sil", copte=i["copte"] or k["islem"] == "sil")
+    canli = {i["yol"] for i in isler if not i["silindi"]}
+    return list({i["yol"]: i for i in isler
+                 # görevin kendi geçici dosyası ve yerine başka dosya gelen silinmiş dosya gösterilmez
+                 if not (i["silindi"] and (i["once"] is None and not i["klasor"] or i["yol"] in canli))}.values())
 
 
 def _tur(i):
@@ -164,7 +202,7 @@ def _tur(i):
 
 
 def _alinabilir(i):
-    if i["silindi"] or i["komut"]:
+    if i["silindi"] or i["komut"] or i["karisik"]:
         return False
     return i["once"] is None or i["once"] == i["sonra"] or bool(i["yedek"] and Path(i["yedek"]).is_file())
 
@@ -180,7 +218,10 @@ def teslim(gorev):
 
 
 def cope_tasi(p):
-    r = subprocess.run(["/usr/bin/trash", str(p)], capture_output=True, text=True, timeout=60)
+    try:
+        r = subprocess.run(["/usr/bin/trash", str(p)], capture_output=True, text=True, timeout=60)
+    except subprocess.TimeoutExpired:
+        raise OSError("Çöp'e taşıma bir dakikada bitmedi; dosyanın yerini kontrol edin.")
     if r.returncode != 0:
         raise OSError("Çöp'e taşınamadı: " + (r.stderr or r.stdout)[:200])
 
@@ -188,14 +229,16 @@ def cope_tasi(p):
 def _geri(i):
     p = Path(i["yol"])
     if not _alinabilir(i):
-        return "olmadi", "Çöp Sepeti'nden geri alınabilir." if i["silindi"] else "Önceki hâli saklanmamış."
+        return "olmadi", ("Görev sürerken dosyaya başka bir değişiklik de girmiş; dokunulmadı." if i["karisik"] else
+                          "Çöp Sepeti'nden geri alınabilir." if i["silindi"] else "Önceki hâli Çöp Sepeti'nde." if i["copte"] else
+                          "Bir komutun oluşturduğu dosya; istersen kendin silebilirsin." if i["komut"] else "Önceki hâli saklanmamış.")
     if (i["klasor"] and not p.is_dir()) or (not i["klasor"] and (i["sonra"] is None or surum(p) != i["sonra"])):
         return "degismis", "Sonradan değişmiş ya da taşınmış; dokunulmadı."
     if i["once"] is None and not i["klasor"]:
         cope_tasi(p)
         return "geri_alindi", None
     if i["ilk"] != i["yol"] and os.path.lexists(i["ilk"]):
-        return "olmadi", "Eski yerinde başka bir dosya var."
+        return "dolu", "Eski yerinde başka bir dosya var."
     if i["once"] != i["sonra"]:
         if surum(i["yedek"]) != i["once"]:
             return "olmadi", "Yedek bulunamadı ya da bozulmuş."
@@ -214,16 +257,23 @@ def _geri(i):
 def geri_al(gorev, yol=None):
     """Görevin yazdıklarını (ya da yalnız `yol`u) eski hâline döndürür. Yalnız defterdeki ve o günden beri değişmemiş dosyalara
     dokunur; ajanın oluşturduğu dosya Çöp'e gider."""
-    out = []
+    out, bakilan, dolu, yol = [], set(), {}, None if yol is None else _yol(yol)
     with _kilit:
-        for i in reversed(_isler(gorev)):
-            if not _tur(i) or (yol is not None and i["yol"] != _yol(yol)):
-                continue
+        while True:  # her adımdan sonra yeniden bakılır: geri taşınan klasör, içindeki dosyaların yolunu değiştirir
+            i = next((i for i in reversed(_isler(gorev)) if i["no"] not in bakilan and _tur(i) and yol in (None, i["yol"])), None)
+            if i is None or yol is not None and bakilan:
+                return out + list(dolu.values())
+            bakilan.add(i["no"])
             try:
                 durum, neden = _geri(i)
             except OSError as e:
                 durum, neden = "olmadi", str(e)[:200] or type(e).__name__
             if durum == "geri_alindi":
                 _yaz({"gorev": gorev, "zaman": round(time.time(), 3), "islem": "geri_al", "yol": i["yol"], "sonra": None})
+            if durum == "dolu":
+                dolu[i["no"]] = {"yol": i["yol"], "durum": "olmadi", "neden": neden}
+                continue
+            if durum == "geri_alindi" and dolu:  # yer boşalmış olabilir
+                bakilan -= set(dolu)
+                dolu.clear()
             out.append({"yol": i["yol"], "durum": durum, **({"neden": neden} if neden else {})})
-    return out

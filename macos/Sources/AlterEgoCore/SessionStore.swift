@@ -127,6 +127,7 @@ public final class SessionStore {
         connectionState = .connecting
         statusNotice = nil
         pendingVoiceRequests.removeAll()
+        forgetBackendState()
 
         let transport = transportFactory()
         activeTransport = transport
@@ -456,8 +457,7 @@ public final class SessionStore {
 
     /// Yalnız son görev, yarım kaldıysa ve arka plandaki kaydı hâlâ duruyorsa sürdürülebilir.
     public func canResume(_ turn: ConversationTurn) -> Bool {
-        canSendMessage && turn.id == turns.last?.id && turn.rawDurum != nil && !turn.toolSteps.isEmpty
-            && [.userTookControl, .stopped, .canceled, .denied, .error, .unverified].contains(turn.status)
+        canSendMessage && turn.resumable && turn.id == turns.last?.id
     }
 
     public func resumeLastTask() async {
@@ -806,7 +806,7 @@ public final class SessionStore {
                 turns[idx].status = .waitingApproval
             }
 
-        case .sonuc(let istek, let gorev, let durum, let yanit, let kanit, let sure, let ekranSonucu, let hassas, let teslim):
+        case .sonuc(let istek, let gorev, let durum, let yanit, let kanit, let sure, let ekranSonucu, let hassas, let teslim, let devam):
             guard !closedRequestIDs.contains(istek) else { return }
             closedRequestIDs.insert(istek)
 
@@ -845,6 +845,7 @@ public final class SessionStore {
                 turns[idx].gorev = gorev
                 turns[idx].kanit = kanit
                 turns[idx].files = teslim
+                turns[idx].resumable = devam
                 turns[idx].durationSeconds = sure
                 // Close any lingering running tool steps cleanly on terminal outcome.
                 for sIdx in turns[idx].toolSteps.indices where turns[idx].toolSteps[sIdx].state == .running {
@@ -982,8 +983,14 @@ public final class SessionStore {
         }
     }
 
-    private func handleUnexpectedTermination(exitCode: Int32) {
+    /// Yarım iş ve bekleyen geri alma yalnız eski arka plan sürecinin belleğindeydi.
+    private func forgetBackendState() {
         for id in Array(pendingUndos.keys) { finishUndo(id, .failed("Arka plan bağlantısı kesildi.")) }
+        for i in turns.indices { turns[i].resumable = false }
+    }
+
+    private func handleUnexpectedTermination(exitCode: Int32) {
+        forgetBackendState()
         if let activeID = activeRequestID ?? pendingSubmissionRequestID {
             closedRequestIDs.insert(activeID)
             if let idx = turnIndex(for: activeID) {

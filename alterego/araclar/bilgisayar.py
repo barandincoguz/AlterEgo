@@ -30,28 +30,29 @@ openai-compatible = "{url}"
 
 
 _KAYDET_ADI = r"(?:diyalo|pencere|ekran|düğme|tuş|seçene|işlem|uygulama|klasör|yeri|konum)"
+_BAGLAC = r"(?:ama|fakat|ancak|lakin|sonra|ardından|but|then)\b"
 KAYDETME = re.compile(
     rf"\b(?:kaydetme(?:den|yin|sin)?|kaydedilme(?:sin|den)?|saklama(?:dan|yın)?)\b(?!\s+(?:önce|{_KAYDET_ADI}))"
-    # "Kaydet'e basma", "Kaydet düğmesine sakın tıklama", "kaydet deme"
-    r"|\b(?:kaydet|save)\b[^.,;!?\n]{0,40}?\b(?:bas(?:ıl)?|tıkla(?:n)?|dokun(?:ul)?|de|seç(?:il)?|kullan(?:ıl)?|yap(?:ıl)?)m[ae]"
-    r"(?:d[ae]n|y[ıi]n(?:[ıi]z)?|s[ıi]n)?\b(?!\s+önce)"
+    # "Kaydet'e basma", "Kaydet düğmesine sakın tıklama", "kaydet deme"; araya bağlaç ya da başka bir düğme ("Gönder'e") girmez
+    rf"|\b(?:kaydet|save)\b(?:(?!\b{_BAGLAC}|(?<!\S)(?!ve\b)\w+['’]y?[ea]\b)[^.,;!?\n]){{0,40}}?"
+    r"\b(?:bas(?:ıl)?|tıkla(?:n)?|dokun(?:ul)?|de|seç(?:il)?|kullan(?:ıl)?|yap(?:ıl)?)m[ae](?:d[ae]n|y[ıi]n(?:[ıi]z)?|s[ıi]n)?\b(?!\s+önce)"
     r"|\b(?:do not|don['’]?t|never|without|avoid|no)\s+(?!forget)(?:[\w'’]+\s+){0,3}?sav(?:e|ing)\b", re.I)
 # "kaydetmeden kapatma", "kaydetmeyi unutma", "don't forget to save": iki olumsuz bir isteği anlatır
 KAYDETMEYI_UNUTMA = re.compile(r"\bkaydetmeden\s+(?:kapat|çık|bırak|geç|bitir|ayrıl)m[ae](?:y[ıi]n)?\b|\b(?:kaydetmeyi|kaydı)\s+unutma\w*|"
                                r"\b(?:do not|don['’]?t)\s+(?:forget\s+to\s+save|(?:close|quit|leave|exit)(?:\s+\w+){0,3}?\s+without\s+saving)\b", re.I)
+_OLUMSUZ = re.compile(r"\b\w{2,}m[ae](?:d[ae]n|y[ıi]n(?:[ıi]z)?|s[ıi]n(?:l[ae]r)?|z\w*|y[ae]ca\w+|m[ae]\w*)?\b(?!\s+önce)|\w{2,}m[ıiuü]yor\w*|"
+                      r"\b(?:yok|değil\w*|asla|sakın|not|never|without|\w+n['’]t|cannot)\b", re.I)
 
 
 def _kayit_politikasi(istek):
     """Yalnız KULLANICININ sözüne bakar; modelin yazdığı alt görevdeki "kaydetme diyaloğu" yasak sayılmaz.
     deny: "kaydetme" ya da "Kaydet'e basma" dedi · replace: kaydetmeyi kendisi istedi, yalnız var olanın üzerine yazmak sorulur ·
-    confirm: söylemedi ya da ne dediği belirsiz ("Kaydet'i elleme")."""
+    confirm: söylemedi ya da aynı cümlecikte herhangi bir olumsuzluk var ("Kaydet'i elleme", "basmanı istemiyorum")."""
     istek = KAYDETMEYI_UNUTMA.sub(" kaydet ", istek or "")
     if KAYDETME.search(istek):
         return "deny"
-    for m in re.finditer(r"\b(?:kaydet|kaydedip|kaydederek|save)\b([^.,;!?\n]*)", istek, re.I):
-        olumsuz = re.search(r"\b\w{2,}m[ae](?:y[ıi]n|s[ıi]n)?\b(?!\s+önce)", m[1], re.I)
-        return "confirm" if olumsuz else "replace"
-    return "confirm"
+    m = re.search(rf"\b(?:kaydet|kaydedip|kaydederek|save)\b((?:(?!\b{_BAGLAC})[^.,;!?\n])*)", istek, re.I)
+    return "confirm" if not m or _OLUMSUZ.search(m[1]) else "replace"
 
 
 def _dokunma_ayari():

@@ -176,6 +176,7 @@ def repl():
             break
         if istek == "/yeni":
             a.gecmis, a.oturum_gruplar, a.ozel_gecmis = [], set(), False
+            a.yarim, a.gorevler = None, []
             (ayar.EV / "oturum.json").unlink(missing_ok=True)
             print(DIM + "yeni oturum" + SIFIR)
             continue

@@ -175,7 +175,8 @@ public enum StdioDecoder {
                 sure: sure,
                 ekranSonucu: ekranSonucu,
                 hassas: (object["hassas"] as? Bool) ?? true,  // alan yoksa gizli say (fail-closed)
-                teslim: ((object["teslim"] as? [Any]) ?? []).compactMap(DeliveredFile.init(json:))
+                teslim: ((object["teslim"] as? [Any]) ?? []).compactMap(DeliveredFile.init(json:)),
+                devam: (object["devam"] as? Bool) ?? false
             ))
 
         case "geri_alindi":

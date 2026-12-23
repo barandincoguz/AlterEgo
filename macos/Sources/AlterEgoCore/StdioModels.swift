@@ -377,7 +377,7 @@ public enum ServerEvent: Sendable, Equatable {
     case aracSonuc(istek: String, ad: String, ok: Bool, dogrulandi: Bool?, sure: Double?)
     case taslak(istek: String, gorev: String?, adim: Int, metin: String)
     case onay(istek: String, soru: String, baslik: String, ayrinti: String)
-    case sonuc(istek: String, gorev: String?, durum: String, yanit: String, kanit: String?, sure: Double?, ekranSonucu: String?, hassas: Bool = false, teslim: [DeliveredFile] = [])
+    case sonuc(istek: String, gorev: String?, durum: String, yanit: String, kanit: String?, sure: Double?, ekranSonucu: String?, hassas: Bool = false, teslim: [DeliveredFile] = [], devam: Bool = false)
     case geriAlindi(istek: String, gorev: String, veriler: [UndoResult])
     case gecmis(istek: String, veriler: [HistoryEntry], ozel: Bool)
     case hafiza(istek: String, veriler: [MemoryRecord])
@@ -401,7 +401,7 @@ public enum ServerEvent: Sendable, Equatable {
              .aracSonuc(let istek, _, _, _, _),
              .taslak(let istek, _, _, _),
              .onay(let istek, _, _, _),
-             .sonuc(let istek, _, _, _, _, _, _, _, _),
+             .sonuc(let istek, _, _, _, _, _, _, _, _, _),
              .geriAlindi(let istek, _, _),
              .gecmis(let istek, _, _),
              .hafiza(let istek, _),
@@ -636,6 +636,8 @@ public struct ConversationTurn: Sendable, Equatable, Identifiable {
     public var gorev: String?  // iz kimliği
     public var kanit: String?
     public var files: [DeliveredFile]
+    /// Arka plan bu işin kaydını tutuyor: "devam et" kaldığı yerden sürdürür.
+    public var resumable = false
     public var durationSeconds: Double?
     public var currentStepNumber: Int?
     public var activeProfile: String?

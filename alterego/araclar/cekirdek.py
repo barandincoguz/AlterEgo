@@ -77,7 +77,8 @@ def olusturdu(b, p: Path):
 
 
 def yedekle(b, p: Path):
-    if p.exists() and p.is_file() and not kendi_mi(b, p):
+    # Ajanın kendi dosyası yedeklenmez; ama son yazdığından beri değiştiyse içinde kullanıcının eki vardır.
+    if p.exists() and p.is_file() and not (kendi_mi(b, p) and defter.kendi_surumu(p)):
         hedef = ayar.EV / "yedek" / time.strftime("%Y%m%d") / (str(time.time_ns()) + "_" + p.name)
         hedef.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(p, hedef)
@@ -321,19 +322,28 @@ GERI_ISTEGI = re.compile(r"\bgeri\s+(al|dön|çevir|getir)|\beski\s+h[aâ]l|\bun
       "yalnız o). Kullanıcı 'geri al' ya da 'eski hâline getir' derse bunu kullan. Kullanıcının sonradan değiştirdiği dosyaya dokunmaz.",
       yazar=True, dosya=("string", "yalnız bu dosya (ad ya da yol; boşsa son görevin hepsi)", False))
 def geri_al(b, dosya=None):
-    aranan = Path(str(dosya)).name.casefold() if dosya else None
+    aranan = str(dosya or "").strip()
+    tam = defter._yol(yol(b, aranan)) if "/" in aranan else None
+
+    def uyar(p):
+        if tam and (aranan.startswith(("/", "~")) or p == tam):
+            return p == tam
+        return not aranan or ("/" + p.casefold()).endswith("/" + aranan.removeprefix("./").casefold())
     for gorev in reversed([*b.ek.get("onceki_gorevler", ()), b.ek.get("gorev", "")]):
-        t = [x for x in defter.teslim(gorev) if x["geri_alinabilir"] and (aranan is None or Path(x["yol"]).name.casefold() == aranan)]
+        t = [x for x in defter.teslim(gorev) if x["geri_alinabilir"] and uyar(x["yol"])]
         if t:
             break
     else:
         raise AracHatasi("Bu sohbette geri alınabilecek bir dosya işlemi yok" + (f": {dosya}" if dosya else "") + ".")
+    if aranan and len(t) > 1:
+        raise AracHatasi("Bu ada uyan birden çok dosya var; hangisi olduğunu tam yoluyla ver: " + ", ".join(x["yol"] for x in t))
 
     def yap():
-        s = [r for x in t for r in defter.geri_al(gorev, x["yol"])]
+        s = defter.geri_al(gorev, t[0]["yol"] if aranan else None)
         olmayan = [x for x in s if x["durum"] != "geri_alindi"]
-        return {"geri_alinan": [x["yol"] for x in s if x["durum"] == "geri_alindi"], "dogrulandi": not olmayan,
-                **({"olmayan": olmayan} if olmayan else {})}
+        n = len(s) - len(olmayan)
+        return {"geri_alinan": [x["yol"] for x in s if x["durum"] == "geri_alindi"], "dogrulandi": n >= len(t),
+                **({"geri_alinamayan": olmayan} if olmayan else {})}
     # Bir sayfadaki ya da e-postadaki yazı da "geri al" diyebilir: kullanıcı istemediyse ya da dosya kalıcı bir ayarsa sorulur.
     if GERI_ISTEGI.search(b.ek.get("istek", "")) and not any(_altinda(Path(x["yol"]), ayar.kalicilik()) for x in t):
         return yap()

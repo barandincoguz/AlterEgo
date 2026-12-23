@@ -26,13 +26,13 @@ struct DeliveryTests {
     }
 
     private func run(_ store: SessionStore, _ mock: MockStdioTransport, durum: String = "tamam", kanit: String? = "dogrulandi",
-                     ekran: String? = nil, files: [DeliveredFile] = [], hassas: Bool = false) async {
+                     ekran: String? = nil, files: [DeliveredFile] = [], hassas: Bool = false, devam: Bool = false) async {
         _ = await store.sendMessage("karar yaz")
         guard case .sohbet(let id, _) = await mock.recordedCommands().last else { Issue.record("sohbet yok"); return }
         await mock.emit(.event(.basladi(istek: id)))
         await mock.emit(.event(.arac(istek: id, ad: "dosya_yaz", uygulama: nil, sadeceOku: false, surus: false)))
         await mock.emit(.event(.sonuc(istek: id, gorev: "g1", durum: durum, yanit: "Yazdım.", kanit: kanit, sure: 2, ekranSonucu: ekran,
-                                      hassas: hassas, teslim: files)))
+                                      hassas: hassas, teslim: files, devam: devam)))
         #expect(await waitUntil { store.turns.last?.status.isTerminal == true })
     }
 
@@ -42,11 +42,11 @@ struct DeliveryTests {
         {"tur":"sonuc","istek":"r","durum":"tamam","hassas":false,"teslim":[{"yol":"/a/karar.md","islem":"yeni","geri_alinabilir":true,"ek":1},\
         {"yol":"","islem":"yeni"},{"yol":"/b","islem":"bilinmeyen"},5]}
         """.utf8)
-        guard case .event(.sonuc(_, _, _, _, _, _, _, _, let files)) = StdioDecoder.decode(lineData: line) else { Issue.record("çözülmedi"); return }
+        guard case .event(.sonuc(_, _, _, _, _, _, _, _, let files, _)) = StdioDecoder.decode(lineData: line) else { Issue.record("çözülmedi"); return }
         #expect(files == [file("/a/karar.md")])
         let eski = Data("{\"tur\":\"sonuc\",\"istek\":\"r\",\"durum\":\"tamam\"}".utf8)
-        guard case .event(.sonuc(_, _, _, _, _, _, _, _, let bos)) = StdioDecoder.decode(lineData: eski) else { Issue.record("çözülmedi"); return }
-        #expect(bos.isEmpty)
+        guard case .event(.sonuc(_, _, _, _, _, _, _, _, let bos, let devam)) = StdioDecoder.decode(lineData: eski) else { Issue.record("çözülmedi"); return }
+        #expect(bos.isEmpty && !devam)
     }
 
     @Test("Rozet yalnız bilineni söyler: içerik doğrulandı demez")
@@ -138,7 +138,7 @@ struct DeliveryTests {
     @Test("Yarım kalan görev tek tıkla sürer; biten ya da eski görevde seçenek çıkmaz")
     func resume() async {
         let (store, mock) = await makeStore()
-        await run(store, mock, durum: "durduruldu", kanit: "eksik", ekran: "kullanici_devraldi")
+        await run(store, mock, durum: "durduruldu", kanit: "eksik", ekran: "kullanici_devraldi", devam: true)
         #expect(await MainActor.run { store.canResume(store.turns.last!) })
         await store.resumeLastTask()
         guard case .sohbet(_, let metin) = await mock.recordedCommands().last else { Issue.record("sohbet yok"); return }
@@ -146,8 +146,22 @@ struct DeliveryTests {
         #expect(await MainActor.run { store.canResume(store.turns.last!) } == false)
 
         let (iki, mock2) = await makeStore()
-        await run(iki, mock2)
+        await run(iki, mock2, durum: "durduruldu", kanit: "eksik")  // arka plan işi saklamadı (ör. içinde parola vardı)
         #expect(await MainActor.run { iki.canResume(iki.turns.last!) } == false)
+    }
+
+    @Test("Arka plan yeniden başlayınca yarım işin kaydı yoktur; düğme de kalkar")
+    func resumeGoneAfterRestart() async {
+        let (store, mock) = await makeStore()
+        await run(store, mock, durum: "sure", kanit: "eksik", devam: true)
+        #expect(await MainActor.run { store.turns.last?.resumable } == true)
+        await mock.finishStream(exitCode: 1)
+        #expect(await waitUntil { store.turns.last?.resumable == false })
+
+        let (iki, mock2) = await makeStore()
+        await run(iki, mock2, durum: "sure", kanit: "eksik", devam: true)
+        await iki.reconnect()  // ⌘R da yeni süreç başlatır
+        #expect(await MainActor.run { iki.turns.last?.resumable } == false)
     }
 
     @Test("Bitiş bildirimi: içerik sızmaz, uygulama öndeyken ve durdurunca çıkmaz")

@@ -694,3 +694,259 @@ def test_excel_kaydedilmis_formul_sonucu_gorunur(d):
 def test_sekmeyle_ayrilmis_tablo_sutunlara_bolunur(d):
     _, s = _xlsx(d, "ad\ttelefon\nAli\t05321234567")
     assert s == [["ad", "telefon"], ["Ali", "05321234567"]]
+
+
+# ---------- bağımsız inceleme bulguları ----------
+@pytest.fixture
+def cop(monkeypatch):
+    """Sahte Çöp Sepeti."""
+    import shutil
+    k = TMP / f"cop{time.time_ns()}"
+    k.mkdir()
+    monkeypatch.setattr(defter, "cope_tasi", lambda p: shutil.move(str(p), k / f"{time.time_ns()}_{Path(p).name}"))
+    return k
+
+
+def _tum_metin(kok):
+    return " ".join(p.read_text(errors="replace") for p in Path(kok).rglob("*") if p.is_file())
+
+
+@pytest.mark.parametrize("yeni_dosya", [False, True])
+def test_gorev_surerken_kullanicinin_ekledigi_geri_almada_silinmez(d, cop, yeni_dosya):
+    p = d / "karar.md"
+    ekle = lambda: p.write_text(p.read_text() + "\nKullanıcının paragrafı\n") and None  # noqa: E731
+    if not yeni_dosya:
+        p.write_text("bir\n")
+    ilk = yaz(p, "iki\n") if yeni_dosya else duzenle(p, "bir", "iki")
+    r = ajan(ilk, ekle, duzenle(p, "iki", "üç"), "Oldu.").calistir("düzenle")
+    assert r["teslim"][0]["geri_alinabilir"] is False
+    s = defter.geri_al(r["gorev"])
+    assert s[0]["durum"] == "olmadi" and "Kullanıcının paragrafı" in p.read_text()
+
+
+def test_ajanin_olusturdugu_dosyaya_kullanicinin_ekledigi_yedeksiz_silinmez(d):
+    p = d / "n.md"
+
+    def ekle():
+        with open(p, "a") as f:  # yerinde kaydeden düzenleyici: inode aynı kalır
+            f.write("Kullanıcının eki\n")
+    ajan(yaz(p, "v1\n"), ekle, oku(p), yaz(p, "v2\n"), "Oldu.").calistir("yaz")
+    assert p.read_text() == "v2\n" and "Kullanıcının eki" in _tum_metin(ayar.EV / "yedek")
+
+
+def test_geri_al_tam_yolla_dogru_dosyayi_bulur(d):
+    for k in "ab":
+        (d / k).mkdir()
+        (d / k / "not.md").write_text("ilk\n")
+    a = ajan(duzenle(d / "a/not.md", "ilk", "son"), "1.", duzenle(d / "b/not.md", "ilk", "son"), "2.",
+             ("geri_al", {"dosya": str(d / "a/not.md")}), "Geri aldım.")
+    for s in ("birinciyi değiştir", "ikinciyi değiştir", "birinciyi geri al"):
+        a.calistir(s)
+    assert (d / "a/not.md").read_text() == "ilk\n" and (d / "b/not.md").read_text() == "son\n"
+
+
+def test_geri_al_ayni_adli_iki_dosyada_tahmin_etmez(d):
+    for k in "ab":
+        (d / k).mkdir()
+        (d / k / "not.md").write_text("ilk\n")
+    a = ajan(duzenle(d / "a/not.md", "ilk", "son"), duzenle(d / "b/not.md", "ilk", "son"), "1.", ("geri_al", {"dosya": "not.md"}), "Hangisi?", "Hangisi?")
+    a.calistir("değiştir")
+    a.calistir("not.md'yi geri al")
+    assert [(d / k / "not.md").read_text() for k in "ab"] == ["son\n", "son\n"]
+    assert "a/not.md" in str(a.llm.gorulen[-1]) and "b/not.md" in str(a.llm.gorulen[-1])
+
+
+def test_calismamis_yazma_cagrisi_tamam_sayilmaz(d):
+    (d / "x.md").write_text("x")
+    for bozuk in (("dosya_yaz", {"yol": str(d / "rapor.md"), "metin": "x"}), ("dosya_yaz", ["liste"])):
+        r = ajan(bozuk, oku(d / "x.md"), "rapor.md yazıldı.", "rapor.md yazıldı.").calistir("rapor.md yaz")
+        assert r["durum"] == "dogrulanamadi" and not (d / "rapor.md").exists()
+    r = ajan(("dosya_yaz", {"yol": str(d / "rapor.md"), "metin": "x"}), yaz(d / "rapor.md", "x"), "Yazdım.").calistir("rapor.md yaz")
+    assert r["durum"] == "tamam" and r["kanit"] == "dogrulandi"
+
+
+def test_uzunlukta_kesilen_yazma_ayni_dosya_yazilinca_giderilir(d):
+    from alterego.ajan import _cozumle
+    assert _cozumle('{"yol": "a/rapor.md", "icerik": "uzun metin bura') == {"yol": "a/rapor.md"}
+    assert _cozumle('{"yol": "a/rap') == {} and _cozumle("[1]") == {} and _cozumle(None) == {}
+
+
+@pytest.mark.parametrize("komut", ["ls # bak\ntouch y", "cat a # x\nrm a", "ls a#b; touch y", "uniq a b", "tree -o b .", "file -C -m a",
+                                   "find . -fprintf x %p", "find . -fprint0 x", "date 010100002030", "rg --pre ./x y"])
+def test_salt_okur_yazabilen_komutu_okuma_sanmaz(komut):
+    from alterego.terminal import salt_okur
+    assert salt_okur(komut) == ""
+
+
+def _hatirlatici(monkeypatch):
+    def fn(b, **k):
+        if "Dişçi" in k["baslik"] and k.get("zaman") != "2027-01-05 10:00":
+            raise AracHatasi("tarih anlaşılmadı")
+        return {"dogrulandi": True}
+    monkeypatch.setattr(A.KAYIT["hatirlatici_ekle"], "fn", fn)
+
+
+def test_baska_hatirlaticinin_basarisi_oncekinin_hatasini_kapatmaz(monkeypatch):
+    _hatirlatici(monkeypatch)
+    h = lambda ad, t: ("hatirlatici_ekle", {"baslik": ad, "zaman": t})  # noqa: E731
+    r = ajan(h("Dişçi randevusu", "yarın"), h("Kira öde", "2027-01-05 10:00"), "İkisini de ekledim.", "İkisini de ekledim.").calistir("iki hatırlatıcı ekle")
+    assert r["durum"] == "dogrulanamadi" and r["kanit"] == "eksik"
+    r = ajan(h("Dişçi randevusu", "yarın"), h("Dişçi randevusu", "2027-01-05 10:00"), "Ekledim.").calistir("hatırlatıcı ekle")
+    assert r["durum"] == "tamam" and r["kanit"] == "dogrulandi"
+
+
+def test_basarisiz_komuttan_sonra_bakmak_basari_sayilmaz(d):
+    k = lambda x: ("terminal", {"komut": x, "dizin": str(d)})  # noqa: E731
+    r = ajan(k("false derle"), k("ls"), "Derledim.", "Derledim.").calistir("derle")
+    assert r["durum"] == "dogrulanamadi"
+
+
+@pytest.mark.parametrize("istek,beklenen", [
+    ("Yaz ama Kaydet'e basmanı istemiyorum", "confirm"), ("Kaydet'e basmak yok", "confirm"), ("Kaydet'e basmamalısın", "confirm"),
+    ("Kaydet düğmesine basmayacaksın", "confirm"), ("Save should not be clicked", "confirm"), ("Kaydet'e tıklaman gerekmiyor", "confirm"),
+    ("Kaydet ve Gönder düğmelerine basma", "deny"), ("Kaydet'e ve Gönder'e basma", "confirm"),
+    ("Belgeyi kaydet ama Gönder'e basma", "replace"), ("Belgeyi kaydet, kimseye gönderme", "replace"), ("save it but don't send it", "replace"),
+    ("Belgeyi kaydet ve Gönder'e basma", "confirm"), ("Kaydet'e bas, sonra kapat", "replace")])
+def test_kaydet_olumsuz_soylenince_izin_sayilmaz(istek, beklenen):
+    from alterego.araclar.bilgisayar import _kayit_politikasi
+    assert _kayit_politikasi(istek) == beklenen
+
+
+@pytest.mark.parametrize("soz,devam", [
+    ("devam etme", False), ("Devam etme, vazgeçtim", False), ("devam etmeni istemiyorum", False), ("kaldığın yerden devam etme", False),
+    ("devam eden siparişleri listele", False), ("devamını yaz", False),
+    ("devam et", True), ("Devam et!", True), ("kaldığı yerden devam et", True), ("işe devam et", True), ("o işe devam et lütfen", True),
+    ("devam", True), ("tamam devam edelim", True), ("devam eder misin", True), ("kaldığın yerden sürdür", True), ("DEVAM ET", True)])
+def test_devam_sozu(soz, devam):
+    from alterego.ajan import DEVAM
+    assert bool(DEVAM.match(soz)) is devam
+
+
+def test_araya_giren_soru_yarim_isi_unutturmaz_ama_yeni_is_unutturur(d):
+    a = ajan(yaz(d / "a.md", "x"), lambda: a.iptal.set(), "x")
+    a.calistir("a.md ve b.md yaz, kimseye gönderme")
+    a.llm.adimlar = ["Saat üç.", "Bitirdim."]
+    a.calistir("saat kaç?")
+    a.calistir("devam et")
+    assert "kimseye gönderme" in a.llm.gorulen[-1][-1]["content"]
+    a = ajan(yaz(d / "c.md", "x"), lambda: a.iptal.set(), "x")
+    a.calistir("c.md ve d.md yaz")
+    a.llm.adimlar = [yaz(d / "e.md", "x"), "Yazdım.", "Neye devam edeyim?"]
+    a.calistir("e.md yaz")
+    a.calistir("devam et")
+    assert "Yarım kalan" not in a.llm.gorulen[-1][-1]["content"]
+
+
+def test_saklanmayan_iste_devam_et_onerilmez(d):
+    a = ajan(yaz(d / "a.md", "x"), lambda: a.iptal.set(), "x")
+    r = a.calistir("a.md yaz, parola: Zx9!kPq2vLm")
+    assert "devam et" not in r["yanit"] and r["devam"] is False and a.yarim is None
+    a = ajan(yaz(d / "b.md", "x"), lambda: a.iptal.set(), "x")
+    r = a.calistir("b.md yaz")
+    assert "devam et" in r["yanit"] and r["devam"] is True
+
+
+def test_onayla_silinen_klasor_kartta_gorunur(d, cop):
+    (d / "k").mkdir()
+    (d / "k/a.txt").write_text("a")
+    r = ajan(("dosya_sil", {"yol": str(d / "k")}), "Sildim.", sorucu=EvetSorucu()).calistir("k klasörünü sil")
+    assert r["teslim"] == [{"yol": str(d / "k"), "islem": "silindi", "geri_alinabilir": False}]
+
+
+def test_silinip_ayni_adla_yazilan_dosya_kartta_bir_kez(d, cop):
+    (d / "a.md").write_text("kullanıcının")
+    r = ajan(("dosya_sil", {"yol": str(d / "a.md")}), yaz(d / "a.md", "yeni"), "Oldu.", sorucu=EvetSorucu()).calistir("a.md'yi sil, yenisini yaz")
+    assert r["teslim"] == [{"yol": str(d / "a.md"), "islem": "degisti", "geri_alinabilir": False}]
+    s = defter.geri_al(r["gorev"])
+    assert len(s) == 1 and s[0]["durum"] == "olmadi" and "Çöp" in s[0]["neden"] and (d / "a.md").read_text() == "yeni"
+
+
+def test_silinen_dosyanin_yerine_tasinan_kartta_bir_kez(d, cop):
+    (d / "a.md").write_text("a")
+    (d / "b.md").write_text("b")
+    r = ajan(("dosya_sil", {"yol": str(d / "b.md")}), ("dosya_tasi", {"kaynak": str(d / "a.md"), "hedef": str(d / "b.md")}), "Oldu.",
+             sorucu=EvetSorucu()).calistir("b.md'yi sil, a.md'yi yerine koy")
+    assert [t["yol"] for t in r["teslim"]] == [str(d / "b.md")]
+    assert [x["durum"] for x in defter.geri_al(r["gorev"], str(d / "b.md"))] == ["geri_alindi"]
+    assert (d / "a.md").read_text() == "a"
+
+
+@pytest.mark.parametrize("once_tasi", [False, True])
+def test_klasor_tasininca_icindeki_degisiklik_de_geri_alinir(d, once_tasi):
+    (d / "F").mkdir()
+    (d / "F/a.md").write_text("ilk\n")
+    tasi = ("dosya_tasi", {"kaynak": str(d / "F"), "hedef": str(d / "G")})
+    adim = [tasi, duzenle(d / "G/a.md", "ilk", "son")] if once_tasi else [duzenle(d / "F/a.md", "ilk", "son"), tasi]
+    a = ajan(*adim, "Oldu.", ("geri_al", {}), "Geri aldım.")
+    r = a.calistir("düzenle ve taşı")
+    assert {(t["yol"], t["islem"]) for t in r["teslim"]} == {(str(d / "G"), "tasindi"), (str(d / "G/a.md"), "degisti")}
+    r = a.calistir("hepsini geri al")
+    assert (d / "F/a.md").read_text() == "ilk\n" and not (d / "G").exists() and r["kanit"] == "dogrulandi"
+
+
+def test_klasorden_cikan_dosya_klasor_tasininca_da_geri_doner(d):
+    (d / "F").mkdir()
+    (d / "F/a.md").write_text("a")
+    t = lambda k, h: ("dosya_tasi", {"kaynak": str(d / k), "hedef": str(d / h)})  # noqa: E731
+    r = ajan(t("F/a.md", "a.md"), t("F", "G"), "Oldu.").calistir("taşı")
+    assert {x["durum"] for x in defter.geri_al(r["gorev"])} == {"geri_alindi"}
+    assert (d / "F/a.md").read_text() == "a" and not (d / "G").exists() and not (d / "a.md").exists()
+
+
+def test_bozuk_defter_ve_cop_hatasi_gorevi_dusurmez(d, monkeypatch):
+    import subprocess
+    with open(defter.dosya(), "ab") as f:
+        f.write(b'{"gorev": "x", "yol": "/\xc3\n')
+    a = ajan(yaz(d / "a.md", "x"), "Yazdım.")
+    k, satir = _kopru(monkeypatch, a)
+    r = a.calistir("yaz")
+    assert r["durum"] == "tamam" and r["teslim"]
+
+    def dolmus(*x, **y):
+        raise subprocess.TimeoutExpired("trash", 60)
+    monkeypatch.setattr(defter.subprocess, "run", dolmus)
+    assert defter.geri_al(r["gorev"])[0]["durum"] == "olmadi" and (d / "a.md").exists()
+    monkeypatch.setattr(defter, "geri_al", lambda *x: 1 / 0)
+    k.al({"tur": "geri_al", "istek": "z", "gorev": r["gorev"]})
+    assert satir()[-1]["tur"] == "hata"
+
+
+def test_defter_yazilamazsa_yapilan_is_basarisiz_sayilmaz(d, monkeypatch):
+    def dolu(k):
+        raise OSError(28, "disk dolu")
+    monkeypatch.setattr(defter, "_yaz", dolu)
+    r = ajan(yaz(d / "a.md", "x"), "Yazdım.").calistir("yaz")
+    assert r["durum"] == "tamam" and (d / "a.md").read_text() == "x"
+
+
+def test_defter_otuz_gunden_eskiyi_atar(d, monkeypatch):
+    monkeypatch.setattr(defter, "dosya", lambda: d / "defter.jsonl")
+    eski = {"gorev": "e", "zaman": time.time() - 31 * 86400, "islem": "yaz", "yol": "/eski-ad"}
+    (d / "defter.jsonl").write_text(json.dumps(eski) + "\n" + json.dumps({**eski, "zaman": time.time() - 86400, "yol": "/yakin-ad"}) + "\n")
+    defter._yaz({"gorev": "y", "zaman": time.time(), "islem": "yaz", "yol": "/yeni-ad"})
+    m = (d / "defter.jsonl").read_text()
+    assert "eski-ad" not in m and "yakin-ad" in m and "yeni-ad" in m
+
+
+def test_yer_degistiren_dosyalar_da_geri_doner(d):
+    """a → F/b'nin yerine gitti: F/b ancak a geri dönünce yerine dönebilir."""
+    (d / "F").mkdir()
+    (d / "a.md").write_text("a")
+    (d / "F/b.md").write_text("b")
+    t = lambda k, h: ("dosya_tasi", {"kaynak": str(d / k), "hedef": str(d / h)})  # noqa: E731
+    r = ajan(t("a.md", "x.md"), t("F/b.md", "t.md"), t("x.md", "F/b.md"), "Oldu.").calistir("taşı")
+    assert [x["durum"] for x in defter.geri_al(r["gorev"])] == ["geri_alindi"] * 2
+    assert (d / "a.md").read_text() == "a" and (d / "F/b.md").read_text() == "b" and not (d / "t.md").exists()
+
+
+def test_terminalde_yeni_oturum_yarim_isi_unutur(monkeypatch):
+    import inspect
+    from alterego import __main__ as M
+    dongu = next(f for _, f in inspect.getmembers(M, inspect.isfunction) if '"/yeni"' in inspect.getsource(f))
+    a = SimpleNamespace(gecmis=[1], oturum_gruplar={1}, ozel_gecmis=True, yarim={"istek": "x"}, gorevler=["g"], bekle=lambda: None)
+    monkeypatch.setattr(M, "kur_ajan", lambda *x, **y: a)
+    monkeypatch.setattr(M, "oturum_yukle", lambda *x: None)
+    satir = iter(["/yeni", "/cik"])
+    monkeypatch.setattr("builtins.input", lambda *x: next(satir))
+    dongu(*[None] * sum(p.default is p.empty for p in inspect.signature(dongu).parameters.values()))
+    assert a.yarim is None and a.gorevler == [] and a.gecmis == []

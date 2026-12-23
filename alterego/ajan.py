@@ -57,9 +57,29 @@ KOMUTLAR = {"terminal", "python_calistir"}
 ISLEM_TR = {"yeni": "yazıldı", "degisti": "güncellendi", "tasindi": "taşındı", "silindi": "Çöp Sepeti'ne taşındı"}
 SINIR_TR = {"hata": "art arda birkaç adım başarısız oldu", "sure": "görev süresi doldu", "adim_siniri": "adım sınırına ulaştım",
             "eksik": "yanıt uzunluk sınırında kesildi"}
-DEVAM = re.compile(r"^\W*(?:(?:tamam|evet|hadi|haydi|şimdi|lütfen|peki)\W+)*(?:devam(?=\W*$|\W*[.,!;:]|\s+(?:et\w*|edelim|edin|edebilirsin|lütfen)\b)|"
-                   r"kald[ıi]ğ[ıi](?:n|m[ıi]z)\s+yerden|sürdür\b|continue\b|resume\b)", re.I)
+DEVAM = re.compile(r"^(?!.*\b(?:etme\w*|sürdürme\w*|vazgeç\w*)\b)\W*(?:(?:tamam|evet|hadi|haydi|şimdi|lütfen|peki)\W+)*(?:(?:[ob]|bu|şu)\s+)?(?:(?:işe|göreve|buna|ona)\s+)?"
+                   r"(?:devam(?=\W*$|\W*[.,!;:]|\s+(?:et|etsene|ediver|edelim|edin|edebilirsin|eder\s+misin|lütfen)\b)|"
+                   r"kald[ıi]ğ[ıi](?:n|m|m[ıi]z)?\s+yerden|sürdür\b|continue\b|resume\b)", re.I)
 DEVAM_IPUCU = "Kaldığı yerden sürdürmek için “devam et” yazın."
+
+
+def _cozumle(arguman):
+    """Çağrının argümanları. JSON yarıda kesildiyse tamamı gelmiş metin alanları."""
+    try:
+        v = json.loads(arguman)
+        return v if isinstance(v, dict) else {}
+    except (ValueError, TypeError):
+        return dict(re.findall(r'"(\w+)"\s*:\s*"((?:[^"\\]|\\.)*)"', str(arguman or "")))
+
+
+def _hedef(ad, args):
+    """Çağrının neyi hedeflediği: ilk zorunlu metin argümanının sözcükleri ("Dişçi randevusu", alıcı, komut)."""
+    arac = A.KAYIT.get(ad)
+    for k in [*(arac.sema()["function"]["parameters"].get("required", []) if arac else []), *args]:
+        s = {w.strip(".,;:()[]'\"").casefold() for w in str(args.get(k) or "").split() if re.search(r"[^\W\d_]{2}", w)}
+        if s:
+            return s
+    return set()
 
 
 def _konular(ad, args):
@@ -254,7 +274,8 @@ class Ajan:
         if basla:
             self.llm.yedek_olayi = lambda olay, kod: self._iz(olay, "uyari", kod=kod)
         self._maske = getattr(self.llm, "maske", None)
-        soz, yarim, self.yarim = istek, self.yarim if DEVAM.match(istek) else None, None
+        onceki_yarim, self.yarim = self.yarim, None
+        soz, yarim = istek, onceki_yarim if DEVAM.match(istek) else None
         if yarim:  # "devam et": kip, araçlar ve "kaydetme" gibi kısıtlar ilk isteğe göre sürer
             istek = yarim["istek"] if len(soz.split()) < 3 else yarim["istek"] + "\n" + soz
         self._ekran_izi, self._suren, self._gorulen, self._degisim = [], None, set(), 0
@@ -470,7 +491,7 @@ class Ajan:
             bitis, yanit = "iptal", "⏹ Durduruldu."
         teslim = defter.teslim(self._kimlik)
         if bitis in SINIR_TR or bitis in ("iptal", "reddedildi", "belirsiz", "durduruldu") or yanit.startswith("Görev durdu."):
-            yanit += self._yarim_metni(eylemler, teslim, bitis)
+            yanit += self._yarim_metni(eylemler, teslim, bitis, not (gizli_mi(istek) or gizli_mi(yanit)))
         if bitis == "tamam" and not eylemler:
             bitis = "yanit"
         yanit = cjk_temizle_istege_gore(istek, yanit, self._gorulen)
@@ -503,6 +524,8 @@ class Ajan:
             if bitis not in ("tamam", "yanit"):
                 self.yarim = {"istek": istek, "neden": yanit.split("\n\n")[0][:600], "ekran": (yarim or {}).get("ekran", []) + self._ekran_izi,
                               "yapilan": (yarim or {}).get("yapilan", []) + _yapilanlar(eylemler, teslim, tam_yol=True)}
+        if bitis in ("tamam", "yanit") and onceki_yarim and not yarim and not onceki_yarim.get("ara") and not any(e.get("yazar") for e in eylemler):
+            self.yarim = dict(onceki_yarim, ara=True)  # araya giren tek soru yarım işi unutturmaz; yeni bir iş ya da ikinci soru unutturur
         self.oturum_gruplar |= b.gruplar - {"cekirdek", "google"}
         # “tamam” döngünün bitişidir. Arayüz doğrulama bilgisini ayrıca gösterir.
         # Sonradan giderilen hata sonucu değiştirmez; giderilmeyen (acik) değiştirir.
@@ -524,33 +547,33 @@ class Ajan:
                 self._ogrenme.start()
         ekran_sonucu = next((e["ekran_sonucu"] for e in reversed(eylemler) if "ekran_sonucu" in e), None)
         return {"gorev": self._kimlik, "kanit": kanit, "yanit": yanit, "durum": bitis,
-                "eylemler": eylemler, "sure": round(time.time() - t0, 1), "ekran_sonucu": ekran_sonucu, "teslim": teslim}
+                "eylemler": eylemler, "sure": round(time.time() - t0, 1), "ekran_sonucu": ekran_sonucu, "teslim": teslim,
+                "devam": bool(self.yarim and not self.yarim.get("ara") and self._surer_mi(eylemler, bitis))}
 
     @staticmethod
     def _hata_izle(acik, c, ok, yeni):
-        """Yazma hatasını açık tutar; aynı dosyada ya da (dosyasız işte) aynı araçla sonradan başarılan adım kapatır."""
-        ad = c["ad"]
-        try:
-            args = json.loads(c["arguman"])
-            konu = _konular(ad, args) if isinstance(args, dict) else set()
-        except (ValueError, TypeError):
-            konu = set()
+        """Yazma hatasını açık tutar; aynı dosyaya ya da aynı hedefe sonradan yapılan başarılı yazma kapatır."""
+        ad, args = c["ad"], _cozumle(c["arguman"])
+        konu, hedef = _konular(ad, args), _hedef(ad, args)
         if not ok:
             for e in yeni:
-                if e.get("yazar") and not e["ok"]:
-                    e["acik"] = True
-                    acik.append({"ad": ad, "konu": konu, "e": e})
+                # Çalışmadan dönen çağrıda (kesik, bozuk, şemaya uymayan) "yazar" yazılmaz; aracın kendisine bakılır.
+                if not e["ok"] and e.get("yazar", ad in A.KAYIT and A.KAYIT[ad].yazar):
+                    e.update(acik=True, yazar=True)
+                    acik.append({"ad": ad, "konu": konu, "hedef": hedef, "e": e})
             return
-        yazdi = ad in DOSYA_ARACLARI or ad in KOMUTLAR and any(e.get("yazar", True) for e in yeni)
+        if not any(e.get("yazar") for e in yeni):
+            return  # yalnız bakmak (ls, dosya_oku), yapılamayan işi yapmış saymaz
+        dosyaci = ad in DOSYA_ARACLARI or ad in KOMUTLAR
         for h in list(acik):
-            ortak = bool(h["konu"] & konu)
-            if h["ad"] in DOSYA_ARACLARI and h["konu"]:
-                giderildi = ortak and yazdi  # dosyayı yalnız okumak, yapılamayan yazmayı gidermez
-            else:
-                giderildi = h["ad"] == ad or ortak and yazdi
-            if giderildi:
+            ayni_konu = bool(h["konu"] & konu) and dosyaci
+            en_az = min(len(h["hedef"]), len(hedef))
+            ayni_hedef = h["ad"] == ad and (not en_az or len(h["hedef"] & hedef) / en_az > .5)
+            if ayni_konu or ayni_hedef and not (h["ad"] in DOSYA_ARACLARI and h["konu"]):
                 h["e"]["acik"] = False
                 acik.remove(h)
+            elif h["ad"] == ad and (ad in KOMUTLAR or ad == "bilgisayar"):
+                acik.remove(h)  # başka yoldan denenmiş olabilir: görev sürer, ama sonuç "doğrulandı" sayılmaz
 
     @staticmethod
     def _son_adim_kotu(eylemler):
@@ -559,7 +582,12 @@ class Ajan:
             return False
         return not (eylemler[-1]["ad"].startswith("web_") and any(e["ok"] and e["ad"].startswith("web_") for e in eylemler))
 
-    def _yarim_metni(self, eylemler, teslim, bitis):
+    @staticmethod
+    def _surer_mi(eylemler, bitis):
+        """Sonucu belirsiz kritik işlem "devam et" ile yinelenmesin diye önerilmez."""
+        return bitis not in ("tamam", "yanit", "belirsiz") and bool(eylemler or bitis in SINIR_TR)
+
+    def _yarim_metni(self, eylemler, teslim, bitis, saklanir):
         """Görev bitmeden durduysa: gerçekten yapılanlar, sonucu bilinmeyen adım ve nasıl sürdürüleceği."""
         yapilan = _yapilanlar(eylemler, teslim)
         p = []
@@ -569,7 +597,7 @@ class Ajan:
             p.append("Hiçbir dosya yazılmadı.")
         if bitis == "iptal" and self._suren:
             p.append(f"Durdurulduğunda `{self._suren}` adımı sürüyordu; sonucunu kontrol edin.")
-        return ("\n\n" + " ".join(p) if p else "") + ("\n\n" + DEVAM_IPUCU if eylemler or bitis in SINIR_TR else "")
+        return ("\n\n" + " ".join(p) if p else "") + ("\n\n" + DEVAM_IPUCU if saklanir and self._surer_mi(eylemler, bitis) else "")
 
     @staticmethod
     def _devam_metni(yarim, soz):

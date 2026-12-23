@@ -171,7 +171,7 @@ class Kopru(Sessiz):
             with self.kilit:
                 # Dönüş normal değilse ozel bayrağı güvenilmez: gizli kabul et.
                 self.yayin("sonuc", **{k: sonuc.get(k) for k in ("gorev", "durum", "yanit", "kanit", "sure", "ekran_sonucu")},
-                           teslim=sonuc.get("teslim") or [],
+                           teslim=sonuc.get("teslim") or [], devam=bool(sonuc.get("devam")),
                            hassas=True if not normal else bool(getattr(self.ajan, "ozel", False)))
                 self.istek = None
 
@@ -319,7 +319,12 @@ class Kopru(Sessiz):
                 self.yayin("yeni", istek=k_istek)
             elif tur == "geri_al" and isinstance(g.get("gorev"), str) and g["gorev"] and isinstance(g.get("yol"), (str, type(None))):
                 # Kullanıcı kartta bastı. Yalnız defterdeki, o günden beri değişmemiş dosyalara dokunulur.
-                self.yayin("geri_alindi", istek=k_istek, gorev=g["gorev"], veriler=defter.geri_al(g["gorev"], g.get("yol")))
+                try:
+                    veriler = defter.geri_al(g["gorev"], g.get("yol"))
+                except Exception as e:  # köprü süreci bir dosya hatası yüzünden kapanmaz
+                    self.yayin("hata", istek=k_istek, kod="geri_alinamadi", neden=type(e).__name__)
+                else:
+                    self.yayin("geri_alindi", istek=k_istek, gorev=g["gorev"], veriler=veriler)
             elif tur == "sistem_durumu":
                 self.yayin("sistem_durumu", istek=k_istek, **_sistem_durumu())
             elif tur == "model_baslat":
