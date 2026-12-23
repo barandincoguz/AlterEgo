@@ -1,12 +1,15 @@
 """Planlanmış/periyodik görevler: launchd (LaunchAgents). Gece/arkaplan çalışmasında onay gereken adımlar
 macOS penceresiyle sorulur; 2 dk yanıt gelmezse yapılmaz. Sonuç bildirim olarak gelir ve ~/.alterego/sonuclar/ altına yazılır."""
 import json, os, plistlib, re, subprocess, time, uuid
+from datetime import date
 from pathlib import Path
 from . import arac
 from .. import ayar
 from ..baglam import AracHatasi
 
 GUN = {"pzt": 1, "sal": 2, "car": 3, "çar": 3, "per": 4, "cum": 5, "cmt": 6, "paz": 0}
+GUN.update({"pazartesi": 1, "salı": 2, "sali": 2, "çarşamba": 3, "carsamba": 3,
+            "perşembe": 4, "persembe": 4, "cuma": 5, "cumartesi": 6, "pazar": 0})
 LA = Path.home() / "Library/LaunchAgents"
 
 
@@ -28,11 +31,17 @@ def gorev_zamanla(b, istek, saat, gunler=None, tarih=None):
     h, dk = int(m[1]), int(m[2])
     aralik = []
     if tarih:
-        y, ay, g = map(int, tarih.split("-"))
+        try:
+            gun = date.fromisoformat(tarih)
+            if gun.isoformat() != tarih:
+                raise ValueError
+        except ValueError:
+            raise AracHatasi("tarih geçerli bir YYYY-MM-DD olmalı") from None
+        ay, g = gun.month, gun.day
         aralik = [{"Month": ay, "Day": g, "Hour": h, "Minute": dk}]
     elif gunler:
         try:
-            aralik = [{"Weekday": GUN[x.lower()[:3]], "Hour": h, "Minute": dk} for x in gunler]
+            aralik = [{"Weekday": GUN[x.strip().lower()], "Hour": h, "Minute": dk} for x in gunler]
         except KeyError:
             raise AracHatasi("gün adları: pzt sal car per cum cmt paz")
     else:
@@ -54,7 +63,7 @@ def gorev_zamanla(b, istek, saat, gunler=None, tarih=None):
     if r.returncode != 0:
         raise AracHatasi("launchd yüklemedi: " + r.stderr[:200])
     ok = subprocess.run(["launchctl", "print", f"gui/{os.getuid()}/{etiket}"], capture_output=True).returncode == 0
-    return {"zamanlandi": gid, "istek": istek, "zaman": tarih or (", ".join(gunler) if gunler else "her gün") + " " + saat, "dogrulandi": ok}
+    return {"zamanlandi": gid, "istek": istek, "zaman": (tarih or ", ".join(gunler or []) or "her gün") + " " + saat, "dogrulandi": ok}
 
 
 @arac("zamanla", "Planlanmış görevleri listeler.")

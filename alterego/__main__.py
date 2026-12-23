@@ -206,6 +206,10 @@ def zamanli(gid):
     from .araclar.mac import osa
     k = json.loads((ayar.EV / "zamanli" / f"{gid}.json").read_text())
     if k.get("tarih"):  # tek seferlik: önce kaydı kaldır (launchd bootout bu süreci sonlandırabilir; yıl sonra yeniden tetiklenmesin)
+        # launchd yıl saklamaz. Erken tetikte tek seferlik kaydı tüketme.
+        import datetime as dt
+        if dt.date.today() < dt.date(*map(int, k["tarih"].split("-"))):
+            return 0
         from .araclar.zamanla import zamanli_sil
         from .baglam import Baglam
         try:
