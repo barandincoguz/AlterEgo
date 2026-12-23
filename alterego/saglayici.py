@@ -145,7 +145,7 @@ def yerele_don():
 
 # ---------- anahtar ----------
 KIMLIK = {"bearer": lambda k: {"Authorization": "Bearer " + k}, "x-api-key": lambda k: {"x-api-key": k}, "api-key": lambda k: {"api-key": k}}
-_SATIR = re.compile(r"(?:export\s+)?[A-Za-z0-9_-]*(?:key|token|secret)\s*[=:]\s*(?=[^\s=])|authorization\s*:\s*", re.I)
+_SATIR = re.compile(r"(?:export\s+)?[a-z0-9_-]{0,80}(?:key|token|secret)\s*(?:=\s*(?=[^\s=])|:\s+)|(?:x-)?api-key\s*:|authorization\s*:\s*", re.I)
 _ORNEK = re.compile(r"\.{3}|\*{3}|^<.*>$|^\$|\byour[-_]|[-_]here$|^x+$|x{8,}$", re.I)
 # Biçimi yalnız tek şirkete ait anahtarlar. Listede olmayan biçim engellenmez; geçerli olup olmadığını gerçek istek gösterir.
 ONEK = (("sk-or-", "OpenRouter"), ("sk-ant-", "Anthropic"), ("sk-proj-", "OpenAI"), ("AIza", "Gemini"), ("evren_llm_", "EVREN"), ("gsk_", "Groq"), ("xai-", "xAI"),
@@ -154,7 +154,11 @@ ONEK = (("sk-or-", "OpenRouter"), ("sk-ant-", "Anthropic"), ("sk-proj-", "OpenAI
 
 def anahtar_temizle(deger):
     """Yapıştırılan metinden anahtarın kendisi: `export X_API_KEY="…"`, `x-api-key: …` ve `Bearer …` satırları da kabul edilir."""
-    d = _SATIR.sub("", str(deger or "").strip().strip("\"'"), count=1).strip().strip("\"'")
+    d = str(deger or "").strip().strip("\"'")
+    if len(d) > 8192:
+        raise ValueError("Bu bir anahtar için çok uzun. Yalnız anahtarın kendisini yapıştır.")
+    m = _SATIR.match(d)
+    d = d[m.end() if m else 0:].strip().strip("\"'")
     d = re.sub(r"(?i)^bearer\s+", "", d).strip()
     if _ORNEK.search(d):
         raise ValueError("Bu, anahtarın kendisi değil; örnek ya da kısaltılmış hâli. Sağlayıcının sitesindeki kopyala düğmesiyle tamamını al.")
@@ -246,27 +250,39 @@ class LLMHatasi(Exception):
 # Bu hatalarda Qwen4 devralır. Anahtar, izin, istek ve model adı hataları kullanıcının düzeltmesi gereken hatalardır.
 YEDEK_NEDENI = {"ag": "sunucusuna ulaşılamadı", "akis": "bağlantısı koptu", "kredi": "kredisi bitti", "kota": "günlük sınırı doldu", "sinir": "çok yoğundu", "sunucu": "yanıt vermedi"}
 BAGLAM_ASIMI = re.compile(r"context.{0,40}(length|window|limit|exceed)|too (long|many tokens)|maximum.{0,30}tokens|exceeds?.{0,40}context|bağlam pencere", re.I)
+ADRES = re.compile(r"https?://\S+")  # iletideki yardım bağlantısının sözcükleri neden değildir
+KISA = re.compile(r"per.?minute|dakika|\b[TR]PM\b|(?:retry|try again) (?:in|after) \d+(?:\.\d+)?\s*(?:ms|s|sec\w*)\b", re.I)  # beklemek yeter
 GUNLUK = re.compile(r"daily|per.?day|\b[TR]PD\b|günlük", re.I)
 GECICI = re.compile(r"retry (in|after)|rate.?limit|per.?minute", re.I)  # Gemini dakika sınırında da "quota" ve "billing" yazar
-ANAHTAR_REDDI = re.compile(r"(?:incorrect|invalid|not valid|expired|missing|geçersiz).{0,20}\b(?:api.?key|credential|anahtar)"
-                           r"|(?:api.?key|credential|anahtarı?)\b.{0,20}(?:invalid|not valid|incorrect|expired|missing|geçersiz)", re.I)  # bazıları 401 yerine 400 döner
-KREDI = re.compile(r"credit|balance|quota|key limit|spend|billing|kredi|bakiye", re.I)
+ANAHTAR_REDDI = re.compile(  # bazıları 401 yerine 400 ya da 403 döner. Araç şemasındaki "api_key" alanı ya da "beklenmeyen anahtar" bununla ilgili değildir
+    r"(?:incorrect|invalid|expired|missing|wrong) (?:(?:api|access|auth\w*)[ -]?key|credentials?)|(?:api|access)[ -]key\b[^.]{0,20}\b(?:invalid|not valid|incorrect|expired|missing)"
+    r"|geçersiz (?:api )?anahtar|api anahtar\w*[^.]{0,20}(?:geçersiz|hatalı|eksik)", re.I)
+KREDI = re.compile(r"credit|\bbalance\b|quota|key limit|\bspend|billing|kredi|bakiye", re.I)
+KREDI_BITTI = re.compile(  # 400 ve 401 başka nedenlerle de gelir; yalnız açık ifade kredi sayılır
+    r"(?:insufficient|not enough|no) (?:account )?(?:credits?|balance|funds|quota)\b|\b(?:credits?|balance)\b[^.]{0,20}(?:too low|insufficient|exhausted|depleted)"
+    r"|yetersiz (?:bakiye|kredi)|(?:bakiye|kredi)\w*[^.]{0,20}(?:yetersiz|bitti|tükendi)", re.I)
+
+
+def _ileti(x):
+    """Hata gövdesinin açıklaması. Bazı sunucular isteği de geri yazar (`input`): kullanıcının metni açıklama değildir."""
+    x = x[0] if isinstance(x, list) and x else x
+    x = (x.get("error") or x.get("message") or x.get("detail") or "") if isinstance(x, dict) else x
+    if isinstance(x, list):
+        return "; ".join(" ".join([*(k for k in d.get("loc") or () if isinstance(k, str)), str(d.get("msg") or "")]) for d in x[:3] if isinstance(d, dict))
+    if isinstance(x, dict):
+        return " ".join(k for k in (x.get("message"), x.get("code") or x.get("type")) if k and isinstance(k, str))
+    return str(x)
 
 
 def hata_metni(ham, basliklar_=None):
     """Hata gövdesindeki ileti ve kod. Kod da gerekir: iletinin dili sağlayıcıya göre değişir. Kullanılan anahtar metinden çıkarılır."""
     try:
-        x = json.loads(ham)
-        x = x[0] if isinstance(x, list) else x
-        x = x.get("error") or x.get("message") or x.get("detail") or ham[:300]
-        if isinstance(x, dict):
-            x = " ".join(k for k in (x.get("message"), x.get("code") or x.get("type")) if k and isinstance(k, str))
-        ham = str(x)
+        ham = _ileti(json.loads(ham))
     except Exception:
-        ham = "" if re.match(r"\s*<", ham) else ham[:300]  # web sayfası açıklama değildir
+        ham = "" if re.match(r"\s*<", ham) else ham  # web sayfası açıklama değildir
     for k in (basliklar_ or {}).values():
         ham = ham.replace(k.removeprefix("Bearer "), "[anahtar]")
-    return ham
+    return ham[:2000]
 
 
 def _aciklama(metin):
@@ -287,21 +303,24 @@ def akis_hatasi(s):
 
 def hata(s, durum, metin=""):
     """HTTP durumunu kullanıcının anlayacağı tek hataya çevirir. `metin`: hata_metni çıktısı."""
-    metin, ad = str(metin or ""), s.baslik
+    ham, ad = str(metin or ""), s.baslik
+    metin = ADRES.sub("", ham)
 
     def h(mesaj, kod):
-        return LLMHatasi(mesaj, kod, metin)
-    if durum == 429 and GUNLUK.search(metin):
+        return LLMHatasi(mesaj, kod, ham)
+    if durum == 413 and KISA.search(metin):
+        return h(f"{ad} hesabının dakikalık token sınırı bu isteğe yetmiyor. Hesabını yükselt ya da Model bölümünden başka model seç.", "kota")
+    if durum == 429 and GUNLUK.search(metin) and not KISA.search(metin):
         return h(f"{ad} günlük sınırın doldu. Yenilenene kadar Model bölümünden başka model seçebilirsin.", "kota")
-    if durum == 402 or (durum in (403, 429) and KREDI.search(metin) and not (durum == 429 and GECICI.search(metin))):
+    if durum == 402 or durum in (400, 401) and KREDI_BITTI.search(metin) or (durum in (403, 429) and KREDI.search(metin) and not (durum == 429 and (GECICI.search(metin) or KISA.search(metin)))):
         return h(f"{ad} kredin bitti. Kredi ekle ya da Model bölümünden başka model seç.", "kredi")
-    if durum == 403 and len(metin.split()) > 3 and (neden := _aciklama(metin)):  # anahtar doğru, sunucu başka bir nedenle izin vermiyor
+    if durum == 403 and len(metin.split()) > 3 and not ANAHTAR_REDDI.search(metin) and (neden := _aciklama(metin)):  # anahtar doğru, sunucu başka bir nedenle izin vermiyor
         return h(f"{ad} bu isteğe izin vermedi: {neden} — Sağlayıcının sitesinde hesabını, kullanım şartlarını ve anahtarın yetkilerini denetle.", "izin")
     if durum in (401, 403) or durum == 400 and ANAHTAR_REDDI.search(metin):
         return h(f"{ad} anahtarı geçersiz ya da yetkisiz. Model bölümünden anahtarı yenile.", "anahtar")
     if durum == 404 and s.saglayici == "openrouter":
         return h(f"{s.model} şu an {ad} üzerinde yok ya da veri saklama ayarına uyan bir şirket sunmuyor. Model bölümünden başka model seç.", "yok")
-    if durum == 404:
+    if durum in (404, 405):
         return h(f"{ad} bu modeli ya da adresi bulamadı. Model adını{' ve adresi' if s.saglayici == 'ozel' else ''} denetle.", "yok")
     if durum == 413 or (durum in (400, 422) and BAGLAM_ASIMI.search(metin)):
         return h("Konuşma bu modelin bağlamına sığmadı.", "baglam")
@@ -352,7 +371,7 @@ def _al(s, yol, basliklar_, tek=False):
         return [x for x in (x["data"] if isinstance(x, dict) else x) if isinstance(x, dict) and isinstance(x.get("id") or x.get("model_id"), str)]
     except httpx.HTTPError as e:
         raise ag_hatasi(s) from e
-    except (ValueError, KeyError, TypeError):
+    except (ValueError, KeyError, TypeError, RecursionError):
         raise LLMHatasi(f"{s.baslik} model listesini beklenen biçimde vermedi.", "sunucu") from None
 
 
@@ -375,7 +394,7 @@ def tani(s, anahtar=None):
                 neden = neden or e
                 if e.kod != "anahtar":
                     break
-    return bulunan or replace(s, adres=yollar[-1]), None, neden
+    return bulunan or replace(s, adres=yollar[0]), None, neden
 
 
 def liste(s, anahtar=None):

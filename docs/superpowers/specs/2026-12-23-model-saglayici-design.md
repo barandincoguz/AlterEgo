@@ -211,6 +211,7 @@ Kullanıcı isteği: "bilmediğimiz providerlar da olabilir ona göre genel bir 
 
 - **`uyum.py`**: `kart` (model bilgisini bilinen bütün alan adlarından okur, anlaşılmayan değer None), `sohbet_mi`, `uyarla` (hata iletisinden düzeltilmiş seçim), `uygula` (öğrenilen farkları gövdeye işler).
 - **`saglayici.tani`**: adres adayları (yazılan kök, `/v1`) × kimlik başlığı (`Bearer`, `x-api-key`, `api-key`). Yalnız Özel adres'te ve yalnız kullanıcının yazdığı sunucuda.
-- **Öğrenme**: `max_completion_tokens`, `stream_options`, `temperature`, düşünme düzeyleri, çıktı ve bağlam sınırı. İstek işlenmeden reddedildiği için yinelemek güvenlidir; istek başına en çok 4. Seçime (`uyum`, `cikti`, `baglam`, `dusunme`, `kimlik`) kaydedilir. Ekran motoru aynı kuralları `provider_adapt` ile uygular.
+- **Öğrenme**: `max_completion_tokens`, `stream_options`, `temperature`, düşünme düzeyleri, çıktı ve bağlam sınırı. İstek işlenmeden reddedildiği için yinelemek güvenlidir; istek başına en çok 4. Sayı yalnız açık bir sınır ifadesinin ardından gelirse kabul edilir (istem boyu, taşma miktarı, HTTP kodu ve geri yazılan istek gövdesi değildir). Başarılı Dene her şeyi kaydeder; görev sırasında yalnız `uyum` ve `dusunme` kalıcıdır, sayılar o görevle sınırlıdır. Ekran motoru aynı kuralları `provider_adapt` ile uygular.
+- **Bağlantı** (`deneme._baglan`): adres, başlık ve düşünme alanı ilk gerçek istekte kesinleşir; sonraki sınavlar yalnız o bağlantıyla yapılır.
 - **Hatalar** kod ve iletiden dilden bağımsız sınıflanır. Yeni kodlar: `kota` (günlük sınır; hemen yedek), `izin` (anahtar doğru, sunucu başka nedenle izin vermiyor; sunucunun sözü gösterilir, yedek yok).
 - **Sırlar**: kullanılan anahtar, biçimi ne olursa olsun konuşmadan ve hata metninden çıkarılır.

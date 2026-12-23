@@ -35,41 +35,69 @@ def _renk(arguman):
     return isinstance(x, dict) and x.get("renk")
 
 
-def dene(s, anahtar=None):
-    """Gerçek görevdeki gidiş dönüşü sınar: araç çağrısı, sonucun geri verilmesi, görüntü. Yetenekleri ve öğrenilen istek farkları dolu seçimi döndürür."""
+ILK = [{"role": "user", "content": "renk_bildir aracını renk değeri mavi olacak şekilde bir kez çağır."}]
+BAGLANTI = ("yok", "anahtar", "sunucu", "izin")  # adresin ya da başlığın yanlış olmasından da kaynaklanabilen hatalar; sondaki daha açıklayıcı
+
+
+def _sor(llm, mesajlar, profil="genel"):  # günlük işlerdeki istek boyutu ve düşünme düzeyi de sınanmış olur
+    return llm.sohbet(mesajlar, araclar=ARAC, profil=profil, max_tokens=4096, sicaklik=.2 if profil == "hizli" else None, yedek=False)
+
+
+def _ilk_istek(s, anahtar):
     # Düşünme düzeyi bildirmeyen sunucuya da düzey sorulur: kabul ederse ekran adımları kısa düşünmeyle hızlanır, etmezse alan bırakılır.
     tahmin = not s.dusunme and s.disari and s.saglayici != "openrouter"
     llm = LLM()
-    llm.secim, llm.anahtar = replace(s, dusunme=("low", "high")) if tahmin else s, anahtar
-
-    def sor(mesajlar, profil="genel"):  # günlük işlerdeki istek boyutu ve düşünme düzeyi de sınanmış olur
-        return llm.sohbet(mesajlar, araclar=ARAC, profil=profil, max_tokens=4096, sicaklik=.2 if profil == "hizli" else None, yedek=False)
-
-    ilk = [{"role": "user", "content": "renk_bildir aracını renk değeri mavi olacak şekilde bir kez çağır."}]
+    llm.secim, llm.anahtar, llm.deneme = replace(s, dusunme=("low", "high")) if tahmin else s, anahtar, True
     try:
-        y = sor(ilk)
+        return llm, _sor(llm, ILK)
     except LLMHatasi as e:
-        if not (tahmin and e.kod == "istek" and llm.secim.dusunme):
+        if not (tahmin and llm.secim.dusunme) or e.kod in ("ag", "anahtar", "kredi", "kota", "sinir"):
             raise
-        llm.secim = replace(llm.secim, dusunme=())  # nedeni söylemeden reddetti: tahmini geri al
-        y = sor(ilk)
+    llm.secim = replace(llm.secim, dusunme=())  # reddin nedeni bizim tahminimiz olabilir
+    return llm, _sor(llm, ILK)
+
+
+def _baglan(s, anahtar, adresler):
+    """İlk gerçek istek anahtarı doğrular; adres, kimlik başlığı ve düşünme alanı burada kesinleşir.
+
+    Yalnız özel adreste birden çok yol ve başlık denenir, hep kullanıcının yazdığı sunucuda."""
+    basliklar = [s.kimlik]
+    if s.saglayici == "ozel" and saglayici.basliklar(s, anahtar):
+        basliklar += [k for k in saglayici.KIMLIK if k != s.kimlik]
+    hatalar = []
+    for adres in adresler:
+        for kimlik in basliklar:
+            try:
+                return _ilk_istek(replace(s, adres=adres, kimlik=kimlik), anahtar)
+            except LLMHatasi as e:
+                if e.kod not in BAGLANTI:
+                    raise
+                hatalar.append(e)
+                if e.kod != "anahtar":
+                    break  # başlığı değiştirmek bu hatayı gidermez
+    raise max(hatalar, key=lambda e: BAGLANTI.index(e.kod))
+
+
+def dene(s, anahtar=None, adresler=()):
+    """Gerçek görevdeki gidiş dönüşü sınar: araç çağrısı, sonucun geri verilmesi, görüntü. Yetenekleri ve öğrenilen istek farkları dolu seçimi döndürür."""
+    llm, y = _baglan(s, anahtar, adresler or (s.adres,))
     c = next((c for c in y["cagrilar"] if c["ad"] == "renk_bildir" and _renk(c["arguman"])), None)
     if not c:
         raise LLMHatasi(f"{s.model} araç kullanamıyor; AlterEgo işlerini araçlarla yaptığı için seçilemez.", "arac")
-    konusma = ilk + [{"role": "assistant", "content": y["icerik"] or None, **y["dusunce"], "tool_calls": [
+    konusma = ILK + [{"role": "assistant", "content": y["icerik"] or None, **y["dusunce"], "tool_calls": [
         {"id": c["id"], "type": "function", "function": {"name": c["ad"], "arguments": c["arguman"]}, **c["ek"]}]},
         {"role": "tool", "tool_call_id": c["id"], "content": "tamam"}]
     sayi = sayi_sec()
     resim = base64.b64encode(_resim((320, 160), [((60, 40), sayi, 80)], "PNG")).decode()
     try:
-        y = sor(konusma + [{"role": "user", "content": [
+        y = _sor(llm, konusma + [{"role": "user", "content": [
             {"type": "text", "text": "Görüntüde yazan dört haneli sayıyı yaz. Göremiyorsan 'yok' yaz."},
             {"type": "image_url", "image_url": {"url": "data:image/png;base64," + resim}}]}], "hizli")
         goruntu = sayi in y["icerik"].replace(" ", "")
     except LLMHatasi as e:
-        if e.kod not in ("istek", "yok"):
+        if e.kod not in ("istek", "yok", "anahtar", "izin"):  # bağlantı az önce çalıştı: ret yalnız görüntüyle ilgili olabilir
             raise
-        sor(konusma + [{"role": "user", "content": "Yalnız 'tamam' yaz."}], "hizli")  # sorun görüntüde değilse asıl hata buradan çıkar
+        _sor(llm, konusma + [{"role": "user", "content": "Yalnız 'tamam' yaz."}], "hizli")  # sorun görüntüde değilse asıl hata buradan çıkar
         goruntu = False
     s = replace(llm.secim, arac=True, goruntu=goruntu, risk=False)
     return replace(s, risk=risk_sinavi(s, anahtar)) if goruntu else s
@@ -150,33 +178,20 @@ def sec(ad, model, adres="", saklamasin=True, yedek=True, anahtar=None):
         raise LLMHatasi(str(e), "istek") from None
     s = saglayici.Secim(ad, model, adres, saklamasin=saklamasin, yedek=yedek)
     saglayici.basliklar(s, anahtar)  # anahtar yoksa ağa çıkmadan söyle
+    adresler = ()
     if ad == "ozel":
-        s = saglayici.tani(s, anahtar)[0]
+        yazilan = s.adres
+        s, ham, _ = saglayici.tani(s, anahtar)
+        adresler = (s.adres,) if ham is not None else tuple(dict.fromkeys((s.adres, *saglayici.adaylar(yazilan))))  # liste yoksa yolu ilk istek gösterir
     b = _bilgi(s, anahtar)
     s = replace(s, baglam=b.get("baglam") or s.baglam, cikti=b.get("cikti") or 0, dusunme=tuple(b.get("dusunme") or ()))
-    s = _kimlikle_dene(s, anahtar)
+    s = dene(s, anahtar, adresler) if adresler else dene(s, anahtar)
     if anahtar:
         saglayici.anahtar_yaz(s.anahtar_adi, anahtar)
     saglayici.kaydet(s)
     saglayici.baglanti_yaz(s)
     yerel.bosta_birak()
     return s
-
-
-def _kimlikle_dene(s, anahtar):
-    """Anahtarı doğrulayan gerçek istekler. Tanınmayan sunucu anahtarı başka bir başlıkta bekliyor olabilir; aynı sunucuda sırayla denenir."""
-    basliklar = [s.kimlik]
-    if s.saglayici == "ozel" and saglayici.basliklar(s, anahtar):
-        basliklar += [k for k in saglayici.KIMLIK if k != s.kimlik]
-    ilk = None
-    for k in basliklar:
-        try:
-            return dene(replace(s, kimlik=k), anahtar)
-        except LLMHatasi as e:
-            if e.kod != "anahtar":
-                raise
-            ilk = ilk or e
-    raise ilk
 
 
 def _bilgi(s, anahtar):
@@ -245,7 +260,7 @@ def _sec_komutu(k):
     model, adres = k[1] if len(k) > 1 else h.oneri, k[2] if len(k) > 2 else ""
     anahtar = None
     if h.ad != "yerel":
-        s = saglayici.Secim(h.ad, model, saglayici.adres_denetle(h.adres or adres))
+        s = saglayici.Secim(h.ad, model, h.adres or saglayici.adaylar(adres)[0])
         if not saglayici.anahtar_oku(s.anahtar_adi) and (h.anahtar_gerek or h.ad == "ozel"):
             anahtar = _anahtar_sor(h)
     print(ozet(sec(h.ad, model, adres, anahtar=anahtar)))

@@ -93,7 +93,7 @@ Seçilen model her işi yapar: sohbet, e-posta, takvim, hafıza, dosya, web ve e
 
 **Tanınmayan sağlayıcı:** kısa adres (`api.ornek.com`) ya da belgeden kopyalanmış tam uç adresi de olur; çalışan yolu ve anahtarın gideceği başlığı AlterEgo bulur.
 Bağlam, çıktı sınırı ve düşünme düzeyleri sunucunun verdiği bilgiden okunur; sunucu bir alanı reddederse istek onun söylediği biçimde yinelenir ve bu fark
-kaydedilir. Bildirilmeyen bağlam 32 bin token sayılır. `https` zorunludur (bu Mac hariç) ve yönlendirme izlenmez.
+kaydedilir. Görev sırasında hata iletisinden okunan sayısal sınır yalnız o görevde geçerlidir. Bildirilmeyen bağlam 32 bin token sayılır. `https` zorunludur (bu Mac hariç) ve yönlendirme izlenmez.
 
 **Anahtar doğrulama:** her anahtar, biçimi tanınmasa bile kaydedilmeden önce gerçek istekle sınanır. `export X_API_KEY="…"` gibi satırlar da yapıştırılabilir.
 Örnek ya da kısaltılmış anahtar gönderilmeden reddedilir. Biçimi başka şirkete ait olan anahtar (ör. DeepSeek seçiliyken OpenRouter anahtarı) da gönderilmez;

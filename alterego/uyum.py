@@ -4,7 +4,7 @@ Her sağlayıcı aynı `chat/completions` biçimini konuşur ama bilgileri başk
 kural yoktur. Sunucudan gelen her değer denetlenir; anlaşılmayan değer uydurulmaz, None kalır ve gerçeği "Dene" öğrenir.
 """
 from dataclasses import replace
-import re
+import math, re
 
 SIRA = ("none", "minimal", "low", "medium", "high", "xhigh", "max")  # düşünme düzeyleri, azdan çoğa
 ALANLAR = ("max_completion_tokens", "stream_options", "temperature")  # öğrenilebilen farklar: ilki yeni ad, ötekiler gönderilmeyecek alanlar
@@ -13,7 +13,7 @@ ALANLAR = ("max_completion_tokens", "stream_options", "temperature")  # öğreni
 # ---------- model bilgisi ----------
 _BAGLAM = ("loaded_context_length", "context_length", "context_window", "max_context_length", "max_model_len", "max_input_tokens",
            "max_context_window_tokens", "inputTokenLimit", "context_size", "n_ctx")
-_CIKTI = ("max_completion_tokens", "max_output_tokens", "outputTokenLimit", "default_max_output_tokens", "max_tokens")
+_CIKTI = ("max_completion_tokens", "max_output_tokens", "outputTokenLimit", "max_tokens")
 _ARAC = ("tools", "tool_use", "tool_calling", "function_calling", "supports_tools", "supports_function_calling", "tool_call")
 _GORUNTU = ("vision", "image_input", "supports_vision", "supports_image_input", "supports_images")
 _SOHBET_DEGIL = re.compile(r"embed|rerank|ocr|speech|transcri|tts|moderation|guard|decision|-to-(?:image|video|audio)", re.I)
@@ -61,7 +61,7 @@ def _fiyat(p):
         f = [round(float(p[k]) * 1e6, 4) for k in ("prompt", "completion")]
     except (KeyError, TypeError, ValueError):
         return None
-    return f if min(f) >= 0 and str(p.get("currency") or "USD").upper() == "USD" else None
+    return f if all(math.isfinite(d) and d >= 0 for d in f) and str(p.get("currency") or "USD").upper() == "USD" else None
 
 
 def kart(x):
@@ -69,6 +69,7 @@ def kart(x):
     ham = x.get("capabilities")
     yetenek, mimari, ust = _sozluk(ham), _sozluk(x.get("architecture")), _sozluk(x.get("top_provider"))
     kaynak = (x, yetenek, ust, _sozluk(x.get("limits")), _sozluk(x.get("meta")))
+    # Varsayılan çıktı sınır değildir, ama sınır ondan küçük olamaz: yetecek kadar büyükse güvenli tavan sayılır.
     adlar, girdi = _liste(ham), _liste(mimari.get("input_modalities")) or _liste(x.get("input_modalities")) or _liste(x.get("modalities"))
     arac, goruntu = _var_mi((yetenek, x), _ARAC), _var_mi((yetenek, x), _GORUNTU)
     if arac is None:
@@ -77,7 +78,7 @@ def kart(x):
     if goruntu is None:
         goruntu = "image" in girdi if girdi else True if set(adlar) & set(_GORUNTU) else None
     return dict(id=x["id"], ad=x["name"] if isinstance(x.get("name"), str) and x["name"] else x["id"], arac=arac, goruntu=goruntu,
-                baglam=_sayi(kaynak, _BAGLAM, 1024), cikti=_sayi(kaynak, _CIKTI, 256), dusunme=_duzeyler(x, yetenek),
+                baglam=_sayi(kaynak, _BAGLAM, 1024), cikti=_sayi(kaynak, _CIKTI, 256) or _sayi(kaynak, ("default_max_output_tokens",), 8192), dusunme=_duzeyler(x, yetenek),
                 fiyat=_fiyat(x.get("pricing")), saklamasiz=None)
 
 
@@ -93,11 +94,20 @@ def sohbet_mi(x):
 
 
 # ---------- istek farkları ----------
-RED = re.compile(r"un(?:supported|known|recogni[sz]ed|expected)|not (?:be )?(?:support|permitted|allowed)|invalid|deprecated|extra (?:input|field)"
-                 r"|additional propert|only (?:the )?default|must be|desteklem|geçersiz|kabul ed", re.I)
-_BAGLAM_SAYISI = re.compile(r"(?:context (?:length|window|size)|bağlam penceresini)\D{0,40}(\d[\d,]{3,})|(\d[\d,]{3,})[ -]tokens? context", re.I)
-_SAYI = re.compile(r"(?<![\w.,-])(\d{1,3}(?:,\d{3})+|\d+)(?![\w-]|[.,]\d)")
+_RED = (r"(?:un(?:supported|known|recogni[sz]ed|expected)|not (?:be )?(?:support|permitted|allowed)|invalid|deprecated|extra (?:input|field)"
+        r"|additional propert|only (?:the )?default|must be|desteklem|geçersiz|kabul ed)")
+RED = re.compile(_RED, re.I)
+# Hata iletisinde istem boyu, taşma miktarı, HTTP kodu, tarih de bulunur: sayı yalnız açık bir sınır ifadesinin hemen ardından gelirse sınırdır.
+_N = r"(\d{1,3}(?:,\d{3})+|\d{4,9})(?![\w-]|[.,]\d)"
+_EN_COK = re.compile(r"(?:(?:less than or equal to|at most|no more than|up to|between \d+ and|<=|≤|>|en fazla|en çok)\s*|\[\s*\d+\s*,\s*"
+                     r"|(?:max(?:imum)?|limit)(?: allowed)?(?: value| limit)?(?: is| of|:)\s*)" + _N, re.I)
+_BAGLAM_SOZU = re.compile(r"context|n_ctx|bağlam pencere|prompt is too long", re.I)
+_BAGLAM_SINIRI = re.compile(r"(?:max(?:imum)? (?:context|input|prompt|sequence|model)[^.\d]{0,40}(?:is|of|:|=)\s*|context (?:length|window|size)(?: limit)?\s*(?:is|of|:|=)\s*"
+                            r"|n_ctx\s*[=:]?\s*|limit[^.\d]{0,30}(?:is|of|:|=)\s*|>\s*|bağlam penceresini \()" + _N, re.I)
 _CIKTI_SOZU = re.compile(r"max_(?:completion_|output_)?tokens|(?:output|completion) tokens|çıktı", re.I)
+_DUSUNME_YOK = re.compile(r"reasoning[_. ]effort|(?:not|n't) support (?:thinking|reasoning)|\b(?:thinking|reasoning)\b[^.]{0,30} not (?:be )?supported"
+                          r"|düşünme[^.]{0,30}desteklem", re.I)
+_DUSUNME_GECMISI = re.compile(r"reasoning_content|reasoning_details|signature", re.I)  # geçmişin biçimiyle ilgili hata; düşünme desteklenmiyor demek değildir
 
 
 def uygula(s, v):
@@ -113,28 +123,39 @@ def uygula(s, v):
     return v
 
 
+def _sinir(desen, metin, ust):
+    m = desen.search(metin)
+    n = int(m[1].replace(",", "")) if m else 0
+    return n if 1024 <= n < ust else 0
+
+
+def _reddedilen(alan, metin):
+    """Alanın adı ile ret sözü yan yana mı? Uzak sözcükler başka bir şeyi anlatıyor olabilir."""
+    if re.search(r"schema|function '", metin, re.I):  # araç tanımındaki aynı adlı alan
+        return None
+    ad = rf"(?<!\w){alan}(?!\w|=)"  # `temperature=0.2` yalnız isteği anlatır
+    return re.search(rf"{_RED}.{{0,80}}{ad}|{ad}.{{0,80}}{_RED}", metin, re.I | re.S)
+
+
 def uyarla(s, metin, veri):
-    """Reddedilen isteğin (`veri`) hata iletisinden düzeltilmiş seçim; öğrenilecek bir şey yoksa None.
+    """Reddedilen isteğin (`veri`) hata iletisinden düzeltilmiş seçim; açık bir bilgi yoksa None.
 
     Dönen seçim her zaman farklıdır ve isteği küçültür ya da bir alanı değiştirir; çağıran yine de deneme sayısını sınırlar."""
     metin = str(metin or "")[:2000]
-    kucuk = metin.lower()
-    baglam = _BAGLAM_SAYISI.search(metin)
-    if baglam or "context_length" in kucuk:
-        n = int((baglam[1] or baglam[2]).replace(",", "")) if baglam else 0
-        return replace(s, baglam=n, cikti=min(s.cikti, n)) if 1024 <= n < s.baglam else None  # büyük konuşmayı ajan kısaltır
-    red = bool(RED.search(metin))
-    sinir = veri.get("max_tokens") or veri.get("max_completion_tokens") or 0
+    kucuk, red = metin.lower(), RED.search(metin)
+    if _BAGLAM_SOZU.search(metin):
+        n = _sinir(_BAGLAM_SINIRI, metin, s.baglam)
+        return replace(s, baglam=n, cikti=min(s.cikti, n)) if n else None  # sınır zaten biliniyorsa konuşmayı ajan kısaltır
     if _CIKTI_SOZU.search(metin):
-        n = max((n for n in (int(x.replace(",", "")) for x in _SAYI.findall(metin)) if 256 <= n < sinir), default=0)
+        n = _sinir(_EN_COK, metin, veri.get("max_tokens") or veri.get("max_completion_tokens") or 0)
         if n:
             return replace(s, cikti=n)
         if red and "max_completion_tokens" in kucuk and "max_tokens" in veri:
             return replace(s, uyum=(*s.uyum, "max_completion_tokens"))
     duzey = veri.get("reasoning_effort") or _sozluk(veri.get("reasoning")).get("effort")
-    if duzey and red and re.search(r"reasoning|thinking|düşünme", kucuk):
+    if duzey and red and _DUSUNME_YOK.search(metin) and not _DUSUNME_GECMISI.search(metin):
         return replace(s, dusunme=tuple(d for d in SIRA if d != duzey and re.search(rf"(?<![\w-]){d}(?![\w-])", kucuk)))
     for alan in ALANLAR[1:]:
-        if red and alan in veri and alan in kucuk:
+        if alan in veri and _reddedilen(alan, metin):
             return replace(s, uyum=(*s.uyum, alan))
     return None
