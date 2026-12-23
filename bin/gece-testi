@@ -23,6 +23,6 @@ mkdir -p "$DIR/tests/sonuclar"
 } 2>&1 | caffeinate -dimsu tee "$LOG"
 SONUC=${PIPESTATUS[0]}
 OZET=$(grep -h "Sonuç:" "$LOG" | tail -1 | sed 's/\*//g')
-osascript -e "display notification \"$OZET\" with title \"AlterEgo · gece testi\"" 2>/dev/null
+osascript -e 'on run argv' -e 'display notification (item 1 of argv) with title "AlterEgo · gece testi"' -e 'end run' "$OZET" 2>/dev/null
 echo "Kayıt: $LOG"
 exit "$SONUC"

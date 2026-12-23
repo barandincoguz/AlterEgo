@@ -5,4 +5,5 @@
 # @raycast.packageName AlterEgo
 # @raycast.icon 🤖
 # @raycast.argument1 { "type": "text", "placeholder": "Ne yapayım?" }
-exec "$HOME/AlterEgo/bin/alterego" --pencere "$1"
+DIR="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
+exec "$DIR/bin/alterego" --pencere -- "$1"

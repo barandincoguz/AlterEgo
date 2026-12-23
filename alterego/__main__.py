@@ -87,7 +87,7 @@ def oturum_yukle(a):
     try:
         d = json.loads(p.read_text())
         if time.time() - d["zaman"] < 900:
-            a.gecmis = d["gecmis"][-12:]
+            a.gecmis = d["gecmis"][-24:]
             a.oturum_gruplar = set(d.get("gruplar", []))
     except Exception:
         pass
@@ -100,9 +100,13 @@ def oturum_kaydet(a):
         p.unlink(missing_ok=True)
         return
     gecici = p.with_suffix(f".{os.getpid()}.tmp")
-    gecici.write_text(json.dumps({"zaman": time.time(), "gecmis": a.gecmis[-12:], "gruplar": sorted(a.oturum_gruplar)},
-                                 ensure_ascii=False))
-    os.replace(gecici, p)  # atomik: aynı anda çalışan iki `alterego` yarım dosya bırakmaz
+    try:
+        gecici.write_text(json.dumps({"zaman": time.time(), "gecmis": a.gecmis[-24:], "gruplar": sorted(a.oturum_gruplar)},
+                                     ensure_ascii=False))
+        os.replace(gecici, p)  # atomik: aynı anda çalışan iki `alterego` yarım dosya bırakmaz
+    except BaseException:
+        gecici.unlink(missing_ok=True)
+        raise
 
 
 def calistir_kesilebilir(a, istek):
@@ -183,8 +187,8 @@ def repl():
             istek = sesli_istek(None, a.izin.sorucu)
             if not istek:
                 continue
-        calistir_kesilebilir(a, istek)
-        oturum_kaydet(a)
+        if calistir_kesilebilir(a, istek):
+            oturum_kaydet(a)
     a.bekle()
 
 
@@ -194,7 +198,8 @@ def tek(istek, pencere=False):
     a = kur_ajan("pencere" if pencere else "etkilesimli", ui, PencereSorucu() if pencere else TerminalSorucu())
     oturum_yukle(a)
     s = calistir_kesilebilir(a, istek)
-    oturum_kaydet(a)
+    if s:
+        oturum_kaydet(a)
     if pencere:
         print(s.get("yanit", ""))
     a.bekle()
@@ -202,24 +207,35 @@ def tek(istek, pencere=False):
 
 
 def zamanli(gid):
+    import datetime as dt
+    import re
     from .izin import PencereSorucu
     from .araclar.mac import osa
-    k = json.loads((ayar.EV / "zamanli" / f"{gid}.json").read_text())
-    if k.get("tarih"):  # tek seferlik: önce kaydı kaldır (launchd bootout bu süreci sonlandırabilir; yıl sonra yeniden tetiklenmesin)
-        from .araclar.zamanla import zamanli_sil
-        from .baglam import Baglam
+    if not isinstance(gid, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", gid):
+        print("Geçersiz görev kimliği.", file=sys.stderr)
+        return 1
+    k = json.loads((ayar.EV / "zamanli" / f"{gid}.json").read_text(encoding="utf-8"))
+    tarih_hatali = False
+    if k.get("tarih"):
         try:
-            zamanli_sil(Baglam(izin=None, llm=None), gid, kendini_bosaltma=True)
-        except Exception:
-            pass
-    s = {"yanit": "", "durum": "hata"}
-    try:
-        ui = ToplaUI()
-        a = kur_ajan("zamanli", ui, PencereSorucu(sure=120))
-        s = a.calistir(k["istek"])
-        a.bekle()
-    except Exception as e:
-        s = {"yanit": f"Planlı görev çalışırken hata: {type(e).__name__}: {str(e)[:300]}", "durum": "hata"}
+            y, ay, g = map(int, str(k["tarih"]).strip().split("-"))
+            hedef = dt.date(y, ay, g)
+        except (ValueError, TypeError):
+            tarih_hatali = True
+        else:
+            if dt.date.today() < hedef:
+                return 0
+    if tarih_hatali:
+        s = {"durum": "hata", "yanit": "Zamanlanmış görev tarihi geçersiz."}
+    else:
+        s = {"yanit": "", "durum": "hata"}
+        try:
+            ui = ToplaUI()
+            a = kur_ajan("zamanli", ui, PencereSorucu(sure=120))
+            s = a.calistir(k["istek"])
+            a.bekle()
+        except Exception as e:
+            s = {"yanit": f"Planlı görev çalışırken hata: {type(e).__name__}: {str(e)[:300]}", "durum": "hata"}
     d = ayar.EV / "sonuclar"
     d.mkdir(exist_ok=True)
     yol = d / f"{time.strftime('%Y%m%d-%H%M')}-{gid}.md"
@@ -229,9 +245,14 @@ def zamanli(gid):
             "AlterEgo · planlı görev" + ("" if s["durum"] in ("tamam", "yanit") else " (tamamlanamadı)"), (s["yanit"] or "")[:200])
     except Exception:
         pass
-    if k.get("tarih"):
+    if k.get("tarih"):  # tek seferlik: çalıştıktan sonra kaydı kaldır ve launchd'den çıkar
+        from .araclar.zamanla import zamanli_sil
+        from .baglam import Baglam
         try:
-            import subprocess
+            zamanli_sil(Baglam(izin=None, llm=None), gid, kendini_bosaltma=True)
+        except Exception:
+            pass
+        try:
             subprocess.run(["launchctl", "bootout", f"gui/{os.getuid()}/tr.alterego.gorev.{gid}"], capture_output=True)
         except Exception:
             pass
@@ -292,7 +313,7 @@ def kur():
 # @raycast.packageName AlterEgo
 # @raycast.icon 🤖
 # @raycast.argument1 {{ "type": "text", "placeholder": "Ne yapayım?" }}
-exec "{ayar.ROOT}/bin/alterego" --pencere "$1"
+exec "{ayar.ROOT}/bin/alterego" --pencere -- "$1"
 """)
     os.chmod(rc / "alterego.sh", 0o755)
     print(f"Raycast: Ayarlar → Extensions → Script Commands → Add Directory → {rc}  (kısayol: ⌃Space)")
@@ -322,7 +343,7 @@ def main():
         return tek(istek, a.pencere) if istek else 1
     if a.zamanli:
         return zamanli(a.zamanli)
-    if a.istek[:1] == ["durum"]:
+    if a.istek == ["durum"]:
         return durum()
     if a.istek[:1] == ["model"]:
         if a.istek[1:2] and a.istek[1] in ("liste", "sec", "dene"):
@@ -347,7 +368,7 @@ def main():
         except AracHatasi as e:
             print(e)
             return 1
-    if a.istek[:1] == ["kur"]:
+    if a.istek == ["kur"]:
         return kur()
     if a.istek[:1] == ["google-bagla"]:
         from .araclar import google

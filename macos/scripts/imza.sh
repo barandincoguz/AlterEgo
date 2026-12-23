@@ -42,8 +42,12 @@ extendedKeyUsage=critical,codeSigning
 CNF
 /usr/bin/openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -config "$IS/cs.cnf" \
   -keyout "$IS/key.pem" -out "$IS/cert.pem" 2>/dev/null
-P12="$(/usr/bin/openssl rand -hex 16)"
-/usr/bin/openssl pkcs12 -export -inkey "$IS/key.pem" -in "$IS/cert.pem" -name "AlterEgo" -out "$IS/id.p12" -passout "pass:$P12"
+P12_DOSYA="$IS/p12.pass"
+(umask 077 && /usr/bin/openssl rand -hex 16 > "$P12_DOSYA")
+chmod 600 "$P12_DOSYA"
+P12="$(cat "$P12_DOSYA")"
+/usr/bin/openssl pkcs12 -export -inkey "$IS/key.pem" -in "$IS/cert.pem" -name "AlterEgo" -out "$IS/id.p12" -passout "file:$P12_DOSYA"
+rm -f "$P12_DOSYA"
 
 mkdir -p "$(dirname "$PAROLA")"
 /usr/bin/openssl rand -hex 24 > "$PAROLA"

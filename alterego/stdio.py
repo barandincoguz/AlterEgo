@@ -15,6 +15,7 @@ from .__main__ import kur_ajan
 
 _ISTEK_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _MAX_SATIR = 65536
+_MAX_GECMIS_SATIR = 524288
 
 
 def _kimlik(g):
@@ -105,23 +106,45 @@ class Kopru(Sessiz):
         self.cikis = cikis
         self.kilit = threading.RLock()
         self.bekle = threading.Condition(self.kilit)
+        self.model_kilit = threading.Lock()
         self.ajan = kur_ajan("etkilesimli", self, self.sor)
         self.isci = self.istek = self.soru = self.karar = None
         self.iptal = threading.Event()
         self.seciliyor = False
+        self._gorev_istek = {}
 
     def yayin(self, tur, istek=None, **veri):
         with self.kilit:
             hedef = istek or self.istek or uuid.uuid4().hex
-            self.cikis.write(json.dumps(dict(tur=tur, istek=hedef, **veri), ensure_ascii=False) + "\n")
-            self.cikis.flush()
+            try:
+                self.cikis.write(json.dumps(dict(tur=tur, istek=hedef, **veri), ensure_ascii=False) + "\n")
+                self.cikis.flush()
+            except BrokenPipeError:
+                self.iptal.set()
+                self.bekle.notify_all()
+                return False
+            return True
 
     def durum(self, s):
-        if self.istek and not self.iptal.is_set():
-            self.yayin("adim_notu", ekran=bool(str(s).lstrip().startswith("🖥")))
+        with self.kilit:
+            if self.istek and not self.iptal.is_set():
+                self.yayin("adim_notu", istek=self.istek, ekran=bool(str(s).lstrip().startswith("🖥")))
 
     def olay(self, ad, veri):
-        self.yayin("durum", olay=ad, veri=veri)
+        with self.kilit:
+            gorev = veri.get("gorev") if isinstance(veri, dict) else None
+            if ad == "istek" and gorev and self.istek:
+                self._gorev_istek[gorev] = self.istek
+                while len(self._gorev_istek) > 32:
+                    self._gorev_istek.pop(next(iter(self._gorev_istek)))
+                hedef = self.istek
+            elif gorev and gorev in self._gorev_istek:
+                hedef = self._gorev_istek[gorev]
+            elif ad in ("is_akisi", "is_akisi_hata"):
+                hedef = self._gorev_istek.get(gorev) or uuid.uuid4().hex
+            else:
+                hedef = self.istek or uuid.uuid4().hex
+            self.yayin("durum", istek=hedef, olay=ad, veri=veri)
 
     def arac(self, ad, args):
         if ad == "bilgisayar":
@@ -159,7 +182,8 @@ class Kopru(Sessiz):
             finally:
                 self.soru = self.karar = None
 
-    def _calis(self, metin):
+    def _calis(self, metin, istek_id=None):
+        hedef = istek_id or self.istek
         sonuc = {"durum": "hata", "yanit": "Çalışma kesildi. Son eylemi kontrol edin.", "kanit": "eksik", "ekran_sonucu": None}
         normal = False
         try:
@@ -169,10 +193,13 @@ class Kopru(Sessiz):
             izleme.olay("gorev_istisna", "hata", tip=type(e).__name__, hata_metni=izleme.guvenli(e), yer=_hata_yeri(e))
         finally:
             with self.kilit:
-                # Dönüş normal değilse ozel bayrağı güvenilmez: gizli kabul et.
-                self.yayin("sonuc", **{k: sonuc.get(k) for k in ("gorev", "durum", "yanit", "kanit", "sure", "ekran_sonucu")},
-                           hassas=True if not normal else bool(getattr(self.ajan, "ozel", False)))
-                self.istek = None
+                try:
+                    # Dönüş normal değilse ozel bayrağı güvenilmez: gizli kabul et.
+                    self.yayin("sonuc", istek=hedef, **{k: sonuc.get(k) for k in ("gorev", "durum", "yanit", "kanit", "sure", "ekran_sonucu")},
+                               hassas=True if not normal else bool(getattr(self.ajan, "ozel", False)))
+                finally:
+                    if self.istek == hedef:
+                        self.istek = None
 
     def _ses(self, g, k_istek):
         if k_istek is None:
@@ -219,11 +246,18 @@ class Kopru(Sessiz):
     def _model(self, g, k_istek):
         if k_istek is None:
             return self.yayin("hata", istek=uuid.uuid4().hex, kod="gecersiz")
-        secme = g["tur"] == "model_sec"
-        if secme and (self.istek or self.seciliyor):
-            return self.yayin("hata", istek=k_istek, kod="model_secilemedi", neden="Görev sürerken model değiştirilemez." if self.istek
-                              else "Başka bir model deneniyor.")
-        self.seciliyor = self.seciliyor or secme
+        tur = g["tur"]
+        secme = tur == "model_sec"
+        anahtar_sil = tur == "model_anahtar_sil"
+        with self.bekle:
+            if secme and (self.istek or self.seciliyor):
+                return self.yayin("hata", istek=k_istek, kod="model_secilemedi", neden="Görev sürerken model değiştirilemez." if self.istek
+                                  else "Başka bir model deneniyor.")
+            if anahtar_sil and (self.istek or self.seciliyor):
+                return self.yayin("hata", istek=k_istek, kod="model_hatasi",
+                                  neden="Görev sürerken anahtar silinemez." if self.istek else "Başka bir model deneniyor.")
+            if secme:
+                self.seciliyor = True
         threading.Thread(target=self._model_yaz, args=(g, k_istek, secme), daemon=True).start()
 
     def _model_yaz(self, g, k_istek, secme):
@@ -234,16 +268,18 @@ class Kopru(Sessiz):
         try:
             if g["tur"] == "model_listesi":
                 y = dict(tur="model_listesi", saglayici=ad, modeller=saglayici.modeller(ad, adres, anahtar and saglayici.anahtar_temizle(anahtar)))
-            elif secme:
-                s = deneme.sec(ad, g.get("model"), adres, g.get("saklamasin") is not False, g.get("yedek") is not False, anahtar)
-                if not s.bulut:
-                    _model_baslat()  # açıksa hemen döner
-                y = dict(tur="model_secildi", secim=_secim_verisi(s))
             else:
-                if g["tur"] == "model_anahtar_sil" and ad in saglayici.HAZIR:
-                    s = saglayici.secim()
-                    saglayici.anahtar_sil(s.anahtar_adi if ad == s.saglayici else ad)
-                y = dict(tur="model_ayar", **_model_ayari())
+                with self.model_kilit:
+                    if secme:
+                        s = deneme.sec(ad, g.get("model"), adres, g.get("saklamasin") is not False, g.get("yedek") is not False, anahtar)
+                        if not s.bulut:
+                            _model_baslat()  # açıksa hemen döner
+                        y = dict(tur="model_secildi", secim=_secim_verisi(s))
+                    else:
+                        if g["tur"] == "model_anahtar_sil" and ad in saglayici.HAZIR:
+                            s = saglayici.secim()
+                            saglayici.anahtar_sil(s.anahtar_adi if ad == s.saglayici else ad)
+                        y = dict(tur="model_ayar", **_model_ayari())
         except (Exception, SystemExit) as e:
             bilinen = isinstance(e, (LLMHatasi, ValueError)) and str(e)
             if not bilinen:
@@ -251,39 +287,48 @@ class Kopru(Sessiz):
             y = dict(tur="hata", kod="model_secilemedi" if secme else "model_hatasi", neden=bilinen or "Beklenmeyen bir hata oldu.")
         finally:
             if secme:
-                self.seciliyor = False
+                with self.bekle:
+                    self.seciliyor = False
         self.yayin(istek=k_istek, **y)
 
     _YAN_KANAL = {"ses": _ses, "bugun": _bugun, "model_ayar": _model, "model_listesi": _model, "model_sec": _model, "model_anahtar_sil": _model}
 
     def al(self, g):
+        tur = g.get("tur")
+        k_istek = _kimlik(g)
+        yap = None
+        hafiza = None
+        sorgu = ""
+        gecmis_mi = False
         with self.bekle:
-            tur = g.get("tur")
-            k_istek = _kimlik(g)
             yan = self._YAN_KANAL.get(tur) if isinstance(tur, str) else None
             if yan:
                 yan(self, g, k_istek)
                 return
-            if tur == "onay" and self.soru and g.get("istek") == self.istek and g.get("soru") == self.soru and self.karar is None:
-                self.karar = g.get("kabul") is True
-                self.bekle.notify_all()
-            elif tur == "iptal" and self.istek and g.get("istek") == self.istek:
-                self.durdur()
-            elif self.istek:
+            if tur == "onay":
+                if self.soru and g.get("istek") == self.istek and g.get("soru") == self.soru and self.karar is None:
+                    self.karar = g.get("kabul") is True
+                    self.bekle.notify_all()
+                return
+            if tur == "iptal":
+                if self.istek and g.get("istek") == self.istek:
+                    self.durdur()
+                return
+            if self.istek:
                 self.yayin("hata", istek=k_istek or self.istek, kod="mesgul_veya_gecersiz_kimlik")
+            elif tur == "sohbet" and self.seciliyor:
+                self.yayin("hata", istek=k_istek or uuid.uuid4().hex, kod="model_seciliyor",
+                           neden="Model değiştirilirken görev başlatılamaz.")
             elif tur == "sohbet" and isinstance(g.get("metin"), str) and g["metin"].strip() and len(g["metin"]) <= 16000:
                 self.istek = k_istek or uuid.uuid4().hex
                 self.iptal = threading.Event()
                 self.yayin("basladi")
-                self.isci = threading.Thread(target=self._calis, args=(g["metin"],))
+                self.isci = threading.Thread(target=self._calis, args=(g["metin"], self.istek), daemon=True)
                 self.isci.start()
             elif tur == "hafiza" and isinstance(g.get("sorgu"), str) and g["sorgu"].strip():
-                ham = self.ajan.hafiza.ara(g["sorgu"][:400], k=12, gecmis=bool(g.get("gecmis")))
-                temiz_liste = [
-                    {k: item.get(k) for k in ("konu", "kategori", "bilgi", "tarih", "gecerli")}
-                    for item in ham
-                ]
-                self.yayin("hafiza", istek=k_istek, veriler=temiz_liste)
+                sorgu, gecmis_mi = g["sorgu"][:400], bool(g.get("gecmis"))
+                hafiza = self.ajan.hafiza
+                yap = "hafiza"
             elif tur == "hafiza_unut" and isinstance(g.get("konu"), str) and isinstance(g.get("bilgi"), str):
                 r = self.ajan.hafiza.unut(g["konu"][:80], g["bilgi"][:400])
                 self.yayin("hafiza_sonuc", istek=k_istek, islem="unut",
@@ -294,7 +339,7 @@ class Kopru(Sessiz):
                 self.yayin("hafiza_sonuc", istek=k_istek, islem="guncelle",
                            **{k: r.get(k) for k in ("durum", "dogrulandi", "konu", "kategori", "bilgi", "gecmise_alinan", "neden", "hata") if k in r})
             elif tur == "gecmis":
-                self.yayin("gecmis", istek=k_istek, veriler=self.ajan.gecmis[-12:],
+                self.yayin("gecmis", istek=k_istek, veriler=self.ajan.gecmis[-24:],
                            ozel=bool(getattr(self.ajan, "ozel_gecmis", False)))
             elif tur == "gecmis_yukle":
                 turlar = g.get("turlar")
@@ -314,7 +359,7 @@ class Kopru(Sessiz):
                 self.ajan.ozel_gecmis = False
                 self.yayin("yeni", istek=k_istek)
             elif tur == "sistem_durumu":
-                self.yayin("sistem_durumu", istek=k_istek, **_sistem_durumu())
+                yap = "sistem_durumu"
             elif tur == "model_baslat":
                 try:
                     _model_baslat()
@@ -323,6 +368,15 @@ class Kopru(Sessiz):
                     self.yayin("hata", istek=k_istek, kod="model_baslatilamadi")
             else:
                 self.yayin("hata", istek=k_istek, kod="gecersiz")
+        if yap == "hafiza":
+            ham = hafiza.ara(sorgu, k=12, gecmis=gecmis_mi)
+            temiz_liste = [
+                {k: item.get(k) for k in ("konu", "kategori", "bilgi", "tarih", "gecerli")}
+                for item in ham
+            ]
+            self.yayin("hafiza", istek=k_istek, veriler=temiz_liste)
+        elif yap == "sistem_durumu":
+            self.yayin("sistem_durumu", istek=k_istek, **_sistem_durumu())
 
     def durdur(self):
         with self.bekle:
@@ -373,15 +427,23 @@ def baslat():
     k = Kopru(cikis)
     bosta_bekcisi()
     try:
-        for satir in giris:
-            if len(satir) > _MAX_SATIR:
-                k.yayin("hata", kod="cok_uzun")
+        while True:
+            satir = giris.readline(_MAX_GECMIS_SATIR + 1)
+            if not satir:
+                break
+            if len(satir) > _MAX_GECMIS_SATIR or (not satir.endswith("\n") and len(satir) == _MAX_GECMIS_SATIR + 1):
+                while satir and not satir.endswith("\n"):
+                    satir = giris.readline(_MAX_GECMIS_SATIR + 1)
+                k.yayin("hata", istek=uuid.uuid4().hex, kod="cok_uzun")
                 continue
             try:
                 g = json.loads(satir)
+                if len(satir) > _MAX_SATIR and not (isinstance(g, dict) and g.get("tur") == "gecmis_yukle"):
+                    k.yayin("hata", istek=uuid.uuid4().hex, kod="cok_uzun")
+                    continue
                 k.al(g if isinstance(g, dict) else {})
             except (TypeError, ValueError):
-                k.yayin("hata", kod="gecersiz_json")
+                k.yayin("hata", istek=uuid.uuid4().hex, kod="cok_uzun" if len(satir) > _MAX_SATIR else "gecersiz_json")
     finally:
         k.durdur()
         if k.isci:
