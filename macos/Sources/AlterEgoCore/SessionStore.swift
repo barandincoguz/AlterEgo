@@ -698,7 +698,7 @@ public final class SessionStore {
                 turns[idx].status = .waitingApproval
             }
 
-        case .sonuc(let istek, _, let durum, let yanit, let kanit, let sure, let ekranSonucu, let hassas):
+        case .sonuc(let istek, let gorev, let durum, let yanit, let kanit, let sure, let ekranSonucu, let hassas):
             guard !closedRequestIDs.contains(istek) else { return }
             closedRequestIDs.insert(istek)
 
@@ -734,6 +734,7 @@ public final class SessionStore {
                 turns[idx].finalResponse = yanit
                 turns[idx].status = resolvedOutcome
                 turns[idx].rawDurum = durum
+                turns[idx].gorev = gorev
                 turns[idx].kanit = kanit
                 turns[idx].durationSeconds = sure
                 // Close any lingering running tool steps cleanly on terminal outcome.

@@ -18,7 +18,7 @@ struct ChatPaneView: View {
                         emptySessionView
                     } else {
                         ForEach(store.turns) { turn in
-                            ConversationTurnView(turn: turn)
+                            ConversationTurnView(turn: turn, monitoring: store.systemHealth?.monitoring)
                                 .id(turn.id)
                         }
                     }
@@ -190,6 +190,7 @@ struct ChatPaneView: View {
 
 struct ConversationTurnView: View {
     let turn: ConversationTurn
+    var monitoring: MonitoringLinks?
 
     @Environment(\.colorSchemeContrast) private var contrast
 
@@ -233,6 +234,13 @@ struct ConversationTurnView: View {
                             .foregroundStyle(Color.secondary)
                     }
                     Spacer()
+                    if [.unverified, .ambiguous, .stopped, .error].contains(turn.status),
+                       let url = monitoring?.trace(turn.gorev) {
+                        Link("Hata izini aç", destination: url)
+                            .font(.caption)
+                            .help("Görevin adım adım izini izleme panelinde açar")
+                            .accessibilityIdentifier("turn-trace-link")
+                    }
                 }
 
                 if !turn.toolSteps.isEmpty {

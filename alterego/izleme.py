@@ -13,6 +13,10 @@ from . import ayar
 
 UC = os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT") or f"http://127.0.0.1:{os.environ.get('ALTEREGO_OTLP_PORT', '18318')}"
 PANO = f"http://127.0.0.1:{os.environ.get('ALTEREGO_GRAFANA_PORT', '18300')}"
+# Uygulamadaki "Hata izini aç" bağlantısı: görev kimliği = iz kimliği.
+IZ_ADRESI = PANO + ("/explore?schemaVersion=1&panes=%7B%22a%22:%7B%22datasource%22:%22tempo%22,%22queries%22:%5B%7B%22refId%22:%22A%22,"
+                    "%22datasource%22:%7B%22type%22:%22tempo%22,%22uid%22:%22tempo%22%7D,%22queryType%22:%22traceql%22,"
+                    "%22query%22:%22{gorev}%22%7D%5D%7D%7D")
 SAKLA_GUN = 30
 GOREV = contextvars.ContextVar("alterego_gorev", default=None)
 TURLER = {"ic": SpanKind.INTERNAL, "istemci": SpanKind.CLIENT, "sunucu": SpanKind.SERVER}

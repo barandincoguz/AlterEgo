@@ -191,6 +191,14 @@ struct WorkspaceView: View {
                     statusRow(label: "Freefall", value: !health.freefall ? "Derlenmemiş" : izinEksik ? "İzin gerekli" : "Hazır",
                               ok: health.freefall && !izinEksik)
                     statusRow(label: "Google", value: health.google.labelTR, ok: health.google != .kapali)
+                    if let izleme = health.monitoring {
+                        Link(destination: izleme.panel) {
+                            statusRow(label: "İzleme", value: "Paneli aç", ok: true)
+                        }
+                        .buttonStyle(.plain)
+                        .help("Hatalar, süreler ve token kullanımı (tarayıcıda açılır)")
+                        .accessibilityIdentifier("sidebar-monitoring-link")
+                    }
                 }
             }
 

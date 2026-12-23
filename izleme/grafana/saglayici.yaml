@@ -3,6 +3,7 @@ providers:
   - name: AlterEgo
     type: file
     allowUiUpdates: true
+    updateIntervalSeconds: 15
     options:
       path: /panolar
       foldersFromFilesStructure: false

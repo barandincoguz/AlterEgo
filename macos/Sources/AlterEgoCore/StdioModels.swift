@@ -284,6 +284,25 @@ public struct MacPermissions: Sendable, Equatable {
     public var missing: [Kind] { Kind.allCases.filter { granted[$0] == false } }
 }
 
+/// Yerel izleme panosunun adresleri. Yığın kapalıysa sunucu göndermez, bağlantılar gösterilmez.
+public struct MonitoringLinks: Sendable, Equatable {
+    public let panel: URL
+    private let traceTemplate: String
+
+    public init?(json: Any?) {
+        guard let o = json as? [String: Any], let pano = o["pano"] as? String, let url = URL(string: pano),
+              url.host == "127.0.0.1", let iz = o["iz"] as? String, iz.hasPrefix("http://127.0.0.1:") else { return nil }
+        panel = url
+        traceTemplate = iz
+    }
+
+    /// Görev kimliği iz kimliğiyle aynıdır (32 onaltılık hane).
+    public func trace(_ gorev: String?) -> URL? {
+        guard let gorev, gorev.count == 32, gorev.allSatisfy(\.isHexDigit) else { return nil }
+        return URL(string: traceTemplate.replacingOccurrences(of: "{gorev}", with: gorev))
+    }
+}
+
 public struct SystemHealthStatus: Sendable, Equatable {
     public let omlx: Bool
     public let omlxSurec: Bool
@@ -293,9 +312,11 @@ public struct SystemHealthStatus: Sendable, Equatable {
     public let whisper: Bool
     public let google: GoogleConnectionMode
     public let permissions: MacPermissions?
+    public let monitoring: MonitoringLinks?
 
     public init(omlx: Bool, model: String, freefall: Bool, ocr: Bool, whisper: Bool, google: GoogleConnectionMode,
-                omlxSurec: Bool = false, permissions: MacPermissions? = nil) {
+                omlxSurec: Bool = false, permissions: MacPermissions? = nil, monitoring: MonitoringLinks? = nil) {
+        self.monitoring = monitoring
         self.permissions = permissions
         self.omlx = omlx
         self.omlxSurec = omlxSurec
@@ -559,6 +580,7 @@ public struct ConversationTurn: Sendable, Equatable, Identifiable {
     public var finalResponse: String
     public var status: TaskOutcomeStatus
     public var rawDurum: String?
+    public var gorev: String?  // iz kimliği
     public var kanit: String?
     public var durationSeconds: Double?
     public var currentStepNumber: Int?

@@ -330,6 +330,10 @@ struct AlterEgoApp: App {
                     }
                 }
                 .keyboardShortcut("r", modifiers: .command)
+
+                if let izleme = store.systemHealth?.monitoring {
+                    Link("İzleme Panelini Aç", destination: izleme.panel)
+                }
             }
         }
 

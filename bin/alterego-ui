@@ -50,7 +50,7 @@ done
 UID_NO="$(id -u)"
 KURULU="$HOME/Applications/AlterEgo.app"
 LA="$HOME/Library/LaunchAgents"
-ETIKETLER="tr.alterego.model tr.alterego.ui"
+ETIKETLER="tr.alterego.model tr.alterego.izleme tr.alterego.ui"
 
 ajanlari_kaldir() {
   for e in $ETIKETLER; do
@@ -89,6 +89,7 @@ import plistlib, sys
 kok, app, la = sys.argv[1:4]
 plistler = {
     "tr.alterego.model": [f"{kok}/bin/alterego", "model", "baslat"],
+    "tr.alterego.izleme": [f"{kok}/bin/alterego", "izleme", "baslat"],
     "tr.alterego.ui": ["/usr/bin/open", "-g", "-a", app, "--args", "--arkaplan"],
 }
 for etiket, args in plistler.items():

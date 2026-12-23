@@ -64,6 +64,17 @@ struct CodecTests {
         #expect(MacPermissions.Kind.accessibility.settingsURL.hasSuffix("?Privacy_Accessibility"))
     }
 
+    @Test("İzleme bağlantıları: yalnız yerel adres, yalnız geçerli iz kimliği")
+    func monitoringLinksDecode() {
+        let id = String(repeating: "a1", count: 16)
+        let m = MonitoringLinks(json: ["pano": "http://127.0.0.1:18300/d/alterego", "iz": "http://127.0.0.1:18300/explore?q=%22{gorev}%22"])
+        #expect(m?.trace(id)?.absoluteString == "http://127.0.0.1:18300/explore?q=%22\(id)%22")
+        #expect(m?.trace("kisa") == nil)
+        #expect(m?.trace(nil) == nil)
+        #expect(MonitoringLinks(json: ["pano": "http://evil.example/", "iz": "http://evil.example/{gorev}"]) == nil)
+        #expect(MonitoringLinks(json: NSNull()) == nil)
+    }
+
     @Test("Handles split multibyte Turkish UTF-8 chunks and malformed lines without crashing")
     func framerHandlesSplitUTF8AndMalformedLines() {
         var buffer = JSONLLineBuffer(maxLineBytes: 256)

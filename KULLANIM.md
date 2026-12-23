@@ -9,9 +9,10 @@ dış sitelere ve seçilen arama sağlayıcılarına sorgu gönderir. Google ara
 Menü çubuğunda **AlterEgo** uygulaması çalışır (macOS 26+, yalnız Command Line Tools ile derlenir).
 Aynı `alterego stdio` oturumunu kullanır, ikinci bir model veya servis başlatmaz.
 
-**Kurulum:** `bin/alterego-ui --kur` uygulamayı derler, `~/Applications/AlterEgo.app` olarak kurar ve iki LaunchAgent
-ekler: `tr.alterego.model` (modeli oturum açılışında başlatır) ve `tr.alterego.ui` (uygulamayı arka planda başlatır).
-`bin/alterego-ui --kaldir` ikisini kaldırır, çalışan uygulamayı kapatır ve `~/Applications/AlterEgo.app`'i Finder ile Çöp Sepeti'ne taşır
+**Kurulum:** `bin/alterego-ui --kur` uygulamayı derler, `~/Applications/AlterEgo.app` olarak kurar ve üç LaunchAgent
+ekler: `tr.alterego.model` (model), `tr.alterego.izleme` (izleme yığını) ve `tr.alterego.ui` (uygulama, arka planda).
+Uygulama bu Mac'e özgü sabit bir yerel imzayla imzalanır (`macos/scripts/imza.sh`); böylece macOS izinleri yeniden derlemede düşmez.
+`bin/alterego-ui --kaldir` üçünü kaldırır, çalışan uygulamayı kapatır ve `~/Applications/AlterEgo.app`'i Finder ile Çöp Sepeti'ne taşır
 (`rm` kullanmaz). `~/.alterego` verisine dokunmaz. Tek kopya çalışır: `alterego-ui` kuruluysa kurulu kopyayı açar.
 Yalnız derlemek için `bin/alterego-ui --derle`, ana pencereyi açmak için `alterego-ui`.
 
@@ -44,8 +45,9 @@ Yalnız derlemek için `bin/alterego-ui --derle`, ana pencereyi açmak için `al
 **Kısayollar:** `⌘N` yeni sohbet, `⌘.` görevi durdur, `⌘1` Bugün, `⌘2` Sohbet, `⌘3` Hafıza, `⌘R` bağlantıyı yenile,
 `⇧Return`/`⌥Return` yeni satır.
 
-**İzinler ve günlük:** uygulama Tam Disk Erişimi, Erişilebilirlik veya Ekran Kaydı istemez, ekranı backend'in
-Freefall kapısı sürer. Mikrofon bas-konuş için gerekir. `OSLog`'a kullanıcı metni, yanıt, belirteç veya ekran içeriği yazılmaz.
+**İzinler ve günlük:** ekrandaki işler için AlterEgo'ya **Ekran ve Sistem Ses Kaydı** ile **Erişilebilirlik** izni gerekir.
+Eksikse ana pencerede kart çıkar: `İzin Ver` ilgili ayar sayfasını açar, sonra `Yeniden Başlat`. Terminalden çalışan `alterego`
+terminal uygulamasının iznini kullanır. Tam Disk Erişimi istenmez. Mikrofon bas-konuş için gerekir. `OSLog`'a kullanıcı metni, yanıt, belirteç veya ekran içeriği yazılmaz.
 Onaylar (özellikle Gmail/Takvim yazmaları) eksiksiz gösterilir, otomatik onaylanmaz.
 Görünüm: yoğun okuma yüzeyleri opak, cam efekti yalnız sistem katmanlarında ve yüzen girişte. Saydamlığı azalt, artan kontrast
 ve hareketi azalt ayarlarına uyar. Durumlar renkle birlikte simge ve metinle gösterilir.
@@ -56,7 +58,7 @@ ve hareketi azalt ayarlarına uyar. Durumlar renkle birlikte simge ve metinle g�
   Model ağırlıkları, oMLX, Whisper ve bas-konuş kaydedicisi `runtime/` altındadır (git dışı); yerel anahtar `runtime/private/client`.
 - *Hizmet kontrolü:* `alterego durum` otomatik başlatmayı da gösterir. Eksikse `bin/alterego-ui --kur`.
 - *Derleme:* `xcodebuild` gerekmez, Swift 6.3+ ve macOS 26 SDK yeterli. Testler `macos/scripts/test.sh`.
-- Arka planda yalnız iki servis çalışır (model ve uygulama). Günlük: `~/.alterego/ui-backend.log`.
+- Arka planda model, uygulama ve izleme yığını çalışır. Günlük: `~/.alterego/ui-backend.log`.
 
 **`alterego stdio` protokolü (kendi arayüzünü yazmak için):** UTF-8, satır başına bir JSON, port açılmaz, aynı anda tek etkin iş.
 ```json
@@ -90,7 +92,7 @@ Girdi satırı en çok 64 KB. Geçmiş son 12 mesajı döndürür. Diğer türle
   Eşleşme olmazsa sonraki adım durur. Görünen değer diske yazıldığını kanıtlamaz.
   “Kaydetme” koşulunda otomatik kaydı önlemek için ekran değişikliği başlatılmaz.
   `ayar.json` içindeki `"bilgisayar_arkaplan": true` seçeneği eski arka plan moduna geçirir.
-  Hedef uygulamasız genel ekran yakalama ayrı onay ister. Özel Freefall akışı tek uygulama ister.
+  Uygulama adı söylenmezse görev metninden, az önce açılan sayfadan ya da öndeki uygulamadan bulunur. Hiçbiri yoksa tam ekran için sorulur.
 - Bas-konuş `runtime/bin/ptt` kaydedicisini ve Terminal mikrofon iznini kullanır. En fazla 60 saniye
   basılı tut. Kayıt geçici dizinde işlenir. Bu komut ses dosyasının yanına metin yazmaz.
 - **Ctrl-C** çalışan görevi durdurur (ekran kontrolü dahil). Ekran sürülürken **fareye/klavyeye dokunman** kontrolü
@@ -190,6 +192,24 @@ Hassas bilgi filtresi kusursuz değildir. Parolaları ve anahtarları komuta yaz
 Oturum geçmişi, görev kaydı ve kalıcı tercihler ayrıdır. Yeni oturumda yöntem adını kullanabilir
 veya önceki işi tarif edebilirsin. Öğrenme her görevde yapılmaz. Yöntem ve tercihler eylem izni vermez.
 Yerel arayüz bağlantısı için Arayüz bölümündeki `alterego stdio` protokolüne bak.
+
+## İzleme (hata, süre, token)
+
+Kenar çubuğunda **İzleme → Paneli aç** (ya da `alterego izleme ac`): Grafana panosu, `http://127.0.0.1:18300`.
+Sorunlu bir yanıtın yanındaki **Hata izini aç**, o görevin adım adım izini gösterir.
+
+| Soru | Nerede |
+|---|---|
+| Hata nerede? | "Sorunlu görevler" ve "Araç hataları": neden, kod satırı, İz bağlantısı |
+| Zaman nereye gidiyor? | İz görünümü (model çağrısı, araç, Freefall turu/eylemi) ve "Zaman nereye gidiyor?" |
+| Kaç token? | Girdi, üretilen, önbellekten gelen; ajan / Freefall / yan sorular ayrı |
+| Model sağlıklı mı? | Bellek, kuyruk, ilk token gecikmesi, üretim hızı |
+
+- `alterego izleme baslat | durdur | durum | ac | hatalar`. `hatalar` son iki günün hatalarını terminale yazar, Docker gerekmez.
+- Yapı: OpenTelemetry → OTLP → OrbStack'te `grafana/otel-lgtm` (Loki günlük, Tempo iz, Prometheus ölçü, Grafana). Tanım `izleme/` altında.
+- Yalnız bu Mac'ten erişilir. İstek ve yanıt metni, araç argümanları, ekrana yazılanlar ve ekran görüntüsü kaydedilmez.
+  Hata metinleri maskelenir. Günlükler 30 gün, ölçüler 90 gün saklanır. Aynı olaylar `~/.alterego/iz/*.jsonl` içinde de durur.
+- OrbStack ile yaklaşık 1,1 GB bellek kullanır. Geçici kapatma: `alterego izleme durdur`. Hiç kaydetme: `~/.alterego/ayar.json` → `"izleme": false`.
 
 ## Testler
 - `bin/gece-testi [tur]`: birim testleri + 43 uçtan uca senaryo (gerçek yerel model, sentetik veri, tüm onaylar

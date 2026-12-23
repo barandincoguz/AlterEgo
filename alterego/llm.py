@@ -1,5 +1,5 @@
 """oMLX (OpenAI uyumlu) istemcisi: akış, araç çağrıları, profil (hızlı/genel/derin), iptal."""
-import asyncio, json, threading, time
+import asyncio, json, re, threading, time
 import httpx
 from . import ayar, izleme
 
@@ -8,6 +8,9 @@ PROFILLER = ("hizli", "genel", "derin")
 
 class Iptal(Exception):
     pass
+
+
+BELLEK_REDDI = re.compile(r"memory guard|prefill_memory", re.I)
 
 
 class LLMHatasi(Exception):
@@ -65,7 +68,7 @@ class LLM:
         if araclar:
             veri["tools"] = araclar
         t0 = time.monotonic()
-        for deneme in range(2):
+        for deneme in range(3):
             icerik, cagrilar, kullanim, bitis, tamam, bozuk = [], {}, {}, None, False, 0
             if olay.is_set():
                 raise Iptal()
@@ -117,6 +120,15 @@ class LLM:
                 if not tamam and bitis is None:
                     raise LLMHatasi("model yanıtı yarıda kesildi (akış bitiş işareti gelmedi)")
                 break
+            except LLMHatasi as e:
+                # Bellek koruması istemi işlemeden reddeder: hiçbir şey üretilmedi, tavan da saniyede bir yeniden hesaplanır.
+                if not BELLEK_REDDI.search(str(e)) or icerik or cagrilar:
+                    raise
+                if deneme < 2:
+                    izleme.olay("bellek_reddi", "uyari", deneme=deneme + 1)
+                    await asyncio.sleep(2)
+                    continue
+                raise LLMHatasi("Mac'in boş belleği modele yetmedi. Ağır uygulamaları ya da sekmeleri kapatıp yeniden dene.") from e
             except (httpx.TransportError, httpx.StreamError) as e:
                 if olay.is_set():
                     raise Iptal() from None

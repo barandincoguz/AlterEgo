@@ -1,9 +1,12 @@
 """İzleme yığınının yönetimi (OrbStack + Docker Compose) ve terminalden hata dökümü."""
-import datetime as dt, json, shutil, subprocess, time
+import datetime as dt, json, os, shutil, subprocess, time
 from . import ayar, izleme
 from .baglam import AracHatasi
 
 COMPOSE = ayar.ROOT / "izleme/compose.yaml"
+# Oturum açılışında launchd kısa bir PATH verir; docker/orb orada görünmez.
+os.environ["PATH"] = os.pathsep.join([os.environ.get("PATH", ""), "/usr/local/bin", "/opt/homebrew/bin",
+                                      str(ayar.HOME / ".orbstack/bin"), "/Applications/OrbStack.app/Contents/MacOS/xbin"])
 
 
 def _calistir(*args, sure=60):

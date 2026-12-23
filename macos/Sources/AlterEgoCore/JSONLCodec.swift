@@ -245,7 +245,8 @@ public enum StdioDecoder {
                     whisper: whisper,
                     google: google,
                     omlxSurec: (object["omlx_surec"] as? Bool) ?? false,
-                    permissions: MacPermissions(json: object["izinler"])
+                    permissions: MacPermissions(json: object["izinler"]),
+                    monitoring: MonitoringLinks(json: object["izleme"])
                 )
             ))
 

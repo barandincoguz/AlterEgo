@@ -140,7 +140,7 @@
   },
   {
    "type": "stat",
-   "title": "Görev süresi (ortanca)",
+   "title": "Süre · ortanca",
    "description": "",
    "datasource": {
     "type": "loki",
@@ -189,7 +189,7 @@
   },
   {
    "type": "stat",
-   "title": "Görev süresi (p95)",
+   "title": "Süre · p95",
    "description": "",
    "datasource": {
     "type": "loki",
@@ -336,7 +336,7 @@
   },
   {
    "type": "stat",
-   "title": "Önbellek isabeti",
+   "title": "Önbellek",
    "description": "Yeniden hesaplanmayan girdi token oranı. Düşükse yanıtlar yavaşlar.",
    "datasource": {
     "type": "loki",
@@ -524,7 +524,7 @@
      "options": {
       "source": "labels",
       "format": "json",
-      "replace": false,
+      "replace": true,
       "keepTime": true
      }
     },
@@ -612,12 +612,84 @@
      {
       "matcher": {
        "id": "byName",
-       "options": "Neden"
+       "options": "Durum"
       },
       "properties": [
        {
         "id": "custom.width",
-        "value": 520
+        "value": 115
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "Süre (sn)"
+      },
+      "properties": [
+       {
+        "id": "custom.width",
+        "value": 90
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "Olay"
+      },
+      "properties": [
+       {
+        "id": "custom.width",
+        "value": 110
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "Araç"
+      },
+      "properties": [
+       {
+        "id": "custom.width",
+        "value": 130
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "Ekran sonucu"
+      },
+      "properties": [
+       {
+        "id": "custom.width",
+        "value": 140
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "Tür"
+      },
+      "properties": [
+       {
+        "id": "custom.width",
+        "value": 130
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "Kod yeri"
+      },
+      "properties": [
+       {
+        "id": "custom.width",
+        "value": 200
        }
       ]
      }
@@ -641,7 +713,7 @@
       "uid": "loki"
      },
      "legendFormat": "{{ad}}",
-     "expr": "sum by (ad) (count_over_time({service_name=\"alterego\"} | deployment_environment_name=~\"$ortam\" | olay=\"arac\" | ok=\"False\" [$__range]))",
+     "expr": "sum by (ad) (count_over_time({service_name=\"alterego\"} | deployment_environment_name=~\"$ortam\" | olay=\"arac\" | ok=\"false\" [$__range]))",
      "queryType": "instant"
     }
    ],
@@ -655,14 +727,16 @@
     "orientation": "horizontal",
     "displayMode": "gradient",
     "reduceOptions": {
-     "calcs": [
-      "lastNotNull"
-     ]
+     "values": true,
+     "calcs": [],
+     "fields": "/^Value/",
+     "limit": 25
     }
    },
    "transformations": [],
    "fieldConfig": {
     "defaults": {
+     "min": 0,
      "color": {
       "mode": "fixed",
       "fixedColor": "red"
@@ -710,7 +784,7 @@
      "options": {
       "source": "labels",
       "format": "json",
-      "replace": false,
+      "replace": true,
       "keepTime": true
      }
     },
@@ -807,12 +881,84 @@
      {
       "matcher": {
        "id": "byName",
-       "options": "Neden"
+       "options": "Durum"
       },
       "properties": [
        {
         "id": "custom.width",
-        "value": 520
+        "value": 115
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "Süre (sn)"
+      },
+      "properties": [
+       {
+        "id": "custom.width",
+        "value": 90
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "Olay"
+      },
+      "properties": [
+       {
+        "id": "custom.width",
+        "value": 110
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "Araç"
+      },
+      "properties": [
+       {
+        "id": "custom.width",
+        "value": 130
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "Ekran sonucu"
+      },
+      "properties": [
+       {
+        "id": "custom.width",
+        "value": 140
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "Tür"
+      },
+      "properties": [
+       {
+        "id": "custom.width",
+        "value": 130
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "Kod yeri"
+      },
+      "properties": [
+       {
+        "id": "custom.width",
+        "value": 200
        }
       ]
      }
@@ -1222,9 +1368,10 @@
      ]
     },
     "reduceOptions": {
-     "calcs": [
-      "lastNotNull"
-     ]
+     "values": true,
+     "calcs": [],
+     "fields": "/^Value/",
+     "limit": 25
     }
    },
    "transformations": [],
@@ -1279,14 +1426,16 @@
     "orientation": "horizontal",
     "displayMode": "gradient",
     "reduceOptions": {
-     "calcs": [
-      "lastNotNull"
-     ]
+     "values": true,
+     "calcs": [],
+     "fields": "/^Value/",
+     "limit": 25
     }
    },
    "transformations": [],
    "fieldConfig": {
     "defaults": {
+     "min": 0,
      "color": {
       "mode": "fixed",
       "fixedColor": "blue"
@@ -1326,15 +1475,17 @@
     "orientation": "horizontal",
     "displayMode": "gradient",
     "reduceOptions": {
-     "calcs": [
-      "lastNotNull"
-     ]
+     "values": true,
+     "calcs": [],
+     "fields": "/^Value/",
+     "limit": 25
     }
    },
    "transformations": [],
    "fieldConfig": {
     "defaults": {
      "unit": "s",
+     "min": 0,
      "color": {
       "mode": "fixed",
       "fixedColor": "purple"
@@ -1380,9 +1531,10 @@
      ]
     },
     "reduceOptions": {
-     "calcs": [
-      "lastNotNull"
-     ]
+     "values": true,
+     "calcs": [],
+     "fields": "/^Value/",
+     "limit": 25
     }
    },
    "transformations": [],
@@ -1432,6 +1584,7 @@
    "fieldConfig": {
     "defaults": {
      "unit": "s",
+     "min": 0,
      "color": {
       "mode": "fixed",
       "fixedColor": "purple"

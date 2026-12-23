@@ -87,7 +87,10 @@ def yapilandir(mtp=True):
                             gpu_keep_warm_interval=0, auto_start_on_launch=False),
                 model=dict(model_dirs=[str(MODELLER)], model_fallback=False, single_model_mode=True),
                 scheduler=dict(max_concurrent_requests=1),
-                cache=dict(enabled=True, hot_cache_only=True, hot_cache_max_size="2GB", hot_cache_write_through=False),
+                cache=dict(enabled=True, hot_cache_only=True, hot_cache_max_size="1GB", hot_cache_write_through=False),
+                # "balanced" 48 GB'lık Mac'te modelden sonra istek başına birkaç yüz MB bırakıyor ve Chrome büyüyünce
+                # istekleri reddediyordu. "aggressive" işletim sistemine ~1,5 GB ayırır; Metal sınırı aynen geçerli.
+                memory=dict(prefill_memory_guard=True, memory_guard_tier="aggressive"),
                 auth=auth, logging=dict(save_to_disk=False), usage=dict(usage_history=False), mcp=dict(expose_tools=False),
                 sampling=dict(max_context_window=BAGLAM, max_tokens=4096),
                 integrations=dict(transformers_engine_enabled=False, markitdown_enabled=False))

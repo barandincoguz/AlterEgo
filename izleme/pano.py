@@ -1,6 +1,6 @@
 """Grafana panosunu üretir: python3 izleme/pano.py → izleme/grafana/alterego.json
 Sayımlar ve token toplamları Loki'deki olaylardan gelir (düşük hacimde birebir doğru); bellek ve kuyruk Prometheus'tan,
-adım süreleri Tempo izlerinden."""
+adım süreleri Tempo izlerinden. Değişiklikten sonra: docker compose -f izleme/compose.yaml restart"""
 import json
 from pathlib import Path
 
@@ -49,12 +49,18 @@ def panel(tur, baslik, x, w, h, sorgular, kaynak=LOKI, birim=None, renk=None, ac
                     t["format"] = "table"
         hedef.append(t)
     v = {"unit": birim} if birim else {}
+    if tur == "bargauge":
+        v["min"] = 0
     if renk:
         v["color"] = {"mode": "fixed", "fixedColor": renk}
     v.update((fc or {}).get("defaults", {}))
     paneller.append({"type": tur, "title": baslik, "description": aciklama, "datasource": kaynak, "targets": hedef,
                      "gridPos": {"x": x, "y": y, "w": w, "h": h}, "options": ek or {}, "transformations": donustur or [],
                      "fieldConfig": {"defaults": v, "overrides": (fc or {}).get("overrides", [])}})
+
+
+# Loki'nin anlık sorgusu tek tablo döndürür (Time, etiket, değer): her satır ayrı çubuk/dilim olsun.
+SATIRLAR = {"values": True, "calcs": [], "fields": "/^Value/", "limit": 25}
 
 
 def stat(baslik, x, w, q, birim=None, renk=MAVI, aciklama="", kaynak=LOKI, fc=None):
@@ -76,7 +82,7 @@ IZ_BAG = {"title": "İzi aç", "url": '/explore?schemaVersion=1&panes=%7B%22a%22
 def kayit_tablosu(baslik, x, w, h, ifade, alanlar, aciklama=""):
     """Loki satırlarını seçili alanlardan oluşan tabloya çevirir; görev sütunu Tempo izine bağlanır."""
     panel("table", baslik, x, w, h, [ifade], LOKI, aciklama=aciklama, donustur=[
-        {"id": "extractFields", "options": {"source": "labels", "format": "json", "replace": False, "keepTime": True}},
+        {"id": "extractFields", "options": {"source": "labels", "format": "json", "replace": True, "keepTime": True}},
         {"id": "organize", "options": {
             "excludeByName": {k: True for k in ("labels", "Line", "tsNs", "id", "labelTypes")},
             "includeByName": {k: True for k in ("Time", *alanlar)},
@@ -86,7 +92,8 @@ def kayit_tablosu(baslik, x, w, h, ifade, alanlar, aciklama=""):
         fc={"overrides": [
             {"matcher": {"id": "byName", "options": "İz"}, "properties": [{"id": "links", "value": [IZ_BAG]}, {"id": "custom.width", "value": 110}]},
             {"matcher": {"id": "byName", "options": "Zaman"}, "properties": [{"id": "custom.width", "value": 165}]},
-            {"matcher": {"id": "byName", "options": "Neden"}, "properties": [{"id": "custom.width", "value": 520}]}]},
+            *({"matcher": {"id": "byName", "options": a}, "properties": [{"id": "custom.width", "value": g}]}
+              for a, g in (("Durum", 115), ("Süre (sn)", 90), ("Olay", 110), ("Araç", 130), ("Ekran sonucu", 140), ("Tür", 130), ("Kod yeri", 200)))]},
         ek={"cellHeight": "sm", "footer": {"show": False}})
 
 
@@ -97,11 +104,11 @@ satir("Özet (seçili zaman aralığı)")
 stat("Görev", 0, 3, say("bitti"))
 stat("Başarı", 3, 3, f'100 * {say("bitti", " | durum=~`tamam|yanit`")} / {say("bitti", " | durum!=`iptal`")}', "percent",
      fc=esik((None, KIRMIZI), (70, SARI), (90, YESIL)), aciklama="İptal edilenler hariç, 'tamam' veya 'yanıt' ile biten görevler")
-stat("Görev süresi (ortanca)", 6, 3, yuzde(.5, "sure", "bitti"), "s", MOR)
-stat("Görev süresi (p95)", 9, 3, yuzde(.95, "sure", "bitti"), "s", MOR)
+stat("Süre · ortanca", 6, 3, yuzde(.5, "sure", "bitti"), "s", MOR)
+stat("Süre · p95", 9, 3, yuzde(.95, "sure", "bitti"), "s", MOR)
 stat("Girdi token", 12, 3, topla("prompt_tokens"), "short")
 stat("Üretilen token", 15, 3, topla("completion_tokens"), "short")
-stat("Önbellek isabeti", 18, 3, f'100 * {topla("onbellek")} / {topla("prompt_tokens")}', "percent",
+stat("Önbellek", 18, 3, f'100 * {topla("onbellek")} / {topla("prompt_tokens")}', "percent",
      fc=esik((None, KIRMIZI), (30, SARI), (60, YESIL)), aciklama="Yeniden hesaplanmayan girdi token oranı. Düşükse yanıtlar yavaşlar.")
 stat("Model", 21, 3, "max(alterego_model_ayakta)", kaynak=PROM, fc={"defaults": {
     "color": {"mode": "thresholds"}, "thresholds": {"mode": "absolute", "steps": [{"color": KIRMIZI, "value": None}, {"color": YESIL, "value": 1}]},
@@ -111,8 +118,8 @@ y += 4
 satir("Hata nerede?")
 kayit_tablosu("Sorunlu görevler", 0, 14, 9, olay("bitti", ' | durum!~"tamam|yanit|iptal"'),
               {"durum": "Durum", "neden_metni": "Neden", "sure": "Süre (sn)", "gorev": "İz"}, "İz sütununa tıklayınca görevin adım adım izi açılır")
-panel("bargauge", "Hata veren araçlar", 14, 10, 9, [(say("arac", ' | ok="False"', by=" by (ad)"), "{{ad}}")], renk=KIRMIZI, anlik=True,
-      ek={"orientation": "horizontal", "displayMode": "gradient", "reduceOptions": {"calcs": ["lastNotNull"]}})
+panel("bargauge", "Hata veren araçlar", 14, 10, 9, [(say("arac", ' | ok="false"', by=" by (ad)"), "{{ad}}")], renk=KIRMIZI, anlik=True,
+      ek={"orientation": "horizontal", "displayMode": "gradient", "reduceOptions": SATIRLAR})
 y += 9
 kayit_tablosu("Araç hataları ve istisnalar", 0, 24, 8, f'{S} | severity_text=~"UYARI|HATA" | olay!="bitti"',
               {"olay": "Olay", "ad": "Araç", "ekran_sonucu": "Ekran sonucu", "tip": "Tür", "yer": "Kod yeri", "hata_metni": "Neden", "gorev": "İz"})
@@ -132,16 +139,16 @@ cizgi("Model belleği", 6, 6, [("max(alterego_model_bellek_bytes)", "kullanılan
 cizgi("oMLX kuyruğu", 12, 6, [("max by (durum) (alterego_model_istek)", "{{durum}}")], None, PROM)
 panel("piechart", "Token payı", 18, 6, 8, [(f'sum by (kaynak) (sum_over_time({olay("model")} | prompt_tokens!="" | unwrap prompt_tokens [$__range]))', "{{kaynak}}")],
       birim="short", anlik=True, ek={"pieType": "donut", "legend": {"displayMode": "table", "placement": "right", "values": ["value", "percent"]},
-                                    "reduceOptions": {"calcs": ["lastNotNull"]}})
+                                    "reduceOptions": SATIRLAR})
 y += 8
 
 satir("Araçlar ve ekran kullanımı")
 panel("bargauge", "Araç kullanımı", 0, 8, 8, [(say("arac", by=" by (ad)"), "{{ad}}")], renk=MAVI, anlik=True,
-      ek={"orientation": "horizontal", "displayMode": "gradient", "reduceOptions": {"calcs": ["lastNotNull"]}})
+      ek={"orientation": "horizontal", "displayMode": "gradient", "reduceOptions": SATIRLAR})
 panel("bargauge", "Araç süresi (p95)", 8, 8, 8, [(yuzde(.95, "sure", "arac", by="(ad)"), "{{ad}}")], renk=MOR, birim="s", anlik=True,
-      ek={"orientation": "horizontal", "displayMode": "gradient", "reduceOptions": {"calcs": ["lastNotNull"]}})
+      ek={"orientation": "horizontal", "displayMode": "gradient", "reduceOptions": SATIRLAR})
 panel("piechart", "Ekran görevlerinin sonucu", 16, 8, 8, [(say("arac", ' | ekran_sonucu!=""', by=" by (ekran_sonucu)"), "{{ekran_sonucu}}")], anlik=True,
-      ek={"pieType": "donut", "legend": {"displayMode": "table", "placement": "right", "values": ["value"]}, "reduceOptions": {"calcs": ["lastNotNull"]}})
+      ek={"pieType": "donut", "legend": {"displayMode": "table", "placement": "right", "values": ["value"]}, "reduceOptions": SATIRLAR})
 y += 8
 panel("bargauge", "Zaman nereye gidiyor? (iz adımlarının ortalama süresi)", 0, 24, 9, [(
     'sort_desc(sum by (span_name) (increase(traces_spanmetrics_latency_sum{service="alterego"}[$__range])) '

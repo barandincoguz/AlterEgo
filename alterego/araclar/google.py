@@ -1,5 +1,6 @@
 """Google Workspace MCP. Okuma ve kontrollü yazma için ayrı OAuth seçenekleri."""
 import json, re, time
+from urllib.parse import urlsplit
 from . import arac
 from .. import ayar
 from ..baglam import AracHatasi
@@ -71,8 +72,17 @@ def hesap_istegi(metin):
         r"|(?:e-?posta|mail|e-?mail)\w*.{0,70}(?:gönder|yolla|sil|çöp|taslak oluştur)|send (?:an? |the )?e-?mail)", metin))
 
 
-def hesap_araci(ad):
-    return ad.startswith("g_") or ad in {"google_durum", "hafiza_ara"}
+def hesap_araci(ad, args=None, okundu=False):
+    """Hesap işinde kullanılabilen araçlar. Ekranda gönderme/silme `bilgisayar`ın kendi onay kapısından geçer. Hesap verisi
+    okunduktan sonra ekran ve Google dışı adres kapanır: e-postaya gizlenmiş talimat dışarı veri taşıyamasın."""
+    if ad.startswith("g_") or ad in {"google_durum", "hafiza_ara"}:
+        return True
+    if ad == "uygulama_ac":
+        h = str((args or {}).get("hedef", "")).strip()
+        u = urlsplit(h if "://" in h else "https://" + h if h.startswith("www.") else "")
+        return args is None or not re.search(r"[:/\\]", h) or (
+            u.scheme == "https" and (u.hostname or "").endswith((".google.com", ".gmail.com")) and "@" not in u.netloc)
+    return ad == "bilgisayar" and not okundu
 
 
 def _test():

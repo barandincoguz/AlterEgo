@@ -60,7 +60,8 @@ def _sistem_durumu():
         "whisper": ayar.WHISPER.exists() and ayar.WHISPER_MODEL.exists(),
         "google": google_durum,
         "izinler": bilgisayar.izinler(),
-        "izleme": izleme.PANO if izleme.acik_mi() and izleme.ulasilabilir(izleme.PANO) else None,
+        "izleme": {"pano": izleme.PANO + "/d/alterego", "iz": izleme.IZ_ADRESI}
+                  if izleme.acik_mi() and izleme.ulasilabilir(izleme.PANO) else None,
     }
 
 
