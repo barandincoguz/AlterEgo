@@ -3,7 +3,7 @@ Okuma/dönüştürme için dosya_oku (MarkItDown) kullanılır."""
 import csv, io, json, re
 from pathlib import Path
 from . import arac
-from .cekirdek import yol as _yol, yedekle
+from .cekirdek import yol as _yol, yazma_denetimi, yedekle
 from ..baglam import AracHatasi
 
 
@@ -164,6 +164,10 @@ def _pdf(p, md):
       yol=("string", "çıktı dosyası (uzantı türü belirler)"), icerik=("string", "içerik"))
 def belge_olustur(b, yol, icerik):
     p = _yol(b, yol)
+    return yazma_denetimi(b, p, "Belge yazılıyor", lambda: _olustur(b, p, icerik))
+
+
+def _olustur(b, p, icerik):
     uz = p.suffix.lower()
     vardi = p.exists()
     yedek = yedekle(b, p) if vardi else None

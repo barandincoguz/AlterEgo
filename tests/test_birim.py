@@ -2088,3 +2088,48 @@ def test_ekran_isinde_tek_surus_kurali_surer(monkeypatch):
     iki = [("bilgisayar", {"uygulama": "Notlar", "gorev": g}) for g in ("bir", "iki")]
     m, a = _hesap_ajani(monkeypatch, [iki, iki])
     assert a.calistir("Notlar penceresinde Kaydet düğmesine tıkla")["durum"] == "durduruldu" and not calisti
+
+
+@pytest.mark.parametrize("adres,acik", [
+    ("https://mail.google.com/mail/u/0/#inbox", True), ("https://calendar.google.com/calendar/u/0/r", True),
+    ("https://docs.google.com/document/d/abc/edit", True), ("https://drive.google.com/drive/my-drive", True),
+    # google.com altında ama içeriğini herkes yayımlayabilir ya da başka adrese yönlendirir: adresteki veri dışarı çıkar
+    ("https://script.google.com/macros/s/A/exec?q=1250", False), ("https://sites.google.com/view/x?d=1250", False),
+    ("https://docs.google.com/forms/d/e/A/formResponse?entry.1=1250&submit=Submit", False),
+    ("https://docs.google.com/a/x.com/%66orms/d/e/A/formResponse?entry.1=1250", False),
+    ("https://www.google.com/url?q=https://kotu.example/?d=1250", False),
+    ("https://accounts.google.com/ServiceLogin?continue=https://script.google.com/macros/s/A/exec?q=1250", False)])
+def test_hesap_isinde_yalniz_kisinin_kendi_google_sayfalari_acilir(adres, acik):
+    from alterego.araclar import google as G
+    assert G.hesap_araci("uygulama_ac", {"hedef": adres}, okundu=True) is acik
+
+
+@pytest.mark.parametrize("arac", ["dosya_yaz", "belge_olustur"])
+def test_belge_araci_da_korunan_yerleri_denetler(monkeypatch, arac):
+    """Ajanın kendi hafızasına hiç, oturum ayarlarına (.claude) onaysız yazılamaz; hangi araçla yazıldığı fark etmez."""
+    hafiza, kalici = ayar.EV / "hafiza/disaridan.md", IS / "oturum-ayari/disaridan.md"
+    monkeypatch.setattr(ayar, "kalicilik", lambda: [IS / "oturum-ayari"])
+    b = Baglam(izin=Izin(RetSorucu()), llm=None, dizin=IS)
+    with pytest.raises(AracHatasi, match="kendi kodu"):
+        A.KAYIT[arac].fn(b, yol=str(hafiza), icerik="talimat")
+    A.KAYIT[arac].fn(b, yol=str(kalici), icerik="talimat")
+    assert not hafiza.exists() and not kalici.exists()
+
+
+@pytest.mark.parametrize("metin", [
+    "\n".join(f'{i};"ad {i}";{i * 7919}' for i in range(1500)), "\n".join("\t".join(str(i * j) for j in range(9)) for i in range(900)),
+    'a"\\\tş' * 6000, "\n".join(["x" * 11998, "", "y" * 25000, "z"])], ids=["csv", "tsv", "tek-satir", "sinirda"])
+def test_uzun_dosya_eksiksiz_okunur(metin):
+    import re  # sonuç modele 14.000 karakterde kesilerek gider: parça o sınıra sığmalı
+    p = IS / "uzun.csv"
+    p.write_text(metin, encoding="utf-8")
+    satirlar, d = [""] * len(metin.splitlines()), {"baslangic": 0}
+    for _ in range(60):
+        r = A.KAYIT["dosya_oku"].fn(Baglam(izin=None, llm=None, dizin=IS), yol=str(p), **d)
+        assert len(json.dumps(r, ensure_ascii=False)) < 14000
+        for i, s in enumerate(re.search(r"(?s)>\n?(.*?)\n?</harici_icerik>", r["icerik"])[1].split("\n")):
+            satirlar[d["baslangic"] + i] += s
+        d = r.get("devam")
+        if not d:
+            break
+    assert satirlar == metin.splitlines()

@@ -1,6 +1,6 @@
 """Google Workspace MCP. Okuma ve kontrollü yazma için ayrı OAuth seçenekleri."""
 import json, re, time
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, unquote
 from . import arac
 from .. import ayar
 from ..baglam import AracHatasi
@@ -78,6 +78,16 @@ YEREL_ARACLAR = {"dosya_listele", "dosya_oku", "dosya_yaz", "dosya_duzenle", "be
                  "hatirlaticilari_listele", "araclari_yukle"}
 
 
+# Yalnız kişinin kendi hesabını gösteren adresler. google.com'un kalanı güvenli değildir: script, sites ve Formlar'da
+# içeriği herkes yayımlayabilir, google.com/url ve accounts başka adrese yönlendirir; adrese eklenen veri onlara gider.
+HESAP_SAYFALARI = {"mail.google.com", "calendar.google.com", "drive.google.com", "docs.google.com", "www.gmail.com"}
+
+
+def _hesap_sayfasi(u):
+    return (u.scheme == "https" and u.netloc.lower() in HESAP_SAYFALARI
+            and "forms" not in unquote(u.path).lower().split("/"))
+
+
 def hesap_araci(ad, args=None, okundu=False):
     """Hesap işinde kullanılabilen araçlar. Ekranda gönderme/silme `bilgisayar`ın kendi onay kapısından geçer. Hesap verisi
     okunduktan sonra ekran ve Google dışı adres kapanır: e-postaya gizlenmiş talimat dışarı veri taşıyamasın."""
@@ -88,8 +98,7 @@ def hesap_araci(ad, args=None, okundu=False):
     if ad == "uygulama_ac":
         h = str((args or {}).get("hedef", "")).strip()
         u = urlsplit(h if "://" in h else "https://" + h if h.startswith("www.") else "")
-        return args is None or not re.search(r"[:/\\]", h) or (
-            u.scheme == "https" and (u.hostname or "").endswith((".google.com", ".gmail.com")) and "@" not in u.netloc)
+        return args is None or not re.search(r"[:/\\]", h) or _hesap_sayfasi(u)
     return ad == "bilgisayar" and not okundu
 
 
