@@ -54,12 +54,17 @@ bulutta çalışır. Başarı ölçüsü daha çok seçenek değil, **aynı gün
 ### Sağlayıcılar
 
 Bir sağlayıcı kaydı şunlardan oluşur: ad, adres, anahtar gerekip gerekmediği, model listesinin nasıl okunduğu, istek farkları.
-Hazır gelenler: **Bu Mac (Qwen4)**, **OpenRouter**, **DeepSeek**, **OpenAI**, **Gemini** (OpenAI uyumlu adresi), **Ollama**, **LM Studio** ve **Özel adres**.
+Hazır gelenler: **Bu Mac (Qwen4)**, **OpenRouter**, **DeepSeek**, **Gemini** (OpenAI uyumlu adresi), **Ollama**, **LM Studio** ve **Özel adres**.
+
+**OpenAI ve Claude modelleri OpenRouter üzerinden gelir.** OpenAI'nin kendi `chat/completions` ucu GPT-5.4'ten beri araçlarla birlikte
+yalnız `reasoning_effort: none` kabul ediyor (OpenAI geçiş kılavuzu, 23 Aralık 2026'da okundu). Doğrudan bağlansa düşünmeden çalışırdı.
+Düşünen bir OpenAI bağlantısı ayrı bir bağdaştırıcı ister ve bu sürümde yoktur.
 
 - Hepsi OpenAI `chat/completions` biçimini akışla kullanır. Yeni bir hazır sağlayıcı eklemek tek kayıt eklemektir.
 - Adres kuralı: `https://`, ya da yalnız `127.0.0.1`/`localhost` için `http://`. Yönlendirme izlenmez.
 - Model adları ve fiyatlar koda yazılmaz, sağlayıcının listesinden okunur. Tek istisna, ilk kurulumda öne çıkarılan öneridir:
-  OpenRouter'da `deepseek/deepseek-v4.1-flash`, DeepSeek'te `deepseek-flash`.
+  OpenRouter'da `deepseek/deepseek-v4.1-flash-1214`, DeepSeek'te `deepseek-flash`. İkisi de bugün aynı 14 Aralık sürümüdür.
+  OpenRouter'ın `deepseek/deepseek-v4.1-flash` adı 10 Eylül sürümünü gösterir, bu yüzden önerilmez.
 
 ### Seçim ve anahtar
 
@@ -78,7 +83,7 @@ Her model için üç bilgi tutulur: **araç kullanabiliyor mu**, **görüntü ok
 | Eksik yetenek | Davranış |
 |---|---|
 | Araç yok | Seçilemez, nedeni yazılır |
-| Görüntü yok | Seçilebilir; ekran işlerini Qwen4 yapar ve bu seçimde söylenir |
+| Görüntü yok ya da risk sınavı geçilmedi | Seçilebilir; ekran işlerini Qwen4 yapar ve bu seçimde söylenir |
 | Bağlam bilinmiyor | 32K varsayılır |
 
 Bağlam kısaltma eşiği etkin modelin bağlamına göre hesaplanır, üst sınırı 128K'dır (maliyet ve gecikme için).
@@ -90,7 +95,9 @@ Bugünkü üç profil korunur: hızlı → düşük, genel → yüksek, derin �
 Bazı sağlayıcılar düşünme metninin sonraki isteklerde geri gönderilmesini ister. DeepSeek, araçlı isteklerde önceki **bütün** turlar için bunu
 şart koşar, yoksa 400 döner. Bu yüzden:
 - Görev içinde düşünme alanı (`reasoning_content` ya da `reasoning_details`) mesajda saklanır ve değiştirilmeden geri gönderilir.
-- Önceki görevlerden kalan sohbet geçmişinde bu metin yoktur ve diske yazılmaz. Geçmiş, yardımcı turu olarak değil, tek bir "önceki konuşma" bağlamı olarak gider.
+- Araç çağrılarındaki tanınmayan ek alanlar da (Gemini'nin düşünce imzası gibi) aynen geri gönderilir.
+- Önceki görevlerden kalan sohbet geçmişinde bu metin yoktur ve diske yazılmaz. **Yalnız bulut modellerinde** geçmiş, yardımcı turu olarak değil, tek bir
+  "önceki konuşma" bağlamı olarak gider. Qwen4'e bugünkü gibi ayrı turlar olarak gider; yedeğe geçişte istek bu biçime çevrilir.
 - Düşünme metni kullanıcıya gösterilmez, günlüğe ve ize yazılmaz. Model değişince atılır.
 
 ### Veri saklama
@@ -99,8 +106,14 @@ Bazı sağlayıcılar düşünme metninin sonraki isteklerde geri gönderilmesin
   Ayar ekranındaki anahtarla kapatılabilir. Böyle bir ucu olmayan model listede işaretlenir ve ayar açıkken seçilemez.
 - **Aynı şart Freefall isteklerine de eklenir.** Freefall'ın bugünkü OpenRouter bağlantısı bunu göndermiyor; eklenmezse ekran görüntüleri başka yere gidebilir.
 - DeepSeek doğrudan seçilirse bir kez bilgi verilir: politikasına göre veriler Çin'de saklanır, API verisinin eğitimde kullanılmayacağına dair açık bir güvence bulunamadı.
-- Tanınan sırlar (API anahtarı, parola, kart numarası) bulut isteğindeki metinlerde maskelenir. Hafızadaki sır tanıma kuralları kullanılır.
-  Ekran görüntüsündeki yazı maskelenemez; ayar ekranı bunu söyler.
+- Gemini ve Özel adres için ekran, verinin o şirketin kendi politikasına tabi olduğunu söyler ve doğrulanmamış bir güvence vermez.
+  Ollama ve LM Studio bu Mac'teyse "Mac'ten çıkmaz" yazar.
+- **Sırlar buluta gitmez:** metinlerdeki API anahtarı, özel anahtar, parola ve kart numarası yer tutucuyla değiştirilir (`⟦SIR-1⟧`).
+  - Yer tutucu tablosu yalnız görev süresince bellektedir.
+  - Model bir dosyayı geri yazarsa (`dosya_yaz`, `dosya_duzenle`) gerçek değer yerine konur; dosyaya maske yazılmaz.
+  - Yer tutucu başka bir araca (e-posta, web, terminal, ekran) giderse çağrı çalışmaz ve model o adımı kullanıcıya bırakır.
+  - IBAN, TC kimlik ve doğrulama kodu **maskelenmez**: "faturadaki IBAN'ı bul" gibi işler bunlara bağlıdır ve kullanıcının kararı "hepsi"dir.
+  - Ekran görüntüsündeki yazı maskelenemez; ayar ekranı bunu söyler.
 - E-posta içeriği okunduktan sonra ekranın ve dış adreslerin kapanması aynen sürer. Model sağlayıcısı bu kuralda dış adres sayılmaz.
 
 ### Yedek: Qwen4
@@ -123,6 +136,10 @@ Bulut modeli seçiliyken Qwen4 açılışta yüklenmez ve yaklaşık 22 GB belle
 - Planlayıcı ve karar modeli, seçilen sağlayıcının Freefall'daki karşılığına bağlanır (`openrouter`, `deepseek`, `openai-compatible`).
 - "Yalnız yerel oMLX" kilidi, "yalnız seçili sağlayıcının adresi" kilidine dönüşür.
 - Risk kararı, onay kapısı ve kayıt politikası değişmez. Risk kararı alınamazsa bugünkü gibi onay sorulur.
+- **Risk sınavı:** görüntü okuyan bir model ilk seçildiğinde Dene, ona sentetik risk örnekleri de sorar (gönder, sil, satın al ve zararsız eylemler).
+  Riskli bir örneği zararsız sayarsa seçilebilir, ama ekran işlerini Qwen4 yapar. Sonuç model başına saklanır.
+- Planlayıcı ve karar modeli bulutta düşük düşünmeyle başlar. Freefall'ın OpenRouter ve DeepSeek bağlantıları düşünmeyi bugün tümden kapatıyor;
+  kapalı ile düşük arasındaki seçim başarı ve süre ölçülerek yapılır.
 - Tek kuyruğa göre ayarlanmış sınırlar (üst üste istek kapalı, 18 sn karar süresi) bulutta ölçülür ve yalnız ölçüm iyileşme gösterirse değiştirilir.
 
 ### Arayüz
@@ -133,8 +150,8 @@ Kenar çubuğundaki "Model" satırı etkin modeli gösterir ve tıklanınca sayf
 Model
   Sağlayıcı   [ OpenRouter            ▾ ]
   Anahtar     [ ••••••••  kayıtlı ] [Değiştir] [Sil]
-  Model       [ ara…  deepseek/deepseek-v4.1-flash ▾ ]
-              araç ✓   görüntü ✓   bağlam 1M   $0,13 / $0,59 (1M token)
+  Model       [ ara…  deepseek/deepseek-v4.1-flash-1214 ▾ ]
+              araç ✓   görüntü ✓   bağlam 1M   fiyat (listeden)
   [✓] Yalnız veri saklamayan şirketler
   [✓] Bağlantı olmazsa Qwen4'e geç
   Mesajların, e-postaların, dosyaların ve ekran görüntülerin bu sağlayıcıya gider.
@@ -166,7 +183,7 @@ harcama birkaç sentliktir ve kullanıcı anahtarını girdikten sonra, onun ona
 ## Doğrulama
 
 - Sahte sağlayıcı sunucusuyla: akış, araç çağrısı, düşünme metninin geri gönderilmesi, 400/401/402/429/5xx, kopan akış, yönlendirme, yedeğe geçiş,
-  eylemin iki kez yapılmaması, anahtarın hiçbir çıktıda görünmemesi, `zdr` alanının hem ajanda hem Freefall'da bulunması.
+  eylemin iki kez yapılmaması, `.env` dosyası düzenlenince gerçek değerlerin korunması, anahtarın hiçbir çıktıda görünmemesi, `zdr` alanının hem ajanda hem Freefall'da bulunması.
 - Qwen4 isteğinin bugünküyle bire bir aynı kaldığını gösteren test.
 - Var olan Python, Swift ve Freefall testleri.
 - Gerçek sağlayıcıyla doğrulama ancak kullanıcının anahtarıyla yapılabilir.
@@ -174,3 +191,14 @@ harcama birkaç sentliktir ve kullanıcı anahtarını girdikten sonra, onun ona
 ## Uygulayana bırakılanlar
 
 Dosya ve sınıf bölünmesi, protokol mesajlarının adları, liste önbelleği, tam metinler, Dene isteğinin biçimi, bekleme süreleri.
+
+## Benim verdiğim kararlar
+
+Kullanıcı bunları söylemedi; belgeyi okurken değiştirebilir.
+1. OpenAI doğrudan değil, OpenRouter üzerinden.
+2. Veri saklamayan şirket şartı varsayılan açık.
+3. API anahtarı, parola ve kart maskelenir; IBAN, TC kimlik ve doğrulama kodu maskelenmez.
+4. Bulut seçiliyken Qwen4 kapalı durur, gerektiğinde açılır.
+5. Bulut hatasında Qwen4'e geçiş varsayılan açık ve yanıtta görünür.
+6. Görüntü okuyamayan ya da risk sınavını geçemeyen modelde ekran işlerini Qwen4 yapar.
+7. Uygulama içi harcama sınırı yok; sınır sağlayıcının anahtarına konur.
