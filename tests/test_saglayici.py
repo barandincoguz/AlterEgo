@@ -133,6 +133,7 @@ def sahte(monkeypatch):
     acik = []
     monkeypatch.setattr(L, "BEKLEME", (0.01, 0.01))
     monkeypatch.setattr(ayar, "OMLX", "http://127.0.0.1:9/v1")  # yerel modele yanlışlıkla gidilmesin
+    monkeypatch.setattr(S.Secim, "disari", property(lambda s: s.bulut))  # sahte sunucu Mac'te ama uzaktaymış gibi davranılsın
 
     def kur(*senaryolar, **k):
         srv = Sahte(*senaryolar)
@@ -303,3 +304,66 @@ def test_bulut_iptali_hemen_keser(sahte):
     with pytest.raises(Iptal):
         m.sohbet(SORU, iptal=olay)
     assert time.time() - t < 2
+
+
+# ---------- sır maskesi ----------
+ENV = """# ayarlar
+API_KEY=abcd1234efgh5678ijkl
+OPENAI="sk-proj-abcdefghijklmnopqrstuvwx"
+DB_PASSWORD=Kedi1234!
+PORT=8080
+"""
+OZEL = "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA7\nqwertyuiop\n-----END RSA PRIVATE KEY-----"
+
+
+def _maske():
+    from alterego.sirlar import Maske
+    return Maske()
+
+
+def test_env_dosyasi_gidip_gelir():
+    m = _maske()
+    g = m.gizle(ENV)
+    for sir in ("abcd1234efgh5678ijkl", "sk-proj-abcdefghijklmnopqrstuvwx", "Kedi1234!"):
+        assert sir not in g
+    import re
+    assert re.search(r"^API_KEY=⟦SIR-\d⟧$", g, re.M) and "PORT=8080" in g and "# ayarlar" in g
+    assert m.ac(g) == ENV and m.var_mi(g) and not m.var_mi(ENV)
+
+
+def test_ayni_sir_ayni_yer_tutucu_ve_ic_ice_acma():
+    m = _maske()
+    a, b = m.gizle("api_key: abcd1234efgh5678"), m.gizle("yine api_key: abcd1234efgh5678 burada")
+    assert "⟦SIR-1⟧" in a and "⟦SIR-1⟧" in b and "⟦SIR-2⟧" not in b
+    assert m.ac({"icerik": [a, 3, None], "yol": "x"}) == {"icerik": ["api_key: abcd1234efgh5678", 3, None], "yol": "x"}
+    assert m.var_mi({"x": [{"y": "⟦SIR-1⟧"}]}) and not m.var_mi({"x": 1})
+
+
+def test_bilinen_sir_baska_baglamda_da_gizlenir():
+    """Önce `API_KEY=x` diye görülen değer, sonra tek başına geçerse de gitmez."""
+    m = _maske()
+    m.gizle("API_KEY=abcd1234efgh5678ijkl")
+    assert "abcd1234efgh5678ijkl" not in m.gizle("komut çıktısı: abcd1234efgh5678ijkl tamam")
+
+
+@pytest.mark.parametrize("metin,sir", [
+    ("wifi şifresi: Mavi-Deniz9", "Mavi-Deniz9"), ("my password is hunter22", "hunter22"), ("kart 4111 1111 1111 1111 ile", "4111 1111 1111 1111"),
+    ("Authorization: Bearer abcdefghijklmnop1234", "abcdefghijklmnop1234"), (OZEL, "MIIEowIBAAKCAQEA7"), (OZEL, "qwertyuiop"),
+    ("ghp_abcdefghijklmnopqrstuvwxyz0123456789", "ghp_abcdefghijklmnopqrstuvwxyz0123456789"), ("PIN: 4821", "4821")])
+def test_maskelenen(metin, sir):
+    m = _maske()
+    g = m.gizle(metin)
+    assert sir not in g and m.ac(g) == metin
+
+
+@pytest.mark.parametrize("metin", [
+    "IBAN TR33 0006 1005 1978 6457 8413 26", "TC kimlik 10000000146", "doğrulama kodu: 482913", "şifremi unuttum", "şifre sıfırlama sayfasını aç",
+    "pinterest'i aç", "token sayısı kaç", "bu modelin token kullanımı 490000 oldu", "sipariş no 4111 1111 1111 1112", "05321234567", "parola yöneticisi öner",
+    "şifre alanına tıkla", ""])
+def test_gundelik_metin_degismez(metin):
+    assert _maske().gizle(metin) == metin
+
+
+def test_kullanicinin_yazdigi_yer_tutucu_sahte_deger_acmaz():
+    m = _maske()
+    assert m.ac("⟦SIR-7⟧") == "⟦SIR-7⟧"
