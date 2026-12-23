@@ -1,5 +1,5 @@
 """Belge oluşturma: Word (docx), Excel (xlsx), PowerPoint (pptx), PDF (Chromium ile), Markdown/HTML.
-Okuma/dönüştürme için dosya_oku (MarkItDown) kullanılır."""
+Okuma için dosya_oku kullanılır: Excel buradaki excel_metni ile, diğerleri MarkItDown ile."""
 import csv, datetime as dt, io, json, re
 from pathlib import Path
 from . import arac

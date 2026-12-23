@@ -26,6 +26,19 @@ Yalnız derlemek için `bin/alterego-ui --derle`, ana pencereyi açmak için `al
 - Klavye giriş kaynağı kısayolu da ⌃Space olabilir: Sistem Ayarları → Klavye → Klavye Kısayolları → Giriş Kaynakları'nda kapat ya da değiştir.
 - Model hazır değilse çubukta "Model başlatılıyor…" ya da "Model kapalı" + **Başlat** görünür; Enter reddedilirse nedeni çubukta yazar, metin silinmez.
 
+**Dosya kartı ve geri alma:** dosya bırakan her işin altında bir kart çıkar.
+- `Aç` dosyayı kendi programında açar; betik ve programlarda (`.command`, `.py`, `.pkg`…) bu düğme yoktur, yalnız `Finder'da göster` vardır.
+- `Geri al` o dosyayı görevden önceki hâline döndürür. Yeni oluşturulan dosya Çöp Sepeti'ne gider. Dosyayı sonradan sen değiştirdiysen dokunulmaz.
+  Sohbette "bunu geri al" ya da "eski hâline getir" de yazabilirsin. Komutun ya da betiğin değiştirdiği dosyanın eski hâli saklanmaz.
+- Rozet yalnız bilineni söyler: "Kaydedildi: karar-notu.md". İçeriğin doğru olduğunu iddia etmez.
+- Var olan bir dosyanın yerine yenisi yazılacaksa AlterEgo önce onu baştan sona okumak zorundadır; senin eklediğin bölüm habersiz kaybolmaz.
+
+**Yarım kalan iş:** iş durursa (süre, adım sınırı, `Durdur`, fareye dokunma, reddedilen onay) nedeni ve o ana kadar yapılanlar yazılır.
+`Kaldığı yerden sürdür` düğmesi ya da "devam et" kalanı yapar, ilk istekteki kısıtlar ("kaydetme", "gönderme") geçerli kalır. Yalnız son
+iş sürdürülebilir; yeni sohbet açınca ya da uygulama yeniden başlayınca unutulur.
+
+**Bitiş bildirimi:** uygulama arkadayken biten iş için bildirim gelir. İçinde istek, yanıt ya da dosya adı yazmaz; tıklayınca pencere açılır.
+
 **Kapsül (sağ üst):** görevin geçerli adımını gösterir, `Durdur` düğmesi vardır.
 - Onaylar kartta tam ayrıntı ve 120 sn geri sayımla gösterilir. Kart aynı anda yalnız tek yüzeyde görünür:
   komut çubuğu açıksa orada, değilse ana pencere önde ise sayfada, hiçbiri değilse kapsülde.
@@ -72,7 +85,8 @@ Her yanıt boş olmayan `istek` taşır, `onay` olayı ayrıca `soru` taşır. A
 (geçici) → [`onay`] → `sonuc`. Yalnız `sonuc` içindeki `durum` ve `kanit` nihai durumdur. `onay` başlığı ve ayrıntısı
 eksiksiz gösterilmeli, cevapsız onay 120 sn'de reddedilir. Eski kimlikli ve iptal sonrası gelen yanıtlar geçersizdir.
 Girdi satırı en çok 64 KB. Geçmiş son 12 mesajı döndürür. Diğer türler: `hafiza_unut`, `hafiza_guncelle`, `sistem_durumu`,
-`model_ayar`, `model_listesi`, `model_sec`, `model_anahtar_sil`. Anahtar yalnız `model_sec` ile gelir, hiçbir yanıtta geri gönderilmez.
+`model_ayar`, `model_listesi`, `model_sec`, `model_anahtar_sil`, `geri_al` (`gorev`, isteğe bağlı `yol`; yanıtı `geri_alindi`).
+`sonuc` içindeki `teslim` görevin bıraktığı dosyalardır: `yol`, `islem` (`yeni`/`degisti`/`tasindi`/`silindi`), `geri_alinabilir`. Anahtar yalnız `model_sec` ile gelir, hiçbir yanıtta geri gönderilmez.
 
 ## Model seçimi
 
@@ -144,8 +158,9 @@ ne yapman gerektiği söylenir. Yedek, Model sayfasından kapatılabilir.
   Uygulama adı söylenmezse görev metninden, az önce açılan sayfadan ya da öndeki uygulamadan bulunur. Hiçbiri yoksa tam ekran için sorulur.
 - Bas-konuş `runtime/bin/ptt` kaydedicisini ve Terminal mikrofon iznini kullanır. En fazla 60 saniye
   basılı tut. Kayıt geçici dizinde işlenir. Bu komut ses dosyasının yanına metin yazmaz.
-- **Ctrl-C** çalışan görevi durdurur (ekran kontrolü dahil). Ekran sürülürken **fareye/klavyeye dokunman** kontrolü
-  sana geri verir; **Esc×2** her şeyi durdurur.
+- **Ctrl-C** çalışan görevi durdurur (ekran kontrolü dahil). Ekran sürülürken **klavyeye dokunman, tıklaman ya da fareyi bilerek
+  oynatman** kontrolü sana geri verir; masaya çarpma gibi küçük kıpırtılar durdurmaz. **Esc×2** her şeyi durdurur.
+  Eşik `ayar.json` içinde `"fare_duyarliligi"`: `assistive` (varsayılan), `standard`, `sensitive` (en küçük harekette durur).
 - Normal sohbetin son 12 mesajı yerel oturum dosyasında kalabilir. 15 dakika yeniden kullanma
   sınırıdır. Hassas sayılan görevlerde dosya kaldırılır ve açık sohbet yalnız bellekte kalır (`--yeni` ile sıfırla, sohbette `/yeni`).
 - Durum kontrolü: `alterego durum`.
@@ -161,6 +176,8 @@ ne yapman gerektiği söylenir. Yedek, Model sayfasından kapatılabilir.
 - "Bilgisayarımı kullan. Önce 12 ile 17’yi ekranda çarp. Sonucu açık boş hesap.txt belgesine yaz."
 - "Bilgisayarımı kullan. Safari’de açık sayfanın Bul alanına proje kodu yaz, alanı açık bırak."
 - "Bundan sonra özetleri madde madde ver, hatırla"
+- "TextEdit'e şunu yaz ama Kaydet'e basma"
+- "bunu geri al" · "devam et"
 
 ## Ne serbest, ne sorulur
 Serbest: okuma, arama, dosya oluşturma/düzenleme (üzerine yazmadan önce otomatik yedek `~/.alterego/yedek`),
@@ -280,7 +297,7 @@ Kod geri dönüşü OAuth iznini veya kullanıcı verilerini değiştirmez.
   kullanır; ekran görevleri 10–60 sn sürebilir.
 - Uygulama kapsamı dışındaki tam ekran işlerinde AX tablosu yoktur. Küçük hedefler, aynı adlı iki pencere
   ve katmanlı menülerde isabet garantisi yoktur. Görüntü aynı uygulamanın birden çok penceresini içerebilir.
-- Ekran görevleri kullanıcı fareye/klavyeye dokununca durur. Gece ya da ekran kilitliyken ekran işi yapılamaz
+- Ekran görevleri kullanıcı klavyeye, fare düğmesine ya da bilerek fareye dokununca durur. Gece ya da ekran kilitliyken ekran işi yapılamaz
   (gözetimsiz testler bu senaryoları "atlandı" diye raporlar).
 - Terminalden arayüz otomasyonunun yakalanması metin ve betik incelemesine dayanır: derlenmiş bir ikili dosyayla
   yapılan otomasyonu göremez (çekirdek erişilebilirlik API'sini engelleyemiyor).
