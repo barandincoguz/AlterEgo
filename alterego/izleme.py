@@ -254,6 +254,8 @@ def chat_alani(profil, secim=None):
 
 def freefall_izle(Beyin, Saglayici):
     """Freefall'ın tur, karar ve model çağrılarını iz adımına çevirir. Komutların yalnız fiili yazılır, metni değil."""
+    if getattr(Saglayici.stream, "_alterego_izli", False):
+        return
     ilk = Saglayici.stream
 
     async def stream(sag, messages, *, images=(), **kw):
@@ -279,6 +281,7 @@ def freefall_izle(Beyin, Saglayici):
             s.end()
             if not hata_oldu:
                 model_olayi("freefall", profil, sag.kullanim, saglayici, model, sure=round(time.monotonic() - t0, 2), goruntu=len(images))
+    stream._alterego_izli = True
     Saglayici.stream = stream
 
     def sar(yontem, ad, ozellik=lambda *a: {}, sonuc=lambda r: {}):

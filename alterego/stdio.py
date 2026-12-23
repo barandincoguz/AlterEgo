@@ -256,11 +256,11 @@ class Kopru(Sessiz):
             if anahtar_sil and (self.istek or self.seciliyor):
                 return self.yayin("hata", istek=k_istek, kod="model_hatasi",
                                   neden="Görev sürerken anahtar silinemez." if self.istek else "Başka bir model deneniyor.")
-            if secme:
+            if secme or anahtar_sil:
                 self.seciliyor = True
-        threading.Thread(target=self._model_yaz, args=(g, k_istek, secme), daemon=True).start()
+        threading.Thread(target=self._model_yaz, args=(g, k_istek, secme, anahtar_sil), daemon=True).start()
 
-    def _model_yaz(self, g, k_istek, secme):
+    def _model_yaz(self, g, k_istek, secme, anahtar_sil=False):
         from . import deneme, saglayici
         from .llm import LLMHatasi
         ad, adres = (g[a] if isinstance(g.get(a), str) else "" for a in ("saglayici", "adres"))
@@ -286,7 +286,7 @@ class Kopru(Sessiz):
                 izleme.olay("model_ayar_hatasi", "hata", tip=type(e).__name__, yer=_hata_yeri(e))
             y = dict(tur="hata", kod="model_secilemedi" if secme else "model_hatasi", neden=bilinen or "Beklenmeyen bir hata oldu.")
         finally:
-            if secme:
+            if secme or anahtar_sil:
                 with self.bekle:
                     self.seciliyor = False
         self.yayin(istek=k_istek, **y)

@@ -122,6 +122,30 @@ class Maske:
                 a, b = e.start(1) - e.start(), e.end(1) - e.start()
                 return e.group()[:a] + self._tut(v, _guclu(v) if guclu is None else guclu) + e.group()[b:]
             return f
+        # Dışta kalan bilinen sırları (ör. prefix-sk-…) önce maskele; bir BICIM eşleşmesinin
+        # içinde kalan kısa alt dizeleri ise dış regex'in bütün yakalaması için bırak.
+        bicim_araliklari = [
+            e.span(1)
+            for k in BICIM
+            for e in k.finditer(m)
+        ]
+        for sir in sorted(self.bilinen, key=len, reverse=True):
+            if not sir or len(sir) < 8 or sir not in m:
+                continue
+            icinde_hepsi = True
+            pos = 0
+            while True:
+                idx = m.find(sir, pos)
+                if idx == -1:
+                    break
+                son = idx + len(sir)
+                if not any(bs <= idx and son <= be for bs, be in bicim_araliklari):
+                    icinde_hepsi = False
+                    break
+                pos = idx + 1
+            if not icinde_hepsi:
+                self._tut(sir)
+                m = m.replace(sir, self._yer[sir])
         for k in BICIM:
             m = k.sub(grup(True), m)
         for k in CUMLE:

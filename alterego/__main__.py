@@ -228,6 +228,13 @@ def zamanli(gid):
     if tarih_hatali:
         s = {"durum": "hata", "yanit": "Zamanlanmış görev tarihi geçersiz."}
     else:
+        if k.get("tarih"):  # tek seferlik: çökme/SIGTERM'de seneye yeniden tetiklenmesin diye çalıştırmadan önce sil
+            from .araclar.zamanla import zamanli_sil
+            from .baglam import Baglam
+            try:
+                zamanli_sil(Baglam(izin=None, llm=None), gid, kendini_bosaltma=True)
+            except Exception:
+                pass
         s = {"yanit": "", "durum": "hata"}
         try:
             ui = ToplaUI()
@@ -245,13 +252,14 @@ def zamanli(gid):
             "AlterEgo · planlı görev" + ("" if s["durum"] in ("tamam", "yanit") else " (tamamlanamadı)"), (s["yanit"] or "")[:200])
     except Exception:
         pass
-    if k.get("tarih"):  # tek seferlik: çalıştıktan sonra kaydı kaldır ve launchd'den çıkar
-        from .araclar.zamanla import zamanli_sil
-        from .baglam import Baglam
-        try:
-            zamanli_sil(Baglam(izin=None, llm=None), gid, kendini_bosaltma=True)
-        except Exception:
-            pass
+    if k.get("tarih"):
+        if tarih_hatali:
+            from .araclar.zamanla import zamanli_sil
+            from .baglam import Baglam
+            try:
+                zamanli_sil(Baglam(izin=None, llm=None), gid, kendini_bosaltma=True)
+            except Exception:
+                pass
         try:
             subprocess.run(["launchctl", "bootout", f"gui/{os.getuid()}/tr.alterego.gorev.{gid}"], capture_output=True)
         except Exception:

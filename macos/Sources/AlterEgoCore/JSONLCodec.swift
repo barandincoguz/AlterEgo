@@ -11,7 +11,7 @@ public struct JSONLLineBuffer: Sendable {
     private var discarding = false
     private var discardedCount = 0
 
-    public init(maxLineBytes: Int = 262_144) {
+    public init(maxLineBytes: Int = 1_048_576) {
         self.maxLineBytes = maxLineBytes
     }
 

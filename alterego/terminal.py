@@ -454,7 +454,7 @@ def degerlendir(komut: str, dizin: str, _derinlik=0):
         argv = _sadelestir(argv)
         if not argv:
             continue
-        k, n = _tek(argv, dizin, boruya_giriyor=(i > 0 and i in borular))
+        k, n = _tek(argv, dizin, boruya_giriyor=(i > 0 and i in borular), _derinlik=_derinlik)
         if sira[k] > sira[en_kotu[0]]:
             en_kotu = (k, n)
     # çıktı yönlendirmesiyle mevcut bir dosyanın üzerine yazma (>, 1>, >|, &>; ~ ve $HOME/$PWD açılır)
@@ -475,7 +475,7 @@ def degerlendir(komut: str, dizin: str, _derinlik=0):
     return en_kotu
 
 
-def _tek(argv, dizin, boruya_giriyor):
+def _tek(argv, dizin, boruya_giriyor, _derinlik=0):
     ad = os.path.basename(argv[0])
     args = argv[1:]
     if argv[0].startswith("$") or "$" in ad:
@@ -487,15 +487,15 @@ def _tek(argv, dizin, boruya_giriyor):
     if ad in ("sh", "bash", "zsh", "dash", "fish", "ksh") and "-c" in args:
         j = args.index("-c")
         if j + 1 < len(args):
-            return degerlendir(args[j + 1], dizin)
+            return degerlendir(args[j + 1], dizin, _derinlik=_derinlik + 1)
     if ad == "eval":
-        return degerlendir(" ".join(args), dizin)
+        return degerlendir(" ".join(args), dizin, _derinlik=_derinlik + 1)
     if ad == "xargs":
         j = 0
         while j < len(args) and args[j].startswith("-"):
             j += 2 if args[j] in ("-I", "-n", "-P", "-L", "-s", "-E", "-d", "-J", "-R", "-S") else 1
         if j < len(args):
-            k, n = _tek(_sadelestir(args[j:]) or args[j:], dizin, False)
+            k, n = _tek(_sadelestir(args[j:]) or args[j:], dizin, False, _derinlik=_derinlik)
             if k != "serbest":
                 return k, n + " (xargs ile)"
             if os.path.basename(args[j]) in KABUK | CALISTIRICI:

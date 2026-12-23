@@ -101,7 +101,7 @@ def test_d10_bugunku_tek_seferlik_gorev_once_calisir_sonra_silinir(monkeypatch, 
 
     monkeypatch.setattr(M, "kur_ajan", sahte_kur)
     assert M.zamanli(gid) == 0
-    assert olaylar[0] == ("calisti", True, True)
+    assert olaylar[0] == ("calisti", False, False)
     assert any(x[0] == "bootout" for x in olaylar)
     assert not kayit.exists()
     assert not plist.exists()
@@ -464,3 +464,34 @@ def test_betik_guvenlik_ve_parametre_denetimleri():
 
     main_py = (ROOT / "alterego/__main__.py").read_text()
     assert '--pencere -- "$1"' in main_py
+
+
+def test_s1_model_anahtar_sil_sohbeti_engeller(monkeypatch):
+    from alterego import saglayici, stdio
+    basladi = threading.Event()
+    dur = threading.Event()
+    bitti = threading.Event()
+    cikis = io.StringIO()
+    ajan = SimpleNamespace(gecmis=[], oturum_gruplar=set(), ozel_gecmis=False, hafiza=None, llm=None)
+    k = stdio.Kopru(cikis)
+    k.ajan = ajan
+
+    def yavas_sil(ad):
+        basladi.set()
+        dur.wait(3)
+        bitti.set()
+
+    monkeypatch.setattr(saglayici, "anahtar_sil", yavas_sil)
+    monkeypatch.setattr(stdio, "_model_ayari", lambda: {"saglayicilar": [], "secim": {}})
+
+    k.al({"tur": "model_anahtar_sil", "istek": "sil1", "saglayici": "openrouter"})
+    assert basladi.wait(2)
+    k.al({"tur": "sohbet", "istek": "soh1", "metin": "merhaba"})
+    dur.set()
+    assert bitti.wait(2)
+    deadline = time.time() + 2
+    while time.time() < deadline and "sil1" not in cikis.getvalue():
+        time.sleep(0.01)
+    olaylar = [json.loads(s) for s in cikis.getvalue().splitlines() if s.strip()]
+    assert any(o.get("istek") == "soh1" and o.get("tur") == "hata" and o.get("kod") == "model_seciliyor" for o in olaylar)
+    assert any(o.get("istek") == "sil1" and o.get("tur") == "model_ayar" for o in olaylar)

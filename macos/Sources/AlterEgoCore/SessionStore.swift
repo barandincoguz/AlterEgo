@@ -1173,6 +1173,8 @@ public final class SessionStore {
             return "Protokol satırı ayrıştırılamadı."
         case "model_baslatilamadi":
             return "Model başlatılamadı."
+        case "model_seciliyor":
+            return "Model değiştirilirken görev başlatılamaz."
         case "ses_yolu", "ses_hatasi":
             return "Ses yazıya dökülemedi."
         default:

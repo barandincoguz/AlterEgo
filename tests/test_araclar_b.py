@@ -457,6 +457,17 @@ def test_bilgisayar_gorev_finally_ve_onay_suresi_ve_jpeg_fallback(monkeypatch):
     import freefall.providers.openai_compatible as oc
     import freefall.server.dispatch as dp
     import freefall.brain.loop as lp
+    for nesne, ad in (
+        (oc.OpenAICompatibleProvider, "headers"),
+        (oc.OpenAICompatibleProvider, "stream"),
+        (dp.WireGate, "ask"),
+        (lp.Brain, "run"),
+        (lp.Brain, "_turn"),
+        (lp.Brain, "_decide"),
+        (B.Kopru, "_yamalandi"),
+        (B.Kopru, "_etkin_kopru"),
+    ):
+        monkeypatch.setattr(nesne, ad, getattr(nesne, ad))
     k_dummy = object.__new__(B.Kopru)
     k_dummy.onaylar = []
     k_dummy.onay_suresi = 0.0
@@ -468,10 +479,19 @@ def test_bilgisayar_gorev_finally_ve_onay_suresi_ve_jpeg_fallback(monkeypatch):
     B.Kopru._yamalandi = False
     k_dummy._yamala()
     ilk_h, ilk_a, ilk_r = oc.OpenAICompatibleProvider.headers, dp.WireGate.ask, lp.Brain.run
+    ilk_s = oc.OpenAICompatibleProvider.stream
     k_dummy._yamala()
     assert oc.OpenAICompatibleProvider.headers is ilk_h
+    assert oc.OpenAICompatibleProvider.stream is ilk_s
     assert dp.WireGate.ask is ilk_a
     assert lp.Brain.run is ilk_r
+    # İkinci bir Kopru örneği _etkin_kopru'yu günceller; kapatma eski örneğe bağlı kalmaz
+    k_ikinci = object.__new__(B.Kopru)
+    k_ikinci.secim = SimpleNamespace(adres="http://127.0.0.1:2/v1")
+    k_ikinci._yamala()
+    assert B.Kopru._etkin_kopru is k_ikinci
+    k_ikinci.adres_denetle("http://127.0.0.1:2/v1")
+    k_dummy._yamala()
 
     # B-BIL-02: ask pending vs rejected & label("Working") error safety
     k_dummy.iptal = threading.Event()
@@ -652,7 +672,20 @@ def test_izleme_freefall_izle_iptal_ve_hata_model_olayi(monkeypatch):
 
 def test_bilgisayar_ask_label_hata_fail_closed_ve_emit_pending(monkeypatch):
     from alterego.araclar import bilgisayar as B
+    import freefall.providers.openai_compatible as oc
     import freefall.server.dispatch as dp
+    import freefall.brain.loop as lp
+    for nesne, ad in (
+        (oc.OpenAICompatibleProvider, "headers"),
+        (oc.OpenAICompatibleProvider, "stream"),
+        (dp.WireGate, "ask"),
+        (lp.Brain, "run"),
+        (lp.Brain, "_turn"),
+        (lp.Brain, "_decide"),
+        (B.Kopru, "_yamalandi"),
+        (B.Kopru, "_etkin_kopru"),
+    ):
+        monkeypatch.setattr(nesne, ad, getattr(nesne, ad))
 
     # 1. ask(): Waiting for you label hatası olursa kayit["onay"] False olmalı ve ekran_onayi kayda düşmeli
     k = object.__new__(B.Kopru)

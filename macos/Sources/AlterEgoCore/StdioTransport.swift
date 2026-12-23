@@ -113,7 +113,7 @@ final class StderrLogTail: @unchecked Sendable {
 private final class ProcessIOMonitor: @unchecked Sendable {
     private let queue = DispatchQueue(label: "tr.alterego.stdio.io")
     private let logger: Logger
-    private var framer = JSONLLineBuffer(maxLineBytes: 262_144)
+    private var framer = JSONLLineBuffer(maxLineBytes: 1_048_576)
     private let stderrTail: StderrLogTail
     private let continuation: AsyncStream<TransportOutput>.Continuation
     private let emitLine: @Sendable (FramedLine, AsyncStream<TransportOutput>.Continuation) -> Void

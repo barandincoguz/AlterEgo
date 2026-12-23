@@ -1243,7 +1243,16 @@ def test_freefall_onay_etiketleri_sirali(monkeypatch):
     from freefall.server import dispatch
     from freefall.brain import loop as L
     from alterego.araclar import bilgisayar as B
-    for nesne, ad in ((OpenAICompatibleProvider, "headers"), (dispatch.WireGate, "ask"), (L.Brain, "run")):
+    for nesne, ad in (
+        (OpenAICompatibleProvider, "headers"),
+        (OpenAICompatibleProvider, "stream"),
+        (dispatch.WireGate, "ask"),
+        (L.Brain, "run"),
+        (L.Brain, "_turn"),
+        (L.Brain, "_decide"),
+        (B.Kopru, "_yamalandi"),
+        (B.Kopru, "_etkin_kopru"),
+    ):
         monkeypatch.setattr(nesne, ad, getattr(nesne, ad))
     k = object.__new__(B.Kopru)
     k.onaylar, k.onay_suresi, k.kayit = [], 0.0, "confirm"

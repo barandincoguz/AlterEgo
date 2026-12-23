@@ -496,3 +496,17 @@ def test_izn01_sor_olay_ve_pencere_iptal():
     with patch("alterego.izin.subprocess.Popen", return_value=proc):
         assert ps("Onay", "Ayrıntı", olay=iptal) is False
         assert proc.sonlandirildi is True
+
+
+def test_terminal_ic_ice_bash_ve_eval_derinlik_siniri():
+    komut = "ls"
+    for _ in range(10):
+        komut = f'bash -c "{komut.replace(chr(34), chr(92) + chr(34))}"'
+    karar, _ = T.degerlendir(komut, str(IS))
+    assert karar == "sor"
+
+    eval_komut = "ls"
+    for _ in range(10):
+        eval_komut = f"eval {eval_komut}"
+    karar2, _ = T.degerlendir(eval_komut, str(IS))
+    assert karar2 == "sor"

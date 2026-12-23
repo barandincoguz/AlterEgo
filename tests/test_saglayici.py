@@ -1425,6 +1425,11 @@ def test_sec03_bilinen_alt_dize_buyuk_sirri_bozmaz_ve_ic_ice_acilir():
     m2 = Maske()
     m2._sir = {"⟦SIR-1⟧": "dis:⟦SIR-2⟧", "⟦SIR-2⟧": "ic-deger"}
     assert m2.ac("⟦SIR-1⟧") == "dis:ic-deger"
+    # Dışta kalan bilinen sır (içinde BICIM eşleşmesi olsa bile) eksiksiz maskelenir
+    dis = "prefix-sk-AAAABBBBCCCCDDDDEEEEFFFF"
+    m3 = Maske([dis])
+    g3 = m3.gizle(f"deger={dis}")
+    assert "prefix-" not in g3 and dis not in g3 and m3.ac(g3) == f"deger={dis}"
 
 
 def test_sec04_sir_mi_olmayan_symlink_yolu_cozer(monkeypatch, tmp_path):

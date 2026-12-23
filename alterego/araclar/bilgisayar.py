@@ -179,6 +179,7 @@ class Kopru:
     _tek = None
     _tek_kilit = threading.Lock()
     _yamalandi = False
+    _etkin_kopru = None
 
     @classmethod
     def al(cls):
@@ -243,21 +244,22 @@ class Kopru:
 
     def _yamala(self):
         with Kopru._tek_kilit:
+            Kopru._etkin_kopru = self
             if Kopru._yamalandi:
                 return
             from freefall.providers.openai_compatible import OpenAICompatibleProvider
             from freefall.server import dispatch
             from freefall.brain import loop as L
-            kopru = self
             ilk_baslik = OpenAICompatibleProvider.headers
 
             def denetli_baslik(saglayici):
-                kopru.adres_denetle(saglayici.base_url)
+                Kopru._etkin_kopru.adres_denetle(saglayici.base_url)
                 return ilk_baslik(saglayici)  # Önek önbelleği yalnız RAM'de (model.py: hot_cache_only); diske yazılmaz.
 
             OpenAICompatibleProvider.headers = denetli_baslik
 
             async def ask(gate, cmd, verdict):
+                kopru = Kopru._etkin_kopru
                 ozet = temiz(f"{cmd.raw}", 300)
                 neden = temiz(getattr(verdict, "reason", "") or "", 300)
                 kayit = {"komut": ozet, "neden": neden, "onay": None}
@@ -290,6 +292,7 @@ class Kopru:
             orijinal = L.Brain.run
 
             async def run(brain, task):
+                kopru = Kopru._etkin_kopru
                 brain.decision_timeout = 18.0  # Yerel motor tek kuyruk, doğrulamayı kapatma.
                 brain.cfg.max_tokens = 2000  # sınıra görünmeyen düşünme de dahil: 600'de plan boş dönebiliyordu
                 brain.cfg.overlap = brain.cfg.replan_check = False  # aynı kuyruğa üst üste istek yalnız yavaşlatır
