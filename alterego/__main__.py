@@ -254,11 +254,16 @@ def otomatik_baslatma_var():
 def durum():
     import httpx
     ok = lambda b: f"{YESIL}✓{SIFIR}" if b else f"{KIRMIZI}✗{SIFIR}"  # noqa: E731
+    from . import saglayici
+    s = saglayici.secim()
+    if s.bulut:
+        b = saglayici.baglanti(s)
+        print(ok(b == "hazir"), "Model:", s.baslik, "·", s.model, "" if b == "hazir" else "→ anahtar yok: alterego model sec " + s.saglayici)
     try:
         r = httpx.get(ayar.OMLX + "/models", headers={"Authorization": "Bearer " + ayar.anahtar()}, timeout=5, trust_env=False)
         print(ok(r.status_code == 200), "oMLX", ayar.OMLX, "·", ", ".join(m["id"].split(":")[-1] for m in r.json()["data"]))
     except Exception as e:
-        print(ok(False), "oMLX:", type(e).__name__)
+        print(ok(s.bulut), "oMLX:", "kapalı, Qwen4 gerekince açılır" if s.bulut else type(e).__name__)
     print(ok(ayar.FREEFALL_CLIENT.exists()), "Freefall istemcisi")
     print(ok((ayar.ROOT / "bin/ocr").exists()), "Apple Vision OCR")
     print(ok(ayar.WHISPER.exists() and ayar.WHISPER_MODEL.exists()), "Whisper")

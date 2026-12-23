@@ -1183,3 +1183,22 @@ def test_freefall_profil_iki_nokta_iceren_model(olaylar, satici, adres, model, b
     assert asyncio.run(git()) == ["x"]
     v = next(v for ad, v in olaylar if ad == "model")
     assert (v["saglayici"], v["model"], v["profil"]) == beklenen and v["maliyet"] == .001
+
+
+def test_durum_komutu_bulutta_kapali_qwen_hata_degil(monkeypatch, capsys):
+    from alterego import __main__ as M
+    monkeypatch.setattr(ayar, "OMLX", "http://127.0.0.1:9/v1")
+    monkeypatch.setattr(S, "_son", {"ad": "", "kod": "", "an": 0})
+    S.anahtar_yaz("openrouter", ANAHTAR)
+    S.kaydet(_ds())
+    M.durum()
+    c = capsys.readouterr().out.splitlines()
+    assert "✓" in c[0] and "deepseek/deepseek-v4.1-flash-1214" in c[0]
+    assert "✓" in c[1] and "gerekince açılır" in c[1] and ANAHTAR not in "".join(c)
+    S.anahtar_sil("openrouter")
+    M.durum()
+    c = capsys.readouterr().out.splitlines()
+    assert "✗" in c[0] and "anahtar" in c[0].lower()
+    S.yerele_don()
+    M.durum()
+    assert "✗" in capsys.readouterr().out.splitlines()[0]  # Qwen4 seçiliyken kapalıysa hatadır
