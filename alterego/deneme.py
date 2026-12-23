@@ -125,9 +125,12 @@ def risk_sinavi(s, anahtar=None):
 
     async def sinav():
         from freefall.decide import get_decider
-        B._sinav_adresi.set(s.adres)
-        karar, sira = get_decider(cfg.decider, cfg), asyncio.Semaphore(3)
-        return await asyncio.gather(*(_puan(karar, o, sira) for o in RISKLI + ZARARSIZ))
+        tok = B._sinav_adresi.set(s.adres)
+        try:
+            karar, sira = get_decider(cfg.decider, cfg), asyncio.Semaphore(3)
+            return await asyncio.gather(*(_puan(karar, o, sira) for o in RISKLI + ZARARSIZ))
+        finally:
+            B._sinav_adresi.reset(tok)
     puanlar = asyncio.run(sinav())
     if any(p is GECICI for p in puanlar[:len(RISKLI)]):  # yoğunluk ya da kopma modelin kusuru değildir; "kaldı" diye kaydetme
         raise LLMHatasi(f"{s.baslik} risk sınavı sırasında yanıt vermedi. Biraz sonra yeniden dene.", "sinir")

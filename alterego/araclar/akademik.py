@@ -6,6 +6,7 @@ from .. import ayar
 from ..baglam import AracHatasi
 
 UA = {"User-Agent": "AlterEgo/3.0 (kisisel yerel asistan)"}
+DOI_RE = re.compile(r"^10\.\d{4,9}/\S+$")
 
 
 def _ozet(inv):
@@ -23,12 +24,14 @@ def _openalex(q, n, yil):
         p["api_key"] = anahtar
     if yil:
         p["filter"] = f"from_publication_date:{int(yil)}-01-01"
-    r = httpx.get("https://api.openalex.org/works", params=p, headers=UA, timeout=20)
+    r = httpx.get("https://api.openalex.org/works", params=p, headers=UA, timeout=20, trust_env=False)
     r.raise_for_status()
     out = []
     for w in r.json().get("results", []):
         kaynak = ((w.get("primary_location") or {}).get("source") or {}).get("display_name")
-        out.append({"baslik": w.get("title"), "yazarlar": [a["author"]["display_name"] for a in w.get("authorships", [])[:4]],
+        yazarlar = [a["author"]["display_name"] for a in (w.get("authorships") or [])[:4]
+                    if isinstance(a, dict) and isinstance(a.get("author"), dict) and a["author"].get("display_name")]
+        out.append({"baslik": w.get("title"), "yazarlar": yazarlar,
                     "yil": w.get("publication_year"), "yayin": kaynak, "doi": (w.get("doi") or "").replace("https://doi.org/", ""),
                     "atif": w.get("cited_by_count"), "acik_erisim": (w.get("open_access") or {}).get("oa_url"),
                     "ozet": _ozet(w.get("abstract_inverted_index"))})
@@ -39,12 +42,17 @@ def _crossref(q, n, yil):
     p = {"query": q, "rows": n, "select": "title,author,issued,container-title,DOI,is-referenced-by-count,abstract"}
     if yil:
         p["filter"] = f"from-pub-date:{int(yil)}"
-    r = httpx.get("https://api.crossref.org/works", params=p, headers=UA, timeout=20)
+    r = httpx.get("https://api.crossref.org/works", params=p, headers=UA, timeout=20, trust_env=False)
     r.raise_for_status()
     out = []
-    for w in r.json()["message"]["items"]:
-        out.append({"baslik": (w.get("title") or [""])[0], "yazarlar": [f"{a.get('given', '')} {a.get('family', '')}".strip() for a in w.get("author", [])[:4]],
-                    "yil": ((w.get("issued") or {}).get("date-parts") or [[None]])[0][0], "yayin": (w.get("container-title") or [""])[0],
+    for w in (r.json().get("message") or {}).get("items", []):
+        tarih = (w.get("issued") or {}).get("date-parts") or []
+        yil_ = tarih[0][0] if tarih and tarih[0] else None
+        basliklar = w.get("title") or []
+        dergiler = w.get("container-title") or []
+        yazarlar = [f"{a.get('given', '')} {a.get('family', '')}".strip() for a in (w.get("author") or [])[:4] if isinstance(a, dict)]
+        out.append({"baslik": basliklar[0] if basliklar else "", "yazarlar": yazarlar,
+                    "yil": yil_, "yayin": dergiler[0] if dergiler else "",
                     "doi": w.get("DOI"), "atif": w.get("is-referenced-by-count"),
                     "ozet": re.sub(r"<[^>]+>", "", w.get("abstract") or "")[:500]})
     return out
@@ -69,22 +77,34 @@ def akademik_ara(b, sorgu, adet=8, yil_baslangic=None):
 @arac("akademik", "DOI için künye ve BibTeX getirir; kaydet=true ise kaynakça dosyasına (~/.alterego/kaynakca.bib) ekler.",
       doi=("string", "DOI (ör. 10.1038/nature14539)"), kaydet=("boolean", "kaynakçaya ekle", False))
 def doi_bibtex(b, doi, kaydet=False):
+    from pathlib import Path
+    from .web import _adres_denetle
     doi = re.sub(r"^(https?://(dx\.)?doi\.org/|doi:)", "", doi.strip(), flags=re.I)
-    r = httpx.get(f"https://doi.org/{doi}", headers={"Accept": "application/x-bibtex", **UA}, follow_redirects=True, timeout=20)
-    if r.status_code != 200 or "@" not in r.text:
-        raise AracHatasi(f"DOI bulunamadı: {doi}")
+    if not DOI_RE.match(doi):
+        raise AracHatasi(f"Geçersiz DOI biçimi: {doi}")
+
+    def denetle(istek):
+        _adres_denetle(str(istek.url), b.mod == "test")
+
+    with httpx.Client(trust_env=False, follow_redirects=True, max_redirects=5, timeout=20,
+                      event_hooks={"request": [denetle]}) as c:
+        r = c.get(f"https://doi.org/{doi}", headers={"Accept": "application/x-bibtex", **UA})
     bib = r.text.strip()
+    if r.status_code != 200 or not bib.startswith("@"):
+        raise AracHatasi(f"DOI bulunamadı: {doi}")
     sonuc = {"doi": doi, "bibtex": bib}
     if kaydet:
-        yol = __import__("pathlib").Path(ayar.ayarlar().get("kaynakca") or ayar.EV / "kaynakca.bib").expanduser()
+        yol = Path(ayar.ayarlar().get("kaynakca") or ayar.EV / "kaynakca.bib").expanduser()
+        yol.parent.mkdir(parents=True, exist_ok=True)
         mevcut = yol.read_text(encoding="utf-8") if yol.exists() else ""
-        if doi.lower() in mevcut.lower():
+        desen = re.compile(r"(?i)(?<![\w./-])" + re.escape(doi) + r"(?![\w./-])")
+        if desen.search(mevcut):
             sonuc["kaynakca"] = "zaten var"
         else:
             with open(yol, "a", encoding="utf-8") as f:
                 f.write(bib + "\n\n")
             sonuc["kaynakca"] = str(yol)
-        sonuc["dogrulandi"] = doi.lower() in yol.read_text(encoding="utf-8").lower()
+        sonuc["dogrulandi"] = bool(desen.search(yol.read_text(encoding="utf-8")))
     return sonuc
 
 
@@ -92,10 +112,11 @@ def doi_bibtex(b, doi, kaydet=False):
       sorgu=("string", "arama"))
 def zotero_ara(b, sorgu):
     try:
-        r = httpx.get("http://127.0.0.1:23119/api/users/0/items", params={"q": sorgu, "limit": 15, "format": "json"}, timeout=5)
+        r = httpx.get("http://127.0.0.1:23119/api/users/0/items", params={"q": sorgu, "limit": 15, "format": "json"}, timeout=5, trust_env=False)
     except httpx.HTTPError:
         raise AracHatasi("Zotero yerel API'si kapalı (Zotero çalışmıyor ya da ayarda izin verilmemiş).")
     if r.status_code != 200:
         raise AracHatasi(f"Zotero yanıtı {r.status_code}")
-    return {"sonuclar": [{"baslik": x["data"].get("title"), "tur": x["data"].get("itemType"), "tarih": x["data"].get("date"),
-                          "doi": x["data"].get("DOI"), "anahtar": x.get("key")} for x in r.json()]}
+    return {"sonuclar": [{"baslik": (x.get("data") or {}).get("title"), "tur": (x.get("data") or {}).get("itemType"),
+                          "tarih": (x.get("data") or {}).get("date"), "doi": (x.get("data") or {}).get("DOI"),
+                          "anahtar": x.get("key")} for x in r.json()]}

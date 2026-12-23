@@ -7,7 +7,7 @@ from ..baglam import AracHatasi
 
 
 def osa(betik, *argv, zaman=30):
-    r = subprocess.run(["osascript", "-e", betik, *argv], capture_output=True, text=True, timeout=zaman)
+    r = subprocess.run(["osascript", "-e", betik, "--", *argv], capture_output=True, text=True, timeout=zaman)
     if r.returncode != 0:
         raise AracHatasi("AppleScript: " + r.stderr.strip()[:300] + " (Otomasyon izni gerekebilir: Sistem Ayarları → Gizlilik → Otomasyon)")
     return r.stdout.strip()
@@ -17,17 +17,40 @@ def ocr_dosya(p: Path):
     from PIL import Image
     import io
     from .bilgisayar import ocr_png
-    im = Image.open(p)
-    im.thumbnail((4096, 4096))
-    buf = io.BytesIO()
-    im.convert("RGB").save(buf, "PNG")
-    return "\n".join(r["text"] for r in ocr_png(buf.getvalue()) if r["confidence"] > 0.3)
+    with Image.open(p) as im:
+        im.thumbnail((4096, 4096))
+        rgb = im.convert("RGB")
+        buf = io.BytesIO()
+        rgb.save(buf, "PNG")
+        veri = buf.getvalue()
+        if len(veri) > 8 * 1024 * 1024:
+            for kalite in (85, 70, 50):
+                buf = io.BytesIO()
+                rgb.save(buf, "JPEG", quality=kalite)
+                veri = buf.getvalue()
+                if len(veri) <= 8 * 1024 * 1024:
+                    break
+            if len(veri) > 8 * 1024 * 1024:
+                rgb.thumbnail((2048, 2048))
+                buf = io.BytesIO()
+                rgb.save(buf, "JPEG", quality=70)
+                veri = buf.getvalue()
+    return "\n".join(r["text"] for r in ocr_png(veri) if r["confidence"] > 0.3)
 
 
 @arac("mac", "macOS Hatırlatıcılar'a hatırlatıcı ekler (iPhone ile eşitlenir). zaman: 'YYYY-MM-DD HH:MM'.", yazar=True,
       baslik=("string", "hatırlatıcı"), zaman=("string", "uyarı zamanı (isteğe bağlı)", False),
       liste=("string", "liste adı (isteğe bağlı)", False), notlar=("string", "not", False))
 def hatirlatici_ekle(b, baslik, zaman=None, liste=None, notlar=None):
+    import re
+    from datetime import datetime
+    if zaman:
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}", zaman):
+            raise AracHatasi("Geçersiz zaman biçimi. 'YYYY-MM-DD HH:MM' kullanın.")
+        try:
+            datetime.strptime(zaman, "%Y-%m-%d %H:%M")
+        except ValueError as e:
+            raise AracHatasi("Geçersiz tarih/saat.") from e
     if b.mod == "test":
         b.ek.setdefault("hatirlaticilar", []).append((baslik, zaman, liste))
         return {"eklendi": baslik, "dogrulandi": True, "test": True}
@@ -43,6 +66,7 @@ tell application "Reminders"
   if n is not "" then set body of r to n
   if z is not "" then
     set d to current date
+    set day of d to 1
     set year of d to (text 1 thru 4 of z) as integer
     set month of d to (text 6 thru 7 of z) as integer
     set day of d to (text 9 thru 10 of z) as integer
@@ -106,6 +130,8 @@ def kestirmeleri_listele(b):
     if b.mod == "test":
         return {"kestirmeler": ["Test Kestirmesi"]}
     r = subprocess.run(["shortcuts", "list"], capture_output=True, text=True, timeout=30)
+    if r.returncode != 0:
+        raise AracHatasi("Kestirmeler listelenemedi: " + r.stderr.strip()[:200])
     return {"kestirmeler": r.stdout.splitlines()[:200]}
 
 
@@ -113,6 +139,8 @@ def kestirmeleri_listele(b):
       "ayarda serbest bırakılmamışsa onay istenir.", yazar=True,
       ad=("string", "kestirme adı"), girdi=("string", "girdi metni (isteğe bağlı)", False))
 def kestirme_calistir(b, ad, girdi=None):
+    if not ad or ad.startswith("-"):
+        raise AracHatasi("Geçersiz kestirme adı.")
     if b.mod == "test":
         r = b.izin.kritik("kestirme", f"Kestirme çalıştır: {ad}", "", {"ad": ad}, lambda: {"cikti": "", "dogrulandi": True})
         return r.get("sonuc") or r

@@ -1,5 +1,5 @@
 """Google Workspace MCP. Okuma ve kontrollü yazma için ayrı OAuth seçenekleri."""
-import json, re, time
+import contextlib, json, re, threading, time
 from urllib.parse import urlsplit, unquote
 from . import arac
 from .. import ayar
@@ -63,6 +63,7 @@ def onay_metni(args, n=1300):
             kalan.append(f"{k}: {json.dumps(v, ensure_ascii=False)[:200]}")
     return "\n".join(satir + kalan)[:n]
 _istemciler: dict = {}
+_token_kilit = threading.Lock()
 
 
 def hesap_istegi(metin):
@@ -96,9 +97,11 @@ def hesap_araci(ad, args=None, okundu=False):
     if ad.startswith("g_") or ad in {"google_durum", "hafiza_ara"}:
         return True
     if ad == "uygulama_ac":
-        h = str((args or {}).get("hedef", "")).strip()
-        u = urlsplit(h if "://" in h else "https://" + h if h.startswith("www.") else "")
-        return args is None or not re.search(r"[:/\\]", h) or _hesap_sayfasi(u)
+        if args is None:
+            return True
+        h = str(args.get("hedef", "")).strip()
+        u = urlsplit(h if "://" in h else "https://" + h if h.lower().startswith("www.") else "")
+        return (not re.search(r"[:/\\]", h) and not h.lower().startswith("www.")) or _hesap_sayfasi(u)
     return ad == "bilgisayar" and not okundu
 
 
@@ -133,18 +136,27 @@ def yazma_acik():
 
 def _token():
     import keyring
+    from keyring.errors import KeyringError
+    from google.auth.exceptions import GoogleAuthError
     from google.oauth2.credentials import Credentials
     from google.auth.transport.requests import Request
-    s = keyring.get_password(SERVIS, "google")
-    if not s or not _kapsam(json.loads(s)):
-        raise AracHatasi("Google okuma bağlantısı gerekli. alterego google-bagla <Desktop OAuth JSON yolu>")
-    c = Credentials.from_authorized_user_info(json.loads(s))
-    if not c.valid:
-        c.refresh(Request())
-        if c.granted_scopes and set(c.granted_scopes) != set(json.loads(s)["scopes"]):
-            raise AracHatasi("Google kapsamı değişti. Yeniden bağlanın.")
-        keyring.set_password(SERVIS, "google", c.to_json())
-    return c.token
+    with _token_kilit:
+        try:
+            s = keyring.get_password(SERVIS, "google")
+            if not s or not _kapsam(json.loads(s)):
+                raise AracHatasi("Google okuma bağlantısı gerekli. alterego google-bagla <Desktop OAuth JSON yolu>")
+            kayit = json.loads(s)
+            c = Credentials.from_authorized_user_info(kayit)
+            if not c.valid:
+                c.refresh(Request())
+                if c.granted_scopes and set(c.granted_scopes) != set(kayit["scopes"]):
+                    raise AracHatasi("Google kapsamı değişti. Yeniden bağlanın.")
+                keyring.set_password(SERVIS, "google", c.to_json())
+            return c.token
+        except AracHatasi:
+            raise
+        except (GoogleAuthError, KeyringError, ValueError, KeyError, TypeError, OSError) as e:
+            raise AracHatasi(f"Google kimlik doğrulaması yenilenemedi: {type(e).__name__}") from e
 
 
 def bagla(json_yolu, yazma=False):
@@ -167,6 +179,9 @@ def bagla(json_yolu, yazma=False):
     if set(c.granted_scopes or c.scopes or ()) != set(kapsam) or not _kapsam(json.loads(c.to_json())):
         raise AracHatasi("Beklenen iki kapsam veya yenileme anahtarı eksik ya da izinler fazla. Kaydedilmedi.")
     keyring.set_password(SERVIS, "google", c.to_json())
+    for c_ in list(_istemciler.values()):
+        with contextlib.suppress(Exception):
+            c_.close()
     _istemciler.clear()
     return "bağlandı (kontrollü yazma)" if yazma else "bağlandı"
 
@@ -214,9 +229,9 @@ def araclar():
                 out[ad] = (urun, t["name"], (t.get("description") or "")[:400], t.get("inputSchema") or {"type": "object"})
         except Exception as e:
             hatalar.append(f"{urun}: {type(e).__name__}: {str(e)[:120]}")
-    if out:
+    if out and not hatalar:
         p.write_text(json.dumps({"zaman": time.time(), "uclar": uclar(), "araclar": out}, ensure_ascii=False))
-    elif hatalar:
+    elif not out and hatalar:
         raise AracHatasi("Google MCP sunucularına ulaşılamadı: " + "; ".join(hatalar))
     return out
 
@@ -347,21 +362,35 @@ def _etkinlik(v, args, eski):
             continue
         zaman = v[alan]
         if zaman.get("date"):
-            if not args.get("allDay") or zaman["date"] != istek:
+            if not args.get("allDay") or zaman["date"] != str(istek)[:10]:
                 return False
             continue
-        beklenen, gercek = datetime.fromisoformat(istek), datetime.fromisoformat(zaman["dateTime"])
+        try:
+            beklenen, gercek = datetime.fromisoformat(istek), datetime.fromisoformat(zaman["dateTime"])
+        except (KeyError, TypeError, ValueError):
+            return False
         if beklenen.tzinfo is None:
-            bolge = ZoneInfo(args.get("timeZone") or zaman["timeZone"])
+            tz_adi = args.get("timeZone") or zaman.get("timeZone")
+            if not tz_adi:
+                return False
+            try:
+                bolge = ZoneInfo(tz_adi)
+            except Exception:
+                return False
             beklenen = beklenen.replace(tzinfo=bolge)
             if beklenen.utcoffset() != beklenen.replace(fold=1).utcoffset():
                 return False
-        if gercek != beklenen:
+        if gercek.tzinfo is None or gercek != beklenen:
             return False
+
+    kendisi = {x["email"].casefold() for x in v.get("attendees", [])
+               if isinstance(x, dict) and x.get("self") and x.get("organizer") and x.get("email")}
 
     def adresler(liste):
         return {(x["email"] if isinstance(x, dict) else x).casefold() for x in liste
-                if not (isinstance(x, dict) and x.get("self") and x.get("organizer"))}
+                if not (isinstance(x, dict) and x.get("self") and x.get("organizer"))
+                and (x.get("email") if isinstance(x, dict) else x)
+                and (x["email"] if isinstance(x, dict) else x).casefold() not in kendisi}
     davetliler = adresler(eski.get("attendees", []))
     for alan in ("attendeeEmails", "attendees", "addedAttendeeEmails", "addedAttendees"):
         davetliler.update(adresler(args.get(alan, [])))
@@ -458,11 +487,11 @@ def _canli(b, urun, ad, args):
                 ok = (kid == args.get("eventId", kid) and v.get("id") == kid
                       and _etkinlik(v, args, onizleme.get("mevcut_hedef", {})))
             elif ad == "create_draft":
-                v = _nesne(cagir("get_draft", {"draftId": kid}), urun)
+                v = _nesne(cagir("get_draft", {"draftId": kid, "messageFormat": "FULL_CONTENT"}), urun)
                 m = v.get("message", v)
                 ok = v.get("id") == kid and _posta(m) == _posta(args)
             else:
-                v = _nesne(cagir("get_message", {"messageId": kid}), urun)
+                v = _nesne(cagir("get_message", {"messageId": kid, "messageFormat": "FULL_CONTENT"}), urun)
                 ok = (kid == args.get("messageId", kid) and v.get("id") == kid and
                       ("TRASH" if ad == "trash_message" else "SENT") in v.get("labelIds", []))
                 if ad == "send_message":
