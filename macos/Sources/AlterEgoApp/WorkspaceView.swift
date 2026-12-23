@@ -96,6 +96,11 @@ struct WorkspaceView: View {
                         Label(SidebarSection.memory.titleTR, systemImage: SidebarSection.memory.symbolName)
                     }
                     .accessibilityIdentifier("sidebar-memory")
+
+                    NavigationLink(value: SidebarSection.model) {
+                        Label(SidebarSection.model.titleTR, systemImage: SidebarSection.model.symbolName)
+                    }
+                    .accessibilityIdentifier("sidebar-model")
                 }
 
                 Section("Sohbetler") {
@@ -186,7 +191,15 @@ struct WorkspaceView: View {
 
             if let health = store.systemHealth {
                 VStack(alignment: .leading, spacing: Spacing.xs) {
-                    statusRow(label: "Model", value: health.omlx ? health.model : "oMLX kapalı", ok: health.omlx)
+                    Button {
+                        selectedSection = .model
+                    } label: {
+                        statusRow(label: "Model", value: health.modelLabel, ok: health.modelOK)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Modeli değiştir (⌘4)")
+                    .accessibilityIdentifier("sidebar-model-link")
                     let izinEksik = !(health.permissions?.missing.isEmpty ?? true)
                     statusRow(label: "Freefall", value: !health.freefall ? "Derlenmemiş" : izinEksik ? "İzin gerekli" : "Hazır",
                               ok: health.freefall && !izinEksik)
@@ -271,6 +284,8 @@ struct WorkspaceView: View {
             ChatPaneView(store: store, draftInput: $draftInput)
         case .memory:
             MemoryPaneView(store: store)
+        case .model:
+            ModelSettingsView(store: store)
         }
     }
 

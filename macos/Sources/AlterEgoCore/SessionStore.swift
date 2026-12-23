@@ -42,6 +42,14 @@ public final class SessionStore {
     public var memoryFeedback: String?
     public var isMutatingMemory: Bool = false
 
+    // Model settings page
+    public private(set) var modelSettings: ModelSettings?
+    public private(set) var modelList: [ModelInfo] = []
+    public private(set) var isLoadingModels = false
+    public private(set) var isChoosingModel = false
+    public var modelFeedback: ModelFeedback?
+    private var modelListRequest: String?
+
     // Protocol diagnostics counters (safe metadata only)
     public var rejectedMalformedCount: Int = 0
     public var rejectedMissingIDCount: Int = 0
@@ -184,6 +192,50 @@ public final class SessionStore {
         }
     }
 
+    // MARK: - Model settings
+    public func loadModelSettings() async {
+        await sendModelCommand("model_ayar") { .modelAyar(istek: $0) }
+    }
+
+    public func loadModels(provider: String, address: String = "") async {
+        clearModelList()
+        modelListRequest = await sendModelCommand("model_listesi") { .modelListesi(istek: $0, saglayici: provider, adres: address) }
+        isLoadingModels = modelListRequest != nil
+    }
+
+    public func clearModelList() {
+        modelList = []
+        modelListRequest = nil
+        isLoadingModels = false
+    }
+
+    public func chooseModel(_ choice: ModelChoice) async {
+        guard !isBusy, !isChoosingModel else { return }
+        isChoosingModel = true
+        modelFeedback = nil
+        if await sendModelCommand("model_sec", { .modelSec(istek: $0, secim: choice) }) == nil { isChoosingModel = false }
+    }
+
+    public func deleteModelKey(provider: String) async {
+        modelFeedback = nil
+        await sendModelCommand("model_anahtar_sil") { .modelAnahtarSil(istek: $0, saglayici: provider) }
+    }
+
+    @discardableResult
+    private func sendModelCommand(_ tur: String, _ build: (String) -> ClientCommand) async -> String? {
+        guard connectionState.isReady, let transport = activeTransport else { return nil }
+        let reqID = makeRequestID(prefix: "model")
+        pendingUtilityRequests[reqID] = tur
+        do {
+            try await transport.send(build(reqID))
+            return reqID
+        } catch {
+            pendingUtilityRequests.removeValue(forKey: reqID)
+            modelFeedback = ModelFeedback(text: "İstek gönderilemedi.", isError: true)
+            return nil
+        }
+    }
+
     private func ensureModelWatch() {
         guard modelState != .hazir, modelWatchTask == nil else { return }
         let timing = modelWatchTiming
@@ -212,7 +264,7 @@ public final class SessionStore {
                 ensureModelWatch()
             }
         }
-        if status.omlx {
+        if status.omlx || status.cloud {
             modelStartRequestedAt = nil
             modelState = .hazir
         } else if status.omlxSurec {
@@ -744,6 +796,8 @@ public final class SessionStore {
                 archiveTurn(turns[idx], answer: yanit, hassas: hassas)
             }
 
+            if systemHealth?.cloud == true { await refreshSystemStatus() }  // kredi, anahtar ve bağlantı durumu görevle değişir
+
             // If user requested New Session while task was running, now safely send `.yeni`.
             if pendingNewSessionAfterCancel, let transport = activeTransport {
                 pendingNewSessionAfterCancel = false
@@ -813,15 +867,40 @@ public final class SessionStore {
             systemHealth = status
             applyModelHealth(status)
 
+        case .modelAyar(let istek, let ayar):
+            pendingUtilityRequests.removeValue(forKey: istek)
+            modelSettings = ayar
+
+        case .modelListesi(let istek, _, let modeller):
+            pendingUtilityRequests.removeValue(forKey: istek)
+            guard istek == modelListRequest else { return }  // başka sağlayıcıya geçildi
+            isLoadingModels = false
+            modelList = modeller
+
+        case .modelSecildi(let istek, let secim):
+            pendingUtilityRequests.removeValue(forKey: istek)
+            isChoosingModel = false
+            modelFeedback = ModelFeedback(text: secim.summary, isError: false)
+            await loadModelSettings()
+            await refreshSystemStatus()
+
         case .sesMetin(let istek, let metin):
             await handleVoiceText(istek: istek, metin: metin)
 
-        case .hata(let istek, let kod):
+        case .hata(let istek, let kod, let neden):
             pendingVoiceRequests.remove(istek)
             let utility = pendingUtilityRequests.removeValue(forKey: istek)
             if utility == "model_baslat" {
                 modelStartRequestedAt = nil
                 modelState = .kapali
+            }
+            if let utility, ["model_ayar", "model_listesi", "model_sec", "model_anahtar_sil"].contains(utility) {
+                if utility == "model_sec" { isChoosingModel = false }
+                if istek == modelListRequest { isLoadingModels = false }
+                if utility != "model_listesi" || istek == modelListRequest {
+                    modelFeedback = ModelFeedback(text: neden ?? Self.humanErrorTR(for: kod), isError: true)
+                }
+                return
             }
             if utility == "bugun" {
                 isLoadingToday = false
@@ -864,6 +943,8 @@ public final class SessionStore {
         freefallState = .idle
         pendingUtilityRequests.removeAll()
         isLoadingToday = false
+        isLoadingModels = false
+        isChoosingModel = false
         modelPollTask?.cancel()
         modelPollTask = nil
         modelWatchTask?.cancel()

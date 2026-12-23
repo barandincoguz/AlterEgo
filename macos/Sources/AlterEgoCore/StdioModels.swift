@@ -14,6 +14,10 @@ public enum ClientCommand: Sendable, Equatable {
     case ses(istek: String, dosya: String)
     case bugun(istek: String)
     case gecmisYukle(istek: String, turlar: [HistoryTurn])
+    case modelAyar(istek: String)
+    case modelListesi(istek: String, saglayici: String, adres: String)
+    case modelSec(istek: String, secim: ModelChoice)
+    case modelAnahtarSil(istek: String, saglayici: String)
 
     public var requestID: String {
         switch self {
@@ -29,7 +33,11 @@ public enum ClientCommand: Sendable, Equatable {
              .modelBaslat(let istek),
              .ses(let istek, _),
              .bugun(let istek),
-             .gecmisYukle(let istek, _):
+             .gecmisYukle(let istek, _),
+             .modelAyar(let istek),
+             .modelListesi(let istek, _, _),
+             .modelSec(let istek, _),
+             .modelAnahtarSil(let istek, _):
             return istek
         }
     }
@@ -49,6 +57,10 @@ public enum ClientCommand: Sendable, Equatable {
         case .ses: return "ses"
         case .bugun: return "bugun"
         case .gecmisYukle: return "gecmis_yukle"
+        case .modelAyar: return "model_ayar"
+        case .modelListesi: return "model_listesi"
+        case .modelSec: return "model_sec"
+        case .modelAnahtarSil: return "model_anahtar_sil"
         }
     }
 
@@ -92,6 +104,16 @@ public enum ClientCommand: Sendable, Equatable {
                 "istek": istek,
                 "turlar": turlar.map { ["kullanici": $0.kullanici, "asistan": $0.asistan] },
             ]
+        case .modelAyar(let istek):
+            payload = ["tur": "model_ayar", "istek": istek]
+        case .modelListesi(let istek, let saglayici, let adres):
+            payload = ["tur": "model_listesi", "istek": istek, "saglayici": saglayici, "adres": adres]
+        case .modelSec(let istek, let secim):
+            payload = ["tur": "model_sec", "istek": istek, "saglayici": secim.provider, "model": secim.model, "adres": secim.address,
+                       "saklamasin": secim.noRetention, "yedek": secim.fallback]
+            if let key = secim.key, !key.isEmpty { payload["anahtar"] = key }
+        case .modelAnahtarSil(let istek, let saglayici):
+            payload = ["tur": "model_anahtar_sil", "istek": istek, "saglayici": saglayici]
         }
         var data = try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
         data.append(0x0A)
@@ -313,9 +335,15 @@ public struct SystemHealthStatus: Sendable, Equatable {
     public let google: GoogleConnectionMode
     public let permissions: MacPermissions?
     public let monitoring: MonitoringLinks?
+    /// Qwen4 dışında bir model seçili; `model` ve `link` ona aittir.
+    public let cloud: Bool
+    public let link: ModelLink
 
     public init(omlx: Bool, model: String, freefall: Bool, ocr: Bool, whisper: Bool, google: GoogleConnectionMode,
-                omlxSurec: Bool = false, permissions: MacPermissions? = nil, monitoring: MonitoringLinks? = nil) {
+                omlxSurec: Bool = false, permissions: MacPermissions? = nil, monitoring: MonitoringLinks? = nil,
+                cloud: Bool = false, link: ModelLink = .ready) {
+        self.cloud = cloud
+        self.link = link
         self.monitoring = monitoring
         self.permissions = permissions
         self.omlx = omlx
@@ -345,7 +373,10 @@ public enum ServerEvent: Sendable, Equatable {
     case sesMetin(istek: String, metin: String)
     case bugun(istek: String, ozet: TodaySummary)
     case gecmisYuklendi(istek: String, adet: Int)
-    case hata(istek: String, kod: String)
+    case modelAyar(istek: String, ayar: ModelSettings)
+    case modelListesi(istek: String, saglayici: String, modeller: [ModelInfo])
+    case modelSecildi(istek: String, secim: ModelSelection)
+    case hata(istek: String, kod: String, neden: String? = nil)
 
     public var requestID: String {
         switch self {
@@ -365,7 +396,10 @@ public enum ServerEvent: Sendable, Equatable {
              .sesMetin(let istek, _),
              .bugun(let istek, _),
              .gecmisYuklendi(let istek, _),
-             .hata(let istek, _):
+             .modelAyar(let istek, _),
+             .modelListesi(let istek, _, _),
+             .modelSecildi(let istek, _),
+             .hata(let istek, _, _):
             return istek
         }
     }
@@ -388,6 +422,9 @@ public enum ServerEvent: Sendable, Equatable {
         case .sesMetin: return "ses_metin"
         case .bugun: return "bugun"
         case .gecmisYuklendi: return "gecmis_yuklendi"
+        case .modelAyar: return "model_ayar"
+        case .modelListesi: return "model_listesi"
+        case .modelSecildi: return "model_secildi"
         case .hata: return "hata"
         }
     }

@@ -2,7 +2,7 @@ import Foundation
 import Testing
 @testable import AlterEgoCore
 
-private actor MockStdioTransport: StdioTransportProtocol {
+actor MockStdioTransport: StdioTransportProtocol {
     var sentCommands: [ClientCommand] = []
     private var continuation: AsyncStream<TransportOutput>.Continuation?
     var shutdownCalled = false

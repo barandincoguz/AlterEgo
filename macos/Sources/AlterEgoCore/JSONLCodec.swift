@@ -246,7 +246,9 @@ public enum StdioDecoder {
                     google: google,
                     omlxSurec: (object["omlx_surec"] as? Bool) ?? false,
                     permissions: MacPermissions(json: object["izinler"]),
-                    monitoring: MonitoringLinks(json: object["izleme"])
+                    monitoring: MonitoringLinks(json: object["izleme"]),
+                    cloud: (object["bulut"] as? Bool) ?? false,
+                    link: (object["baglanti"] as? String).flatMap(ModelLink.init) ?? .ready
                 )
             ))
 
@@ -259,9 +261,22 @@ public enum StdioDecoder {
         case "gecmis_yuklendi":
             return .event(.gecmisYuklendi(istek: istek, adet: (object["adet"] as? Int) ?? 0))
 
+        case "model_ayar":
+            guard let secim = ModelSelection(json: object["secim"]) else { return .malformedJSON }
+            let saglayicilar = ((object["saglayicilar"] as? [Any]) ?? []).compactMap(ModelProvider.init)
+            return .event(.modelAyar(istek: istek, ayar: ModelSettings(selection: secim, providers: saglayicilar)))
+
+        case "model_listesi":
+            return .event(.modelListesi(istek: istek, saglayici: (object["saglayici"] as? String) ?? "",
+                                        modeller: ((object["modeller"] as? [Any]) ?? []).compactMap(ModelInfo.init)))
+
+        case "model_secildi":
+            guard let secim = ModelSelection(json: object["secim"]) else { return .malformedJSON }
+            return .event(.modelSecildi(istek: istek, secim: secim))
+
         case "hata":
             let kod = (object["kod"] as? String) ?? "bilinmeyen"
-            return .event(.hata(istek: istek, kod: kod))
+            return .event(.hata(istek: istek, kod: kod, neden: object["neden"] as? String))
 
         default:
             return .unknownEvent(tur: tur, istek: istek)

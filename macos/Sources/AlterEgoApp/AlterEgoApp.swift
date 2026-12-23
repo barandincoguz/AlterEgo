@@ -7,6 +7,7 @@ enum SidebarSection: String, Hashable, Identifiable {
     case today
     case chat
     case memory
+    case model
 
     var id: String { rawValue }
 
@@ -15,6 +16,7 @@ enum SidebarSection: String, Hashable, Identifiable {
         case .today: return "Bugün"
         case .chat: return "Sohbet"
         case .memory: return "Hafıza"
+        case .model: return "Model"
         }
     }
 
@@ -23,6 +25,7 @@ enum SidebarSection: String, Hashable, Identifiable {
         case .today: return "sun.max"
         case .chat: return "bubble.left"
         case .memory: return "books.vertical"
+        case .model: return "cpu"
         }
     }
 }
@@ -317,6 +320,11 @@ struct AlterEgoApp: App {
                     selectedSection = .memory
                 }
                 .keyboardShortcut("3", modifiers: .command)
+
+                Button("Model") {
+                    selectedSection = .model
+                }
+                .keyboardShortcut("4", modifiers: .command)
 
                 Divider()
 
