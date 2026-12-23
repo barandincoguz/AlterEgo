@@ -188,14 +188,24 @@ def _model_olculeri():
 
 
 # ---- Freefall ----
-def _profil(model):
-    return str(model).rsplit(":", 1)[-1]
+def _freefall_kimlik(sag):
+    """(sağlayıcı, model, profil). Yalnız oMLX'te ":" sonrası profildir; bulutta modelin adına dahildir (a/b:tee)."""
+    if str(getattr(sag, "base_url", ayar.OMLX)).rstrip("/") == ayar.OMLX.rstrip("/"):
+        model, _, profil = str(sag.model).rpartition(":")
+        return "yerel", model or ayar.MODEL, profil
+    return str(getattr(sag, "vendor", "?")), str(sag.model), "ekran"
 
 
-def model_olayi(kaynak, profil, kullanim, **ek):
+def model_alani(saglayici, model, kullanim):
+    """Yanıtı gerçekte üreten model ve sağlayıcının bildirdiği dolar maliyeti (bildirmiyorsa alan yazılmaz)."""
+    m = (kullanim or {}).get("cost")
+    return {"saglayici": saglayici, "model": model, "maliyet": m if isinstance(m, (int, float)) else None}
+
+
+def model_olayi(kaynak, profil, kullanim, saglayici="yerel", model=ayar.MODEL, **ek):
     """Tek biçimli model çağrısı kaydı; panodaki token ve hız tabloları bunu toplar."""
     k = kullanim or {}
-    olay("model", kaynak=kaynak, profil=profil, prompt_tokens=k.get("prompt_tokens"), completion_tokens=k.get("completion_tokens"),
+    olay("model", kaynak=kaynak, profil=profil, **model_alani(saglayici, model, k), prompt_tokens=k.get("prompt_tokens"), completion_tokens=k.get("completion_tokens"),
          onbellek=(k.get("prompt_tokens_details") or {}).get("cached_tokens"), decode=k.get("generation_tokens_per_second"),
          ttft=k.get("time_to_first_token"), **ek)
 
@@ -211,8 +221,10 @@ def model_niteligi(s, kullanim, bitis=None):
             s.set_attribute(ad, v)
 
 
-def chat_alani(profil):
-    return {"gen_ai.operation.name": "chat", "gen_ai.provider.name": "omlx", "gen_ai.request.model": ayar.MODEL, "alterego.profil": profil}
+def chat_alani(profil, secim=None):
+    ad, model = (secim.saglayici, secim.model) if secim else ("yerel", ayar.MODEL)
+    return {"gen_ai.operation.name": "chat", "gen_ai.provider.name": "omlx" if ad == "yerel" else ad, "gen_ai.request.model": model,
+            "alterego.profil": profil}
 
 
 def freefall_izle(Beyin, Saglayici):
@@ -221,9 +233,10 @@ def freefall_izle(Beyin, Saglayici):
 
     async def stream(sag, messages, *, images=(), **kw):
         # Üreteç içinde bağlam takılmaz (yield sınırında kopar): span elle başlatılıp bitirilir.
-        profil, t0 = _profil(sag.model), time.monotonic()
+        (saglayici, model, profil), t0 = _freefall_kimlik(sag), time.monotonic()
         s = trace.get_tracer("alterego").start_span(f"chat {profil}", kind=SpanKind.CLIENT, attributes=_nitelik(
-            {**chat_alani(profil), "alterego.kaynak": "freefall", "alterego.goruntu": len(images)}))
+            {**chat_alani(profil), "gen_ai.provider.name": "omlx" if saglayici == "yerel" else saglayici, "gen_ai.request.model": model,
+             "alterego.kaynak": "freefall", "alterego.goruntu": len(images)}))
         sag.kullanim = None
         try:
             async for p in ilk(sag, messages, images=images, **kw):
@@ -234,7 +247,7 @@ def freefall_izle(Beyin, Saglayici):
         finally:
             model_niteligi(s, sag.kullanim)
             s.end()
-            model_olayi("freefall", profil, sag.kullanim, sure=round(time.monotonic() - t0, 2), goruntu=len(images))
+            model_olayi("freefall", profil, sag.kullanim, saglayici, model, sure=round(time.monotonic() - t0, 2), goruntu=len(images))
     Saglayici.stream = stream
 
     def sar(yontem, ad, ozellik=lambda *a: {}, sonuc=lambda r: {}):

@@ -162,7 +162,7 @@ class LLM:
     def _cagir(self, olay, mesajlar, araclar, profil, *gerisi):
         if self.yedek_nedeni:
             mesajlar = _yerele_uyarla(mesajlar)
-        with izleme.span(f"chat {profil}", tur="istemci", **izleme.chat_alani(profil)) as s:
+        with izleme.span(f"chat {profil}", tur="istemci", **izleme.chat_alani(profil, self.secim)) as s:
             y = asyncio.run(self._istek(olay, mesajlar, araclar, profil, *gerisi))
             izleme.model_niteligi(s, y["kullanim"], y["bitis"])
             return y
@@ -370,7 +370,7 @@ class LLM:
         """Kısa, yapılandırılmış yan sorular (çelişki kontrolü, iş akışı özeti...)."""
         y = self.sohbet([{"role": "system", "content": sistem}, {"role": "user", "content": soru}],
                         profil=profil, max_tokens=max_tokens, sicaklik=0, hassas=True, yedek=False)  # yan soru için 22 GB'lık model açılmaz
-        izleme.model_olayi("yan", profil, y["kullanim"], sure=y["kullanim"].get("sure"))
+        izleme.model_olayi("yan", profil, y["kullanim"], self.secim.saglayici, self.secim.model, sure=y["kullanim"].get("sure"))
         t = y["icerik"]
         a, b = t.find("{"), t.rfind("}")
         if a < 0 or b < 0:

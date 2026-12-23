@@ -301,7 +301,9 @@ class Ajan:
                         raise
                     self._bagami_kis(mesajlar, zorla=True)  # büyük olasılıkla bağlam sınırı: sert kısalt, bir kez daha dene
                     y = self.llm.sohbet(mesajlar, semalar, profil, iptal=iptal, hassas=hassas)
-                self._iz("model", kaynak="ajan", adim=adim, profil=profil, **{k: y["kullanim"].get(k) for k in ("prompt_tokens", "completion_tokens", "sure")},
+                etkin = getattr(self.llm, "secim", None)
+                self._iz("model", kaynak="ajan", adim=adim, profil=profil,
+                         **izleme.model_alani(*((etkin.saglayici, etkin.model) if etkin else ("yerel", ayar.MODEL)), y["kullanim"]), **{k: y["kullanim"].get(k) for k in ("prompt_tokens", "completion_tokens", "sure")},
                          onbellek=(y["kullanim"].get("prompt_tokens_details") or {}).get("cached_tokens"), cagrilar=[c["ad"] for c in y["cagrilar"]],
                          decode=y["kullanim"].get("generation_tokens_per_second"), ttft=y["kullanim"].get("time_to_first_token"))
                 self._son_prompt = y["kullanim"].get("prompt_tokens") or 0

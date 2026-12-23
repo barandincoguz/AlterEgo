@@ -1385,7 +1385,7 @@
   },
   {
    "type": "row",
-   "title": "Araçlar ve ekran kullanımı",
+   "title": "Model seçimi ve harcama",
    "gridPos": {
     "x": 0,
     "y": 40,
@@ -1397,8 +1397,106 @@
    "id": 22
   },
   {
+   "type": "stat",
+   "title": "Harcama",
+   "description": "Sağlayıcının bildirdiği tutar (OpenRouter). Bildirmeyen sağlayıcıda ve Qwen4'te boştur; tahmin yazılmaz.",
+   "datasource": {
+    "type": "loki",
+    "uid": "loki"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "loki",
+      "uid": "loki"
+     },
+     "legendFormat": "",
+     "expr": "sum (sum_over_time({service_name=\"alterego\"} | deployment_environment_name=~\"$ortam\" | olay=\"model\" | maliyet!=\"\" | unwrap maliyet [$__range]))",
+     "queryType": "instant"
+    }
+   ],
+   "gridPos": {
+    "x": 0,
+    "y": 41,
+    "w": 4,
+    "h": 4
+   },
+   "options": {
+    "colorMode": "value",
+    "graphMode": "none",
+    "textMode": "value",
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ]
+    }
+   },
+   "transformations": [],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "currencyUSD",
+     "decimals": 4,
+     "color": {
+      "mode": "fixed",
+      "fixedColor": "purple"
+     }
+    },
+    "overrides": []
+   },
+   "id": 23
+  },
+  {
+   "type": "stat",
+   "title": "Yedeğe geçiş",
+   "description": "Bulut yanıt veremediği için Qwen4'ün devraldığı görevler",
+   "datasource": {
+    "type": "loki",
+    "uid": "loki"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "loki",
+      "uid": "loki"
+     },
+     "legendFormat": "",
+     "expr": "sum (count_over_time({service_name=\"alterego\"} | deployment_environment_name=~\"$ortam\" | olay=\"yedek\" [$__range]))",
+     "queryType": "instant"
+    }
+   ],
+   "gridPos": {
+    "x": 4,
+    "y": 41,
+    "w": 4,
+    "h": 4
+   },
+   "options": {
+    "colorMode": "value",
+    "graphMode": "none",
+    "textMode": "value",
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ]
+    }
+   },
+   "transformations": [],
+   "fieldConfig": {
+    "defaults": {
+     "color": {
+      "mode": "fixed",
+      "fixedColor": "orange"
+     }
+    },
+    "overrides": []
+   },
+   "id": 24
+  },
+  {
    "type": "bargauge",
-   "title": "Araç kullanımı",
+   "title": "Modele göre çağrı",
    "description": "",
    "datasource": {
     "type": "loki",
@@ -1411,13 +1509,13 @@
       "type": "loki",
       "uid": "loki"
      },
-     "legendFormat": "{{ad}}",
-     "expr": "sum by (ad) (count_over_time({service_name=\"alterego\"} | deployment_environment_name=~\"$ortam\" | olay=\"arac\" [$__range]))",
+     "legendFormat": "{{model}}",
+     "expr": "sum by (model) (count_over_time({service_name=\"alterego\"} | deployment_environment_name=~\"$ortam\" | olay=\"model\" [$__range]))",
      "queryType": "instant"
     }
    ],
    "gridPos": {
-    "x": 0,
+    "x": 8,
     "y": 41,
     "w": 8,
     "h": 8
@@ -1443,11 +1541,11 @@
     },
     "overrides": []
    },
-   "id": 23
+   "id": 25
   },
   {
    "type": "bargauge",
-   "title": "Araç süresi (p95)",
+   "title": "Modele göre çağrı süresi (ortanca)",
    "description": "",
    "datasource": {
     "type": "loki",
@@ -1460,13 +1558,13 @@
       "type": "loki",
       "uid": "loki"
      },
-     "legendFormat": "{{ad}}",
-     "expr": "quantile_over_time(0.95, {service_name=\"alterego\"} | deployment_environment_name=~\"$ortam\" | olay=\"arac\" | sure!=\"\" | unwrap sure [$__range]) by (ad)",
+     "legendFormat": "{{model}}",
+     "expr": "quantile_over_time(0.5, {service_name=\"alterego\"} | deployment_environment_name=~\"$ortam\" | olay=\"model\" | sure!=\"\" | unwrap sure [$__range]) by (model)",
      "queryType": "instant"
     }
    ],
    "gridPos": {
-    "x": 8,
+    "x": 16,
     "y": 41,
     "w": 8,
     "h": 8
@@ -1493,7 +1591,223 @@
     },
     "overrides": []
    },
-   "id": 24
+   "id": 26
+  },
+  {
+   "type": "bargauge",
+   "title": "Yedeğe geçiş nedeni",
+   "description": "",
+   "datasource": {
+    "type": "loki",
+    "uid": "loki"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "loki",
+      "uid": "loki"
+     },
+     "legendFormat": "{{kod}}",
+     "expr": "sum by (kod) (count_over_time({service_name=\"alterego\"} | deployment_environment_name=~\"$ortam\" | olay=\"yedek\" [$__range]))",
+     "queryType": "instant"
+    }
+   ],
+   "gridPos": {
+    "x": 0,
+    "y": 45,
+    "w": 8,
+    "h": 4
+   },
+   "options": {
+    "orientation": "horizontal",
+    "displayMode": "gradient",
+    "reduceOptions": {
+     "values": true,
+     "calcs": [],
+     "fields": "/^Value/",
+     "limit": 25
+    }
+   },
+   "transformations": [],
+   "fieldConfig": {
+    "defaults": {
+     "min": 0,
+     "color": {
+      "mode": "fixed",
+      "fixedColor": "orange"
+     }
+    },
+    "overrides": []
+   },
+   "id": 27
+  },
+  {
+   "type": "timeseries",
+   "title": "Harcama (modele göre)",
+   "description": "",
+   "datasource": {
+    "type": "loki",
+    "uid": "loki"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "loki",
+      "uid": "loki"
+     },
+     "legendFormat": "{{model}}",
+     "expr": "sum by (model) (sum_over_time({service_name=\"alterego\"} | deployment_environment_name=~\"$ortam\" | olay=\"model\" | maliyet!=\"\" | unwrap maliyet [$__interval]))",
+     "queryType": "range"
+    }
+   ],
+   "gridPos": {
+    "x": 0,
+    "y": 49,
+    "w": 24,
+    "h": 6
+   },
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom"
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "transformations": [],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "currencyUSD",
+     "custom": {
+      "drawStyle": "bars",
+      "fillOpacity": 70,
+      "lineWidth": 1,
+      "showPoints": "auto",
+      "spanNulls": true,
+      "stacking": {
+       "mode": "normal"
+      }
+     }
+    },
+    "overrides": []
+   },
+   "id": 28
+  },
+  {
+   "type": "row",
+   "title": "Araçlar ve ekran kullanımı",
+   "gridPos": {
+    "x": 0,
+    "y": 55,
+    "w": 24,
+    "h": 1
+   },
+   "collapsed": false,
+   "panels": [],
+   "id": 29
+  },
+  {
+   "type": "bargauge",
+   "title": "Araç kullanımı",
+   "description": "",
+   "datasource": {
+    "type": "loki",
+    "uid": "loki"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "loki",
+      "uid": "loki"
+     },
+     "legendFormat": "{{ad}}",
+     "expr": "sum by (ad) (count_over_time({service_name=\"alterego\"} | deployment_environment_name=~\"$ortam\" | olay=\"arac\" [$__range]))",
+     "queryType": "instant"
+    }
+   ],
+   "gridPos": {
+    "x": 0,
+    "y": 56,
+    "w": 8,
+    "h": 8
+   },
+   "options": {
+    "orientation": "horizontal",
+    "displayMode": "gradient",
+    "reduceOptions": {
+     "values": true,
+     "calcs": [],
+     "fields": "/^Value/",
+     "limit": 25
+    }
+   },
+   "transformations": [],
+   "fieldConfig": {
+    "defaults": {
+     "min": 0,
+     "color": {
+      "mode": "fixed",
+      "fixedColor": "blue"
+     }
+    },
+    "overrides": []
+   },
+   "id": 30
+  },
+  {
+   "type": "bargauge",
+   "title": "Araç süresi (p95)",
+   "description": "",
+   "datasource": {
+    "type": "loki",
+    "uid": "loki"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "loki",
+      "uid": "loki"
+     },
+     "legendFormat": "{{ad}}",
+     "expr": "quantile_over_time(0.95, {service_name=\"alterego\"} | deployment_environment_name=~\"$ortam\" | olay=\"arac\" | sure!=\"\" | unwrap sure [$__range]) by (ad)",
+     "queryType": "instant"
+    }
+   ],
+   "gridPos": {
+    "x": 8,
+    "y": 56,
+    "w": 8,
+    "h": 8
+   },
+   "options": {
+    "orientation": "horizontal",
+    "displayMode": "gradient",
+    "reduceOptions": {
+     "values": true,
+     "calcs": [],
+     "fields": "/^Value/",
+     "limit": 25
+    }
+   },
+   "transformations": [],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "s",
+     "min": 0,
+     "color": {
+      "mode": "fixed",
+      "fixedColor": "purple"
+     }
+    },
+    "overrides": []
+   },
+   "id": 31
   },
   {
    "type": "piechart",
@@ -1517,7 +1831,7 @@
    ],
    "gridPos": {
     "x": 16,
-    "y": 41,
+    "y": 56,
     "w": 8,
     "h": 8
    },
@@ -1542,7 +1856,7 @@
     "defaults": {},
     "overrides": []
    },
-   "id": 25
+   "id": 32
   },
   {
    "type": "bargauge",
@@ -1567,7 +1881,7 @@
    ],
    "gridPos": {
     "x": 0,
-    "y": 49,
+    "y": 64,
     "w": 24,
     "h": 9
    },
@@ -1592,20 +1906,20 @@
     },
     "overrides": []
    },
-   "id": 26
+   "id": 33
   },
   {
    "type": "row",
    "title": "İzler ve canlı günlük",
    "gridPos": {
     "x": 0,
-    "y": 58,
+    "y": 73,
     "w": 24,
     "h": 1
    },
    "collapsed": false,
    "panels": [],
-   "id": 27
+   "id": 34
   },
   {
    "type": "table",
@@ -1631,7 +1945,7 @@
    ],
    "gridPos": {
     "x": 0,
-    "y": 59,
+    "y": 74,
     "w": 10,
     "h": 10
    },
@@ -1641,7 +1955,7 @@
     "defaults": {},
     "overrides": []
    },
-   "id": 28
+   "id": 35
   },
   {
    "type": "logs",
@@ -1665,7 +1979,7 @@
    ],
    "gridPos": {
     "x": 10,
-    "y": 59,
+    "y": 74,
     "w": 14,
     "h": 10
    },
@@ -1680,7 +1994,7 @@
     "defaults": {},
     "overrides": []
    },
-   "id": 29
+   "id": 36
   }
  ],
  "templating": {

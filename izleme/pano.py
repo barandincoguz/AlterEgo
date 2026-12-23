@@ -142,6 +142,20 @@ panel("piechart", "Token payı", 18, 6, 8, [(f'sum by (kaynak) (sum_over_time({o
                                     "reduceOptions": SATIRLAR})
 y += 8
 
+satir("Model seçimi ve harcama")
+stat("Harcama", 0, 4, topla("maliyet"), "currencyUSD", fc={"defaults": {"decimals": 4, "color": {"mode": "fixed", "fixedColor": MOR}}}, aciklama="Sağlayıcının bildirdiği tutar (OpenRouter). Bildirmeyen sağlayıcıda ve Qwen4'te boştur; tahmin yazılmaz.")
+stat("Yedeğe geçiş", 4, 4, say("yedek"), renk=SARI, aciklama="Bulut yanıt veremediği için Qwen4'ün devraldığı görevler")
+panel("bargauge", "Modele göre çağrı", 8, 8, 8, [(say("model", by=" by (model)"), "{{model}}")], renk=MAVI, anlik=True,
+      ek={"orientation": "horizontal", "displayMode": "gradient", "reduceOptions": SATIRLAR})
+panel("bargauge", "Modele göre çağrı süresi (ortanca)", 16, 8, 8, [(yuzde(.5, "sure", "model", by="(model)"), "{{model}}")], renk=MOR, birim="s", anlik=True,
+      ek={"orientation": "horizontal", "displayMode": "gradient", "reduceOptions": SATIRLAR})
+y += 4
+panel("bargauge", "Yedeğe geçiş nedeni", 0, 8, 4, [(say("yedek", by=" by (kod)"), "{{kod}}")], renk=SARI, anlik=True,
+      ek={"orientation": "horizontal", "displayMode": "gradient", "reduceOptions": SATIRLAR})
+y += 4
+cizgi("Harcama (modele göre)", 0, 24, [(topla("maliyet", aralik="$__interval", by=" by (model)"), "{{model}}")], "currencyUSD", cubuk=True, h=6)
+y += 6
+
 satir("Araçlar ve ekran kullanımı")
 panel("bargauge", "Araç kullanımı", 0, 8, 8, [(say("arac", by=" by (ad)"), "{{ad}}")], renk=MAVI, anlik=True,
       ek={"orientation": "horizontal", "displayMode": "gradient", "reduceOptions": SATIRLAR})

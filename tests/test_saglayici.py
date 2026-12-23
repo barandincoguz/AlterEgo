@@ -1112,3 +1112,74 @@ def test_baglanti_durumu(sahte, monkeypatch):
     assert stdio._model_durumu(_ds())["baglanti"] == "internet"
     S._son["an"] -= 200
     assert stdio._model_durumu(_ds())["baglanti"] == "hazir"  # eski kopma bilgisi sonsuza dek kalmaz
+
+
+# ---------- izleme ----------
+@pytest.fixture
+def olaylar(monkeypatch):
+    from alterego import izleme
+    kayit = []
+    monkeypatch.setattr(izleme, "olay", lambda ad, seviye="info", /, **k: kayit.append((ad, {a: v for a, v in k.items() if v is not None})))
+    return kayit
+
+
+def test_model_olayi_saglayici_ve_maliyet(yedekli, olaylar):
+    k = {"prompt_tokens": 100, "completion_tokens": 10, "cost": 0.00042}
+    srv, y, a = yedekli([metin("x")], cagri("dosya_oku", {"yol": "yok.txt"}), metin("tamam", kullanim=k), metin('{"a": 1}', kullanim=k))
+    a.calistir("merhaba")
+    m = [v for ad, v in olaylar if ad == "model"]
+    assert {(v["saglayici"], v["model"]) for v in m} == {("openrouter", "deepseek/deepseek-v4.1-flash-1214")}
+    assert "maliyet" not in m[0] and m[1]["maliyet"] == 0.00042  # bildirilmeyen maliyet uydurulmaz
+    a.llm.json_sor("s", "x")
+    yan = [v for ad, v in olaylar if ad == "model" and v["kaynak"] == "yan"]
+    assert yan[0]["maliyet"] == 0.00042 and yan[0]["saglayici"] == "openrouter"
+
+
+def test_yedek_olayi(yedekli, olaylar):
+    srv, y, a = yedekli([metin("tamam")], KREDISIZ)
+    a.calistir("merhaba")
+    adlar = [ad for ad, _ in olaylar]
+    assert adlar.count("yedek") == 1 and next(v for ad, v in olaylar if ad == "yedek")["kod"] == "kredi"
+    assert next(v for ad, v in olaylar if ad == "model")["saglayici"] == "yerel"  # yanıtı gerçekte kim ürettiyse o yazılır
+    assert ANAHTAR not in json.dumps(olaylar, ensure_ascii=False, default=str)
+
+
+def test_iz_alani_etkin_saglayiciyi_yazar():
+    from alterego import izleme
+    a = izleme.chat_alani("genel", _ds())
+    assert a["gen_ai.provider.name"] == "openrouter" and a["gen_ai.request.model"] == "deepseek/deepseek-v4.1-flash-1214"
+    assert izleme.chat_alani("genel", S.yerel_secim())["gen_ai.provider.name"] == "omlx"
+
+
+@pytest.mark.parametrize("satici,adres,model,beklenen", [
+    ("openrouter", "https://openrouter.ai/api/v1", "a/b:tee", ("openrouter", "a/b:tee", "ekran")),
+    ("openai-compatible", ayar.OMLX, ayar.MODEL + ":hizli", ("yerel", ayar.MODEL, "hizli"))])
+def test_freefall_profil_iki_nokta_iceren_model(olaylar, satici, adres, model, beklenen):
+    import asyncio
+    from alterego import izleme
+
+    class Sag:
+        vendor, base_url = satici, adres
+
+        def __init__(self):
+            self.model = model
+
+        async def stream(self, messages, *, images=(), **k):
+            self.kullanim = {"prompt_tokens": 5, "cost": .001}
+            yield "x"
+
+    class Beyin:
+        async def _turn(self, n): ...
+        async def _decide(self, q): ...
+        async def _settle(self): ...
+        async def _early_done(self): ...
+        async def _verify_done(self): ...
+        async def _wait_frames(self): ...
+        async def _dispatch(self, c): ...
+    izleme.freefall_izle(Beyin, Sag)
+
+    async def git():
+        return [p async for p in Sag().stream([])]
+    assert asyncio.run(git()) == ["x"]
+    v = next(v for ad, v in olaylar if ad == "model")
+    assert (v["saglayici"], v["model"], v["profil"]) == beklenen and v["maliyet"] == .001
