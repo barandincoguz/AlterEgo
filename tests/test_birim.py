@@ -10,6 +10,7 @@ import atexit, shutil  # noqa: E401
 atexit.register(shutil.rmtree, TMP, True)
 os.environ["ALTEREGO_EV"] = str(TMP / "ev")
 os.environ["ALTEREGO_CALISMA"] = str(TMP / "is")
+os.environ["ALTEREGO_IZLEME"] = "0"  # testler gerçek izleme yığınına veri göndermez
 (TMP / "is").mkdir()
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -791,16 +792,13 @@ def test_ekran_gorevinde_terminal_daha_ilk_adimda_engellenir(monkeypatch):
 
 
 def test_ekran_yeni_kanit_ve_otomatik_kayit(monkeypatch):
-    from alterego.araclar.bilgisayar import _kanit, bilgisayar
+    from alterego.araclar.bilgisayar import _kanit
     once = (9, {"a"}, {"b"})
     assert _kanit(once, (10, {"81"}, set()), "81") == "AX"
     assert _kanit(once, (10, set(), {"81"}), "81") == "OCR"
     assert not _kanit(once, (9, {"81"}, set()), "81")
     assert not _kanit(once, (11, set(), {"181"}), "81")
     assert not _kanit(once, (11, {"b"}, set()), "b")
-    b = bag()
-    b.ek["istek"] = "Belgeye yaz, kaydetme."
-    assert bilgisayar(b, "metni yaz", "TextEdit")["durum"] == "durduruldu"
 
 
 def test_freefall_kaydet_kisayolu():
@@ -812,6 +810,22 @@ def test_freefall_kaydet_kisayolu():
         assert gate.rule_check(parse_line(komut, width=100, height=100)).action == "deny"
     gate.save_policy = "confirm"
     assert gate.rule_check(parse_line("press s", width=100, height=100), {"cmd"}).action == "confirm"
+    gate.save_policy = "replace"  # kullanıcı "kaydet" dedi: kaydetmek serbest, üzerine yazmak sorulur
+    assert gate.rule_check(parse_line("press cmd+s", width=100, height=100)) is None
+    import asyncio
+    dugme = lambda ad: [{"role": "AXButton", "title": ad, "name": ad}]
+    k = parse_line("click 5 5", width=100, height=100)
+    assert asyncio.run(gate.assess(k, targets=dugme("Replace"))).action == "confirm"
+    assert asyncio.run(gate.assess(k, targets=dugme("Değiştir"))).action == "confirm"
+    assert asyncio.run(gate.assess(k, targets=dugme("Kaydet"))).action == "allow"
+
+
+@pytest.mark.parametrize("istek,beklenen", [
+    ("Belgeye yaz, kaydetme.", "deny"), ("yaz ama kaydetmeden bırak", "deny"), ("do not save it", "deny"),
+    ("notu yaz ve kaydet", "replace"), ("textedit'te merhaba yaz", "confirm"), ("kaydetme penceresini aç", "confirm")])
+def test_kaydetme_yasagi_yalniz_kullanicinin_sozunden(istek, beklenen):
+    from alterego.araclar.bilgisayar import _kayit_politikasi
+    assert _kayit_politikasi(istek) == beklenen
 
 
 def test_google_formu_tek_seferlik(monkeypatch):
@@ -1232,7 +1246,7 @@ def test_freefall_onay_etiketleri_sirali(monkeypatch):
     for nesne, ad in ((OpenAICompatibleProvider, "headers"), (dispatch.WireGate, "ask"), (L.Brain, "run")):
         monkeypatch.setattr(nesne, ad, getattr(nesne, ad))
     k = object.__new__(B.Kopru)
-    k.onaylar, k.onay_suresi, k.kaydetme = [], 0.0, False
+    k.onaylar, k.onay_suresi, k.kayit = [], 0.0, "confirm"
     k.iptal = threading.Event()
     olaylar = []
     k.sorucu = lambda tur, baslik, ayrinti: olaylar.append("soru") or True
@@ -1243,7 +1257,7 @@ def test_freefall_onay_etiketleri_sirali(monkeypatch):
             olaylar.append(ad)
 
     gate = SimpleNamespace(s=Oturum())
-    r = asyncio.run(dispatch.WireGate.ask(gate, SimpleNamespace(raw="press cmd+q"), SimpleNamespace(reason="x")))
+    r = asyncio.run(dispatch.WireGate.ask(gate, SimpleNamespace(raw="press cmd+q", verb="press"), SimpleNamespace(reason="x")))
     assert r is True and olaylar == ["Waiting for you", "soru", "Working"]
 
 
@@ -1690,3 +1704,249 @@ def test_stdio_sistem_durumu_izinleri_bildirir(monkeypatch):
     monkeypatch.setattr(B, "izinler", lambda: {"ekran_kaydi": False, "erisilebilirlik": True, "girdi_izleme": True})
     monkeypatch.setattr(stdio, "_omlx_surec", lambda: False)
     assert stdio._sistem_durumu()["izinler"] == {"ekran_kaydi": False, "erisilebilirlik": True, "girdi_izleme": True}
+
+
+# ---- İzleme (OpenTelemetry) ----
+@pytest.fixture(scope="module")
+def izler():
+    """Bellek içi SDK: gerçek yığın olmadan span ve logları toplar."""
+    from opentelemetry import logs, trace
+    from opentelemetry.sdk.logs import LoggerProvider
+    from opentelemetry.sdk.logs.export import InMemoryLogRecordExporter, SimpleLogRecordProcessor
+    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+    s, g = InMemorySpanExporter(), InMemoryLogRecordExporter()
+    tp, lp = TracerProvider(), LoggerProvider()
+    tp.add_span_processor(SimpleSpanProcessor(s))
+    lp.add_log_record_processor(SimpleLogRecordProcessor(g))
+    trace.set_tracer_provider(tp)
+    logs.set_logger_provider(lp)
+    return s, g
+
+
+def test_izleme_guvenli_metin():
+    from alterego.izleme import guvenli
+    m = guvenli(f"a.b@ornek.com https://site.com/ozel?q=1 {ayar.HOME}/x 123456789")
+    assert "ornek" not in m and "ozel" not in m and str(ayar.HOME) not in m and "123456789" not in m
+    assert guvenli("Gmail şifresi: Kedi1234!") == "[gizlendi]"
+
+
+def test_gorev_tek_ize_baglanir_ve_icerik_sizmaz(izler):
+    spanler, gunluk = izler
+    spanler.clear(), gunluk.clear()
+    a = _denetim_ajan(Izin(RetSorucu()), ("dosya_oku", {"yol": str(IS / "yok-boyle-GIZLIAD.txt")}))
+    r = a.calistir("GIZLIMETIN dosyasını oku")
+    sp = {s.name: s for s in spanler.get_finished_spans()}
+    assert {"gorev", "execute_tool dosya_oku"} <= set(sp)
+    kok = sp["gorev"]
+    assert format(kok.context.trace_id, "032x") == r["gorev"]  # arayüzdeki görev kimliği = iz kimliği
+    assert sp["execute_tool dosya_oku"].parent.span_id == kok.context.span_id
+    assert sp["execute_tool dosya_oku"].status.status_code.name == "ERROR"
+    kayit = [x.log_record for x in gunluk.get_finished_logs()]
+    assert {"istek", "arac", "bitti"} <= {k.attributes["olay"] for k in kayit}
+    assert all(k.attributes["gorev"] == r["gorev"] and k.trace_id == kok.context.trace_id for k in kayit)
+    hepsi = "".join(s.to_json() for s in spanler.get_finished_spans()) + "".join(str(k.body) + str(dict(k.attributes)) for k in kayit)
+    assert "GIZLIMETIN" not in hepsi
+
+
+def test_freefall_izi_token_ve_tur_yazar(izler):
+    import asyncio
+    from alterego import izleme
+    spanler, gunluk = izler
+    spanler.clear(), gunluk.clear()
+
+    class Sag:
+        model = "Qwen:genel"
+
+        async def stream(self, messages, *, images=(), **kw):
+            yield "click #1"
+            self.kullanim = {"prompt_tokens": 900, "completion_tokens": 7, "prompt_tokens_details": {"cached_tokens": 512}}
+
+    class Beyin:
+        sag = Sag()
+
+        async def _turn(self, n):
+            assert [x async for x in self.sag.stream([], images=["k"])] == ["click #1"]
+            await self._dispatch(type("K", (), {"verb": "type", "raw": "type GIZLIYAZI"})())
+            return 1, False
+
+        async def _dispatch(self, cmd):
+            pass
+
+        async def _bos(self, *a):
+            pass
+        _decide = _settle = _early_done = _verify_done = _wait_frames = _bos
+    izleme.freefall_izle(Beyin, Sag)
+
+    async def kos():
+        with izleme.span("gorev"):
+            await Beyin()._turn(3)
+    asyncio.run(kos())
+    sp = {s.name: s for s in spanler.get_finished_spans()}
+    assert sp["chat genel"].attributes["gen_ai.usage.input_tokens"] == 900
+    assert sp["chat genel"].attributes["gen_ai.usage.cache_read.input_tokens"] == 512
+    assert sp["chat genel"].parent.span_id == sp["freefall.tur"].context.span_id
+    assert sp["freefall.eylem"].attributes["freefall.fiil"] == "type"
+    k = gunluk.get_finished_logs()[-1].log_record.attributes
+    assert k["olay"] == "model" and k["kaynak"] == "freefall" and k["completion_tokens"] == 7
+    assert "GIZLIYAZI" not in "".join(s.to_json() for s in spanler.get_finished_spans())
+
+
+def test_izleme_yigini_yalniz_bu_macte():
+    import re as _re
+    y = (ayar.ROOT / "izleme/compose.yaml").read_text()
+    portlar = _re.findall(r'^\s+- "([^"]*:\d+)"$', y, _re.M)
+    assert len(portlar) == 2 and all(p.startswith("127.0.0.1:") for p in portlar)
+    assert _re.search(r"image: grafana/otel-lgtm:[\d.]+@sha256:[0-9a-f]{64}", y)
+
+
+# ---- Ajan pes etmez: ekran adımları (23 Aralık: başarılı adım "doğrulanamadı" sayılıp görev yarıda kalıyordu) ----
+def _senaryo(izin, turlar, mod="test"):
+    """turlar: her model turu ya [(araç, argümanlar), …] ya da son yanıt metni. Gelen mesajlar a.gelen'de."""
+    from alterego.ajan import Ajan
+
+    class Model:
+        iptal = threading.Event()
+        gelen = []
+
+        def sohbet(self, mesajlar, semalar=None, *a, **kw):
+            self.gelen.append(([dict(m) for m in mesajlar], [s["function"]["name"] for s in semalar or []]))
+            t = turlar[min(len(self.gelen), len(turlar)) - 1]
+            c = [] if isinstance(t, str) else [{"id": f"{len(self.gelen)}-{i}", "ad": ad, "arguman": json.dumps(x)} for i, (ad, x) in enumerate(t)]
+            return dict(icerik=t if isinstance(t, str) else "", kullanim={}, bitis="stop", cagrilar=c)
+    Model.gelen = []
+    return Ajan(Model(), izin, mod=mod, dizin=IS)
+
+
+def test_ekran_adimi_bitince_gorev_sonraki_adima_gecer(monkeypatch):
+    yapilan = []
+    monkeypatch.setattr(A.KAYIT["bilgisayar"], "fn", lambda b, gorev, **k: yapilan.append(gorev) or {
+        "ekran_sonucu": "done", "dogrulandi": None, "guven": .95, "ozet": "oldu"})
+    a = _senaryo(Izin(RetSorucu()), [[("bilgisayar", {"gorev": "kanala gir"})], [("bilgisayar", {"gorev": "videoları sırala"})],
+                                     "Kanal açıldı, videolar popülere göre sıralandı."])
+    r = a.calistir("youtube'u aç, kanala gir ve videoları filtrele")
+    assert yapilan == ["kanala gir", "videoları sırala"]
+    assert r["durum"] == "tamam" and r["yanit"].startswith("Kanal açıldı") and r["kanit"] == "bildirildi"
+
+
+def test_ekran_hatasinda_model_baska_yol_dener(monkeypatch):
+    sonuc = iter([{"ekran_sonucu": "max_turns", "dogrulandi": False, "not": "bulunamadı"}, {"ekran_sonucu": "done", "dogrulandi": True}])
+    monkeypatch.setattr(A.KAYIT["bilgisayar"], "fn", lambda *a, **k: next(sonuc))
+    a = _senaryo(Izin(RetSorucu()), [[("bilgisayar", {"gorev": "bir"})], [("bilgisayar", {"gorev": "iki"})], "Oldu."])
+    r = a.calistir("deneme")
+    assert r["durum"] == "tamam" and len(r["eylemler"]) == 2
+
+
+def test_dogrulanamayan_ayni_eylem_tekrarlanmaz(monkeypatch):
+    sayac = []
+    monkeypatch.setattr(A.KAYIT["bilgisayar"], "fn", lambda *a, **k: sayac.append(1) or {"ekran_sonucu": "done", "dogrulandi": False})
+    a = _senaryo(Izin(RetSorucu()), [[("bilgisayar", {"gorev": "aynı"})]] * 3 + ["Bitti."])
+    r = a.calistir("deneme")
+    assert len(sayac) == 1 and r["durum"] == "dogrulanamadi"
+
+
+def test_ekran_isi_ust_uste_basarisizsa_durur(monkeypatch):
+    sayac = []
+    monkeypatch.setattr(A.KAYIT["bilgisayar"], "fn", lambda *a, **k: sayac.append(1) or {"ekran_sonucu": "error", "dogrulandi": False, "not": "olmadı"})
+    a = _senaryo(Izin(RetSorucu()), [[("bilgisayar", {"gorev": str(i)})] for i in range(20)])
+    r = a.calistir("deneme")
+    assert len(sayac) == 3 and "olmadı" in r["yanit"]
+
+
+def test_ekran_gorevinde_arac_cagirmayan_model_bir_kez_uyarilir(monkeypatch):
+    monkeypatch.setattr(A.KAYIT["bilgisayar"], "fn", lambda *a, **k: {"ekran_sonucu": "done", "dogrulandi": True})
+    a = _senaryo(Izin(RetSorucu()), ["Tıkladım!", [("bilgisayar", {"gorev": "tıkla"})], "Tıklandı."])
+    r = a.calistir("Notes penceresinde yeni nota tıkla")
+    assert r["durum"] == "tamam" and len(r["eylemler"]) == 1
+    a = _senaryo(Izin(RetSorucu()), ["Tıkladım!"])
+    r = a.calistir("Notes penceresinde yeni nota tıkla")
+    assert r["durum"] == "dogrulanamadi" and "Ekranda işlem yapılmadı" in r["yanit"] and "Tıkladım" not in r["yanit"]
+    assert _senaryo(Izin(RetSorucu()), ["Hangi notu açayım?"]).calistir("Notes penceresinde nota tıkla")["durum"] == "yanit"
+
+
+def test_ekran_kullanan_gorev_diger_araclari_kaybetmez(monkeypatch):
+    monkeypatch.setattr(A.KAYIT["bilgisayar"], "fn", lambda *a, **k: {"ekran_sonucu": "done", "dogrulandi": None, "guven": .9})
+    a = _senaryo(Izin(RetSorucu()), [[("bilgisayar", {"gorev": "bak"})], [("uygulama_ac", {"hedef": "https://www.youtube.com/@x/videos"})], "Açtım."])
+    r = a.calistir("youtube'da x kanalına bak")
+    assert r["durum"] == "tamam" and [e["ok"] for e in r["eylemler"]] == [True, True]
+    assert "dosya_oku" in a.llm.gelen[1][1]
+
+
+def test_ekran_gorevinde_adres_acilabilir():
+    b = bag()
+    b.ek["ekran"] = True
+    assert A.KAYIT["uygulama_ac"].fn(b, "https://www.youtube.com/@x/videos")["acildi"]
+    assert A.KAYIT["uygulama_ac"].fn(b, "/bin/sh")["durum"] == "durduruldu"
+
+
+def test_ekran_sonucu_kanit_duzeyi():
+    from alterego.araclar.bilgisayar import _dogrulama
+    assert _dogrulama({"ekran_sonucu": "done", "guven": .95}, None) is None  # Freefall kendi denetiminden geçti
+    assert _dogrulama({"ekran_sonucu": "done", "kanit": "AX"}, "81") is True
+    assert _dogrulama({"ekran_sonucu": "done", "guven": .95}, "81") is None  # tahmin edilen metin birebir çıkmadı
+    assert _dogrulama({"ekran_sonucu": "done"}, "81") is False
+    assert _dogrulama({"ekran_sonucu": "max_turns", "guven": .95}, None) is False
+
+
+def test_hedef_uygulama_baglamdan_bulunur(monkeypatch):
+    """Uygulama adı verilmezse: görev metni → az önce açılan uygulama/sayfa → öndeki uygulama. Boşuna hata ya da soru yok."""
+    import alterego.araclar.bilgisayar as B
+    monkeypatch.setattr(B, "hedef_uygulama", lambda g: None)
+    monkeypatch.setattr(B, "one_uygulama", lambda: "Preview")
+    b = bag()
+    assert B._hedef(b, "sayfayı oku", None) == "Preview"
+    b.ek["son_uygulama"] = "Google Chrome"
+    assert B._hedef(b, "Chrome/Safari'de sayfayı oku", None) == "Google Chrome"
+    assert B._hedef(b, "x", " hesap makinesi ") == "Calculator"
+    monkeypatch.setattr(B, "hedef_uygulama", lambda g: "Notes")
+    assert B._hedef(b, "Notlar'da x", None) == "Notes"
+
+
+def test_acilan_sayfanin_tarayicisi_hatirlanir(monkeypatch):
+    import subprocess
+    from alterego.araclar import cekirdek as C
+    monkeypatch.setattr(C.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, "", ""))
+    monkeypatch.setattr(C, "varsayilan_tarayici", lambda url: "Safari")
+    b = bag()
+    r = C._ac(b, "https://www.youtube.com/")
+    assert b.ek["son_uygulama"] == r["uygulama"] == "Safari"
+    assert C._ac(b, "https://www.youtube.com/", "Chrome")["uygulama"] == "Google Chrome"
+
+
+def test_ekran_okuma_soru_sormaz_zamanli_gorevde_kapali(monkeypatch):
+    """Kullanıcının kararı: asistan ekranı sormadan görebilir. Gözetimsiz görev göremez."""
+    import alterego.araclar.bilgisayar as B
+    monkeypatch.setattr(B, "ekran_kilitli", lambda: False)
+    monkeypatch.setattr(B.subprocess, "run", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("çekim")))
+    sorucu = RetSorucu()
+    b = bag(sorucu)
+    b.mod = "etkilesimli"
+    with pytest.raises(RuntimeError, match="çekim"):
+        A.KAYIT["ekran_oku"].fn(b)
+    assert not sorucu.sorular
+    b.mod = "zamanli"
+    with pytest.raises(AracHatasi):
+        A.KAYIT["ekran_oku"].fn(b)
+
+
+@pytest.mark.parametrize("komut,beklenen", [
+    ("pmset -g batt", "serbest"), ("pmset sleepnow", "sor"), ("pmset -g batt; pmset sleepnow", "sor"),
+    ("networksetup -getairportpower en0", "serbest"), ("networksetup -setairportpower en0 off", "sor"),
+    ("scutil --get ComputerName", "serbest"), ("scutil --set ComputerName x", "sor"),
+    ("diskutil list", "serbest"), ("diskutil info /", "serbest"), ("diskutil eraseDisk APFS X disk9", "sor"),
+    ("diskutil apfs list", "serbest"), ("diskutil apfs deleteVolume disk3s9", "sor"),
+    ("launchctl bootout gui/501/x", "sor"), ("crontab -r", "sor"),
+    ("tmutil status", "serbest"), ("tmutil delete /x", "sor"), ("csrutil status", "serbest"), ("csrutil disable", "sor"),
+    ("osascript -e 'set volume output volume 30'", "serbest"), ("osascript -e 'output volume of (get volume settings)'", "serbest"),
+    ("osascript -e 'set volume output muted true'", "serbest"),
+    ('osascript -e "output volume of (get volume settings)" -e "output muted of (get volume settings)"', "serbest"),
+    ("osascript evil.scpt", "sor"), ("osascript -e 'set volume output volume 30' evil.scpt", "sor"),
+    ("osascript -e 'do shell script \"id\"'", "sor"), ("osascript -e 'get volume settings' | sh", "sor"),
+    ("osascript -e 'set volume output volume 30' -e 'tell application \"Mail\" to activate'", "sor"),
+    ("osascript -e 'set volume output volume 30\ntell application \"Mail\" to activate'", "sor"),
+    ("osascript -e 'set volume output volume 30'; rm x", "sor"),
+])
+def test_salt_okuyan_sistem_komutu_onay_istemez(komut, beklenen):
+    from alterego.terminal import degerlendir
+    assert degerlendir(komut, str(IS))[0] == beklenen

@@ -7,6 +7,7 @@ dependencies = [
   "trafilatura", "markitdown[pdf,docx,xlsx,pptx]", "python-docx", "openpyxl", "python-pptx",
   "duckdb", "sympy", "numpy", "onnxruntime", "tokenizers>=0.22,<0.23", "sqlite-vec", "playwright",
   "ddgs", "pillow", "pytest", "pandas", "scipy", "matplotlib", "yt-dlp", "pypdf",
+  "opentelemetry-sdk>=1.46", "opentelemetry-exporter-otlp-proto-http>=1.46", "pytest-xdist",
 ]
 [tool.setuptools]
 packages = ["alterego", "alterego.araclar"]

@@ -6,9 +6,10 @@ import re
 import subprocess
 import sys
 import threading
+import time
 import uuid
-from . import ayar
-from .ajan import Sessiz
+from . import ayar, izleme
+from .ajan import Sessiz, _hata_yeri
 from .izin import temiz
 from .__main__ import kur_ajan
 
@@ -59,6 +60,7 @@ def _sistem_durumu():
         "whisper": ayar.WHISPER.exists() and ayar.WHISPER_MODEL.exists(),
         "google": google_durum,
         "izinler": bilgisayar.izinler(),
+        "izleme": izleme.PANO if izleme.acik_mi() and izleme.ulasilabilir(izleme.PANO) else None,
     }
 
 
@@ -121,9 +123,12 @@ class Kopru(Sessiz):
                 return False
             self.soru = uuid.uuid4().hex
             self.karar = None
+            t0 = time.monotonic()
             try:
                 self.yayin("onay", soru=self.soru, baslik=baslik, ayrinti=ayrinti)
                 self.bekle.wait_for(lambda: self.karar is not None or self.iptal.is_set(), 120)
+                izleme.olay("onay", sonuc="iptal" if self.iptal.is_set() else {True: "kabul", False: "ret", None: "sure_doldu"}[self.karar],
+                            sure=round(time.monotonic() - t0, 1))
                 return self.karar is True and not self.iptal.is_set()
             finally:
                 self.soru = self.karar = None
@@ -134,8 +139,8 @@ class Kopru(Sessiz):
         try:
             sonuc = self.ajan.calistir(metin, self.iptal)
             normal = True
-        except Exception:
-            pass  # İstisnanın içinde hassas veri bulunabilir.
+        except Exception as e:  # İstisnanın içinde hassas veri bulunabilir: arayüze gitmez, kayda maskelenmiş girer.
+            izleme.olay("gorev_istisna", "hata", tip=type(e).__name__, hata_metni=izleme.guvenli(e), yer=_hata_yeri(e))
         finally:
             with self.kilit:
                 # Dönüş normal değilse ozel bayrağı güvenilmez: gizli kabul et.
@@ -156,9 +161,13 @@ class Kopru(Sessiz):
     def _ses_yaz(self, yol, k_istek):
         try:
             from .araclar import medya
-            metin = medya.transkript(yol, "tr")
+            t0 = time.monotonic()
+            with izleme.span("ses.yaziya_dokme"):
+                metin = medya.transkript(yol, "tr")
+            izleme.olay("ses", sure=round(time.monotonic() - t0, 2), uzunluk=len(metin or ""))
             self.yayin("ses_metin", istek=k_istek, metin=str(metin or "").strip())
-        except Exception:
+        except Exception as e:
+            izleme.olay("ses_hatasi", "hata", tip=type(e).__name__, yer=_hata_yeri(e))
             self.yayin("hata", istek=k_istek, kod="ses_hatasi")
         finally:
             try:
@@ -176,7 +185,8 @@ class Kopru(Sessiz):
         try:
             from .bugun import bugun_ozeti
             self.yayin("bugun", istek=k_istek, **bugun_ozeti())
-        except Exception:
+        except Exception as e:
+            izleme.olay("bugun_hatasi", "hata", tip=type(e).__name__, yer=_hata_yeri(e))
             self.yayin("hata", istek=k_istek, kod="bugun_hatasi")
 
     _YAN_KANAL = {"ses": _ses, "bugun": _bugun}
@@ -279,6 +289,8 @@ def baslat():
     cikis = _fd_ayir(sys.stdout, 1, "w", 2)
     # Kütüphanelerin print çıktısı protokole karışmasın.
     sys.stdin, sys.stdout = giris, sys.stderr
+    izleme.kur("arayuz")
+    izleme.olay("surec", asama="basladi", pid=os.getpid())
     k = Kopru(cikis)
     try:
         for satir in giris:
@@ -295,3 +307,4 @@ def baslat():
         if k.isci:
             k.isci.join(timeout=15)
         k.ajan.bekle()
+        izleme.olay("surec", asama="bitti", pid=os.getpid())

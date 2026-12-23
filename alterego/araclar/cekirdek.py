@@ -287,8 +287,9 @@ def uygulama_ac(b, hedef, tarayici=None):
     h = hedef.strip()
     if b.ek.get("ekran"):
         from .bilgisayar import ekran_kilitli
+        adres = re.fullmatch(r"https?://[^\s\\]{3,400}", h)
         if (ekran_kilitli() or b.ek.get("ekran_kilitli_test") or h.startswith(("-", ".", "~"))
-                or any(x in h for x in ("/", ":", "\n", "\r"))):
+                or (not adres and any(x in h for x in ("/", ":", "\n", "\r")))):
             return {"durum": "durduruldu", "mesaj": "Ekran görevi için uygulama açılamıyor."}
     if b.mod == "test":  # gözetimsiz testte gerçek uygulama/sekme açılmaz
         b.ek.setdefault("acilan", []).append(h)
@@ -306,8 +307,15 @@ def uygulama_ac(b, hedef, tarayici=None):
     return _ac(b, h, tarayici)
 
 
+def varsayilan_tarayici(url):
+    from AppKit import NSURL, NSWorkspace
+    u = NSWorkspace.sharedWorkspace().URLForApplicationToOpenURL_(NSURL.URLWithString_(url))
+    return Path(u.path()).stem if u else None
+
+
 def _ac(b, h, tarayici=None):
-    if "://" in h or h.startswith("www."):
+    adres = "://" in h or h.startswith("www.")
+    if adres:
         url = h if "://" in h else "https://" + h
         args = ["open", "-a", {"chrome": "Google Chrome"}.get((tarayici or "").lower(), tarayici), url] if tarayici else ["open", url]
     elif h.startswith(("/", "~", ".")):
@@ -317,7 +325,11 @@ def _ac(b, h, tarayici=None):
     r = subprocess.run(args, capture_output=True, text=True, timeout=30)
     if r.returncode != 0:
         raise AracHatasi((r.stderr or "açılamadı").strip()[:200])
+    if adres:  # sonraki `bilgisayar` adımı hangi uygulamada süreceğini bilsin
+        b.ek["son_uygulama"] = args[2] if tarayici else varsayilan_tarayici(url)
+        return {"acma_istegi": h, "uygulama": b.ek["son_uygulama"], "not": "Sayfa açılıyor. Üstünde işlem gerekiyorsa `bilgisayar` ile bu uygulamada sürdür."}
     if args[1] == "-a" and len(args) == 3:
+        b.ek["son_uygulama"] = h
         for _ in range(10):
             if b.iptal.is_set():
                 break

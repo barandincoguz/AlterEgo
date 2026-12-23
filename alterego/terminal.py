@@ -16,6 +16,29 @@ from . import ayar
 SILME = {"rm", "rmdir", "unlink", "shred", "srm", "trash"}
 SISTEM = {"dd", "mkfs", "diskutil", "fdisk", "newfs_apfs", "tmutil", "csrutil", "nvram", "pmset", "systemsetup",
           "shutdown", "reboot", "halt", "launchctl", "scutil", "networksetup", "spctl", "kextload", "dscl", "crontab"}
+# SISTEM programlarının yalnız durum okuyan biçimleri (tüm argümanlar eşleşmeli): "pil yüzde kaç" onay istemesin.
+SALT_OKUR = {
+    "pmset": r"-g( [a-z]+)?", "csrutil": r"status", "spctl": r"--status",
+    "networksetup": r"-(get|list|show)[a-z]+( [^-].*)?", "scutil": r"--get \w+|--dns|--proxy|--nwi",
+    "diskutil": r"(list|info|apfs list)( [\w/. -]+)?",
+    "tmutil": r"status|latestbackup|listbackups|destinationinfo|listlocalsnapshots /",
+}
+# Ses düzeyi: arayüz yönetmeyen, geri alınabilir tek AppleScript. Her -e satırı tümüyle bu biçimde olmalı.
+SES_DUZEYI = re.compile(r"set volume (output volume \d{1,3}|output muted (true|false)|(with|without) output muted)|"
+                        r"get volume settings|output (volume|muted) of \(?get volume settings\)?", re.I)
+
+
+def _ses_duzeyi_mi(komut):
+    if re.search(r"[;|&<>$`\\\n]", komut):
+        return False
+    try:
+        p = shlex.split(komut)
+    except ValueError:
+        return False
+    return (len(p) >= 3 and len(p) % 2 == 1 and p[0] == "osascript" and all(x == "-e" for x in p[1::2])
+            and all(SES_DUZEYI.fullmatch(x.strip()) for x in p[2::2]))
+
+
 SUREC = {"kill", "killall", "pkill"}
 # Komutu korumalı alanın dışındaki (zaten çalışan) bir süreçte çalıştıranlar: çekirdek profili orada geçmez.
 DIS_SUREC = {"docker", "podman", "nerdctl", "orb", "orbctl", "colima", "limactl", "lima", "tmux", "screen", "at", "batch",
@@ -145,6 +168,8 @@ def degerlendir(komut: str, dizin: str):
     bu katman onay sorulacak işleri belirler ve kullanıcıya anlamlı bir neden gösterir."""
     sira = {"serbest": 0, "sor": 1, "red": 2}
     en_kotu = ("serbest", "")
+    if _ses_duzeyi_mi(komut):
+        return en_kotu
     if re.search(r"\$\(|`|<\(|>\(", komut):
         ic = re.findall(r"\$\(([^)]*)\)|`([^`]*)`|[<>]\(([^)]*)\)", komut)
         for a, b_, c in ic:
@@ -236,7 +261,7 @@ def _tek(argv, dizin, boruya_giriyor):
         return "sor", "özyinelemeli izin değişikliği"
     if ad == "truncate":
         return "sor", "dosya içeriği kesiliyor"
-    if ad in SISTEM:
+    if ad in SISTEM and not re.fullmatch(SALT_OKUR.get(ad, r"(?!)"), " ".join(args), re.I):
         return "sor", f"sistem ayarı/disk/servis komutu: {ad}"
     if ad in SUREC:
         return "sor", "çalışan uygulamalar kapatılabilir (kaydedilmemiş iş kaybolabilir)"

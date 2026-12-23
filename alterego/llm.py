@@ -1,7 +1,7 @@
 """oMLX (OpenAI uyumlu) istemcisi: akış, araç çağrıları, profil (hızlı/genel/derin), iptal."""
 import asyncio, json, threading, time
 import httpx
-from . import ayar
+from . import ayar, izleme
 
 PROFILLER = ("hizli", "genel", "derin")
 
@@ -31,7 +31,10 @@ class LLM:
         olay = iptal or self.iptal
         if olay.is_set():
             raise Iptal()
-        return asyncio.run(self._istek(olay, mesajlar, araclar, profil, max_tokens, akis, sicaklik, hassas))
+        with izleme.span(f"chat {profil}", tur="istemci", **izleme.chat_alani(profil)) as s:
+            y = asyncio.run(self._istek(olay, mesajlar, araclar, profil, max_tokens, akis, sicaklik, hassas))
+            izleme.model_niteligi(s, y["kullanim"], y["bitis"])
+            return y
 
     async def _istek(self, olay, *args):
         # Başlık beklerken de akışı okurken de aynı döngüde iptal et. Başka iş parçacığından
@@ -67,8 +70,7 @@ class LLM:
             if olay.is_set():
                 raise Iptal()
             try:
-                baslik = {"X-oMLX-Cache": "off"} if hassas else {}
-                async with istemci.stream("POST", "/chat/completions", json=veri, headers=baslik) as r:
+                async with istemci.stream("POST", "/chat/completions", json=veri) as r:
                     if r.status_code != 200:
                         await r.aread()
                         raise LLMHatasi(f"oMLX {r.status_code}: {r.text[:300]}")
@@ -135,6 +137,7 @@ class LLM:
         """Kısa, yapılandırılmış yan sorular (çelişki kontrolü, iş akışı özeti...)."""
         y = self.sohbet([{"role": "system", "content": sistem}, {"role": "user", "content": soru}],
                         profil=profil, max_tokens=max_tokens, sicaklik=0, hassas=True)
+        izleme.model_olayi("yan", profil, y["kullanim"], sure=y["kullanim"].get("sure"))
         t = y["icerik"]
         a, b = t.find("{"), t.rfind("}")
         if a < 0 or b < 0:

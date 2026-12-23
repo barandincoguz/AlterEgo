@@ -1,0 +1,1566 @@
+{
+ "uid": "alterego",
+ "title": "AlterEgo",
+ "tags": [
+  "alterego"
+ ],
+ "timezone": "browser",
+ "schemaVersion": 39,
+ "refresh": "10s",
+ "time": {
+  "from": "now-6h",
+  "to": "now"
+ },
+ "panels": [
+  {
+   "type": "row",
+   "title": "Özet (seçili zaman aralığı)",
+   "gridPos": {
+    "x": 0,
+    "y": 0,
+    "w": 24,
+    "h": 1
+   },
+   "collapsed": false,
+   "panels": [],
+   "id": 1
+  },
+  {
+   "type": "stat",
+   "title": "Görev",
+   "description": "",
+   "datasource": {
+    "type": "loki",
+    "uid": "loki"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "loki",
+      "uid": "loki"
+     },
+     "legendFormat": "",
+     "expr": "sum (count_over_time({service_name=\"alterego\"} | deployment_environment_name=~\"$ortam\" | olay=\"bitti\" [$__range]))",
+     "queryType": "instant"
+    }
+   ],
+   "gridPos": {
+    "x": 0,
+    "y": 1,
+    "w": 3,
+    "h": 4
+   },
+   "options": {
+    "colorMode": "value",
+    "graphMode": "none",
+    "textMode": "value",
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ]
+    }
+   },
+   "transformations": [],
+   "fieldConfig": {
+    "defaults": {
+     "color": {
+      "mode": "fixed",
+      "fixedColor": "blue"
+     }
+    },
+    "overrides": []
+   },
+   "id": 2
+  },
+  {
+   "type": "stat",
+   "title": "Başarı",
+   "description": "İptal edilenler hariç, 'tamam' veya 'yanıt' ile biten görevler",
+   "datasource": {
+    "type": "loki",
+    "uid": "loki"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "loki",
+      "uid": "loki"
+     },
+     "legendFormat": "",
+     "expr": "100 * sum (count_over_time({service_name=\"alterego\"} | deployment_environment_name=~\"$ortam\" | olay=\"bitti\" | durum=~`tamam|yanit` [$__range])) / sum (count_over_time({service_name=\"alterego\"} | deployment_environment_name=~\"$ortam\" | olay=\"bitti\" | durum!=`iptal` [$__range]))",
+     "queryType": "instant"
+    }
+   ],
+   "gridPos": {
+    "x": 3,
+    "y": 1,
+    "w": 3,
+    "h": 4
+   },
+   "options": {
+    "colorMode": "value",
+    "graphMode": "none",
+    "textMode": "value",
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ]
+    }
+   },
+   "transformations": [],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "percent",
+     "color": {
+      "mode": "thresholds"
+     },
+     "thresholds": {
+      "mode": "absolute",
+      "steps": [
+       {
+        "color": "red",
+        "value": null
+       },
+       {
+        "color": "orange",
+        "value": 70
+       },
+       {
+        "color": "green",
+        "value": 90
+       }
+      ]
+     }
+    },
+    "overrides": []
+   },
+   "id": 3
+  },
+  {
+   "type": "stat",
+   "title": "Görev süresi (ortanca)",
+   "description": "",
+   "datasource": {
+    "type": "loki",
+    "uid": "loki"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "loki",
+      "uid": "loki"
+     },
+     "legendFormat": "",
+     "expr": "quantile_over_time(0.5, {service_name=\"alterego\"} | deployment_environment_name=~\"$ortam\" | olay=\"bitti\" | sure!=\"\" | unwrap sure [$__range]) by ()",
+     "queryType": "instant"
+    }
+   ],
+   "gridPos": {
+    "x": 6,
+    "y": 1,
+    "w": 3,
+    "h": 4
+   },
+   "options": {
+    "colorMode": "value",
+    "graphMode": "none",
+    "textMode": "value",
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ]
+    }
+   },
+   "transformations": [],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "s",
+     "color": {
+      "mode": "fixed",
+      "fixedColor": "purple"
+     }
+    },
+    "overrides": []
+   },
+   "id": 4
+  },
+  {
+   "type": "stat",
+   "title": "Görev süresi (p95)",
+   "description": "",
+   "datasource": {
+    "type": "loki",
+    "uid": "loki"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "loki",
+      "uid": "loki"
+     },
+     "legendFormat": "",
+     "expr": "quantile_over_time(0.95, {service_name=\"alterego\"} | deployment_environment_name=~\"$ortam\" | olay=\"bitti\" | sure!=\"\" | unwrap sure [$__range]) by ()",
+     "queryType": "instant"
+    }
+   ],
+   "gridPos": {
+    "x": 9,
+    "y": 1,
+    "w": 3,
+    "h": 4
+   },
+   "options": {
+    "colorMode": "value",
+    "graphMode": "none",
+    "textMode": "value",
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ]
+    }
+   },
+   "transformations": [],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "s",
+     "color": {
+      "mode": "fixed",
+      "fixedColor": "purple"
+     }
+    },
+    "overrides": []
+   },
+   "id": 5
+  },
+  {
+   "type": "stat",
+   "title": "Girdi token",
+   "description": "",
+   "datasource": {
+    "type": "loki",
+    "uid": "loki"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "loki",
+      "uid": "loki"
+     },
+     "legendFormat": "",
+     "expr": "sum (sum_over_time({service_name=\"alterego\"} | deployment_environment_name=~\"$ortam\" | olay=\"model\" | prompt_tokens!=\"\" | unwrap prompt_tokens [$__range]))",
+     "queryType": "instant"
+    }
+   ],
+   "gridPos": {
+    "x": 12,
+    "y": 1,
+    "w": 3,
+    "h": 4
+   },
+   "options": {
+    "colorMode": "value",
+    "graphMode": "none",
+    "textMode": "value",
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ]
+    }
+   },
+   "transformations": [],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "color": {
+      "mode": "fixed",
+      "fixedColor": "blue"
+     }
+    },
+    "overrides": []
+   },
+   "id": 6
+  },
+  {
+   "type": "stat",
+   "title": "Üretilen token",
+   "description": "",
+   "datasource": {
+    "type": "loki",
+    "uid": "loki"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "loki",
+      "uid": "loki"
+     },
+     "legendFormat": "",
+     "expr": "sum (sum_over_time({service_name=\"alterego\"} | deployment_environment_name=~\"$ortam\" | olay=\"model\" | completion_tokens!=\"\" | unwrap completion_tokens [$__range]))",
+     "queryType": "instant"
+    }
+   ],
+   "gridPos": {
+    "x": 15,
+    "y": 1,
+    "w": 3,
+    "h": 4
+   },
+   "options": {
+    "colorMode": "value",
+    "graphMode": "none",
+    "textMode": "value",
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ]
+    }
+   },
+   "transformations": [],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "color": {
+      "mode": "fixed",
+      "fixedColor": "blue"
+     }
+    },
+    "overrides": []
+   },
+   "id": 7
+  },
+  {
+   "type": "stat",
+   "title": "Önbellek isabeti",
+   "description": "Yeniden hesaplanmayan girdi token oranı. Düşükse yanıtlar yavaşlar.",
+   "datasource": {
+    "type": "loki",
+    "uid": "loki"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "loki",
+      "uid": "loki"
+     },
+     "legendFormat": "",
+     "expr": "100 * sum (sum_over_time({service_name=\"alterego\"} | deployment_environment_name=~\"$ortam\" | olay=\"model\" | onbellek!=\"\" | unwrap onbellek [$__range])) / sum (sum_over_time({service_name=\"alterego\"} | deployment_environment_name=~\"$ortam\" | olay=\"model\" | prompt_tokens!=\"\" | unwrap prompt_tokens [$__range]))",
+     "queryType": "instant"
+    }
+   ],
+   "gridPos": {
+    "x": 18,
+    "y": 1,
+    "w": 3,
+    "h": 4
+   },
+   "options": {
+    "colorMode": "value",
+    "graphMode": "none",
+    "textMode": "value",
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ]
+    }
+   },
+   "transformations": [],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "percent",
+     "color": {
+      "mode": "thresholds"
+     },
+     "thresholds": {
+      "mode": "absolute",
+      "steps": [
+       {
+        "color": "red",
+        "value": null
+       },
+       {
+        "color": "orange",
+        "value": 30
+       },
+       {
+        "color": "green",
+        "value": 60
+       }
+      ]
+     }
+    },
+    "overrides": []
+   },
+   "id": 8
+  },
+  {
+   "type": "stat",
+   "title": "Model",
+   "description": "",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
+     "legendFormat": "",
+     "expr": "max(alterego_model_ayakta)",
+     "instant": true,
+     "range": false
+    }
+   ],
+   "gridPos": {
+    "x": 21,
+    "y": 1,
+    "w": 3,
+    "h": 4
+   },
+   "options": {
+    "colorMode": "value",
+    "graphMode": "none",
+    "textMode": "value",
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ]
+    }
+   },
+   "transformations": [],
+   "fieldConfig": {
+    "defaults": {
+     "color": {
+      "mode": "thresholds"
+     },
+     "thresholds": {
+      "mode": "absolute",
+      "steps": [
+       {
+        "color": "red",
+        "value": null
+       },
+       {
+        "color": "green",
+        "value": 1
+       }
+      ]
+     },
+     "mappings": [
+      {
+       "type": "value",
+       "options": {
+        "0": {
+         "text": "Kapalı"
+        },
+        "1": {
+         "text": "Çalışıyor"
+        }
+       }
+      }
+     ]
+    },
+    "overrides": []
+   },
+   "id": 9
+  },
+  {
+   "type": "row",
+   "title": "Hata nerede?",
+   "gridPos": {
+    "x": 0,
+    "y": 5,
+    "w": 24,
+    "h": 1
+   },
+   "collapsed": false,
+   "panels": [],
+   "id": 10
+  },
+  {
+   "type": "table",
+   "title": "Sorunlu görevler",
+   "description": "İz sütununa tıklayınca görevin adım adım izi açılır",
+   "datasource": {
+    "type": "loki",
+    "uid": "loki"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "loki",
+      "uid": "loki"
+     },
+     "legendFormat": "",
+     "expr": "{service_name=\"alterego\"} | deployment_environment_name=~\"$ortam\" | olay=\"bitti\" | durum!~\"tamam|yanit|iptal\"",
+     "queryType": "range"
+    }
+   ],
+   "gridPos": {
+    "x": 0,
+    "y": 6,
+    "w": 14,
+    "h": 9
+   },
+   "options": {
+    "cellHeight": "sm",
+    "footer": {
+     "show": false
+    }
+   },
+   "transformations": [
+    {
+     "id": "extractFields",
+     "options": {
+      "source": "labels",
+      "format": "json",
+      "replace": false,
+      "keepTime": true
+     }
+    },
+    {
+     "id": "organize",
+     "options": {
+      "excludeByName": {
+       "labels": true,
+       "Line": true,
+       "tsNs": true,
+       "id": true,
+       "labelTypes": true
+      },
+      "includeByName": {
+       "Time": true,
+       "durum": true,
+       "neden_metni": true,
+       "sure": true,
+       "gorev": true
+      },
+      "indexByName": {
+       "Time": 0,
+       "durum": 1,
+       "neden_metni": 2,
+       "sure": 3,
+       "gorev": 4
+      },
+      "renameByName": {
+       "Time": "Zaman",
+       "durum": "Durum",
+       "neden_metni": "Neden",
+       "sure": "Süre (sn)",
+       "gorev": "İz"
+      }
+     }
+    },
+    {
+     "id": "sortBy",
+     "options": {
+      "sort": [
+       {
+        "field": "Zaman",
+        "desc": true
+       }
+      ]
+     }
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {},
+    "overrides": [
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "İz"
+      },
+      "properties": [
+       {
+        "id": "links",
+        "value": [
+         {
+          "title": "İzi aç",
+          "url": "/explore?schemaVersion=1&panes=%7B%22a%22:%7B%22datasource%22:%22tempo%22,%22queries%22:%5B%7B%22refId%22:%22A%22,%22datasource%22:%7B%22type%22:%22tempo%22,%22uid%22:%22tempo%22%7D,%22queryType%22:%22traceql%22,%22query%22:%22${__value.raw}%22%7D%5D%7D%7D"
+         }
+        ]
+       },
+       {
+        "id": "custom.width",
+        "value": 110
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "Zaman"
+      },
+      "properties": [
+       {
+        "id": "custom.width",
+        "value": 165
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "Neden"
+      },
+      "properties": [
+       {
+        "id": "custom.width",
+        "value": 520
+       }
+      ]
+     }
+    ]
+   },
+   "id": 11
+  },
+  {
+   "type": "bargauge",
+   "title": "Hata veren araçlar",
+   "description": "",
+   "datasource": {
+    "type": "loki",
+    "uid": "loki"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "loki",
+      "uid": "loki"
+     },
+     "legendFormat": "{{ad}}",
+     "expr": "sum by (ad) (count_over_time({service_name=\"alterego\"} | deployment_environment_name=~\"$ortam\" | olay=\"arac\" | ok=\"False\" [$__range]))",
+     "queryType": "instant"
+    }
+   ],
+   "gridPos": {
+    "x": 14,
+    "y": 6,
+    "w": 10,
+    "h": 9
+   },
+   "options": {
+    "orientation": "horizontal",
+    "displayMode": "gradient",
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ]
+    }
+   },
+   "transformations": [],
+   "fieldConfig": {
+    "defaults": {
+     "color": {
+      "mode": "fixed",
+      "fixedColor": "red"
+     }
+    },
+    "overrides": []
+   },
+   "id": 12
+  },
+  {
+   "type": "table",
+   "title": "Araç hataları ve istisnalar",
+   "description": "",
+   "datasource": {
+    "type": "loki",
+    "uid": "loki"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "loki",
+      "uid": "loki"
+     },
+     "legendFormat": "",
+     "expr": "{service_name=\"alterego\"} | deployment_environment_name=~\"$ortam\" | severity_text=~\"UYARI|HATA\" | olay!=\"bitti\"",
+     "queryType": "range"
+    }
+   ],
+   "gridPos": {
+    "x": 0,
+    "y": 15,
+    "w": 24,
+    "h": 8
+   },
+   "options": {
+    "cellHeight": "sm",
+    "footer": {
+     "show": false
+    }
+   },
+   "transformations": [
+    {
+     "id": "extractFields",
+     "options": {
+      "source": "labels",
+      "format": "json",
+      "replace": false,
+      "keepTime": true
+     }
+    },
+    {
+     "id": "organize",
+     "options": {
+      "excludeByName": {
+       "labels": true,
+       "Line": true,
+       "tsNs": true,
+       "id": true,
+       "labelTypes": true
+      },
+      "includeByName": {
+       "Time": true,
+       "olay": true,
+       "ad": true,
+       "ekran_sonucu": true,
+       "tip": true,
+       "yer": true,
+       "hata_metni": true,
+       "gorev": true
+      },
+      "indexByName": {
+       "Time": 0,
+       "olay": 1,
+       "ad": 2,
+       "ekran_sonucu": 3,
+       "tip": 4,
+       "yer": 5,
+       "hata_metni": 6,
+       "gorev": 7
+      },
+      "renameByName": {
+       "Time": "Zaman",
+       "olay": "Olay",
+       "ad": "Araç",
+       "ekran_sonucu": "Ekran sonucu",
+       "tip": "Tür",
+       "yer": "Kod yeri",
+       "hata_metni": "Neden",
+       "gorev": "İz"
+      }
+     }
+    },
+    {
+     "id": "sortBy",
+     "options": {
+      "sort": [
+       {
+        "field": "Zaman",
+        "desc": true
+       }
+      ]
+     }
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {},
+    "overrides": [
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "İz"
+      },
+      "properties": [
+       {
+        "id": "links",
+        "value": [
+         {
+          "title": "İzi aç",
+          "url": "/explore?schemaVersion=1&panes=%7B%22a%22:%7B%22datasource%22:%22tempo%22,%22queries%22:%5B%7B%22refId%22:%22A%22,%22datasource%22:%7B%22type%22:%22tempo%22,%22uid%22:%22tempo%22%7D,%22queryType%22:%22traceql%22,%22query%22:%22${__value.raw}%22%7D%5D%7D%7D"
+         }
+        ]
+       },
+       {
+        "id": "custom.width",
+        "value": 110
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "Zaman"
+      },
+      "properties": [
+       {
+        "id": "custom.width",
+        "value": 165
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "Neden"
+      },
+      "properties": [
+       {
+        "id": "custom.width",
+        "value": 520
+       }
+      ]
+     }
+    ]
+   },
+   "id": 13
+  },
+  {
+   "type": "row",
+   "title": "Model ve token",
+   "gridPos": {
+    "x": 0,
+    "y": 23,
+    "w": 24,
+    "h": 1
+   },
+   "collapsed": false,
+   "panels": [],
+   "id": 14
+  },
+  {
+   "type": "timeseries",
+   "title": "Token (kaynağa göre)",
+   "description": "ajan: ana döngü · freefall: ekran kullanımı · yan: hafıza gibi kısa sorular",
+   "datasource": {
+    "type": "loki",
+    "uid": "loki"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "loki",
+      "uid": "loki"
+     },
+     "legendFormat": "girdi · {{kaynak}}",
+     "expr": "sum by (kaynak) (sum_over_time({service_name=\"alterego\"} | deployment_environment_name=~\"$ortam\" | olay=\"model\" | prompt_tokens!=\"\" | unwrap prompt_tokens [$__interval]))",
+     "queryType": "range"
+    },
+    {
+     "refId": "B",
+     "datasource": {
+      "type": "loki",
+      "uid": "loki"
+     },
+     "legendFormat": "çıktı · {{kaynak}}",
+     "expr": "sum by (kaynak) (sum_over_time({service_name=\"alterego\"} | deployment_environment_name=~\"$ortam\" | olay=\"model\" | completion_tokens!=\"\" | unwrap completion_tokens [$__interval]))",
+     "queryType": "range"
+    }
+   ],
+   "gridPos": {
+    "x": 0,
+    "y": 24,
+    "w": 12,
+    "h": 8
+   },
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom"
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "transformations": [],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "custom": {
+      "drawStyle": "bars",
+      "fillOpacity": 70,
+      "lineWidth": 1,
+      "showPoints": "auto",
+      "spanNulls": true,
+      "stacking": {
+       "mode": "normal"
+      }
+     }
+    },
+    "overrides": []
+   },
+   "id": 15
+  },
+  {
+   "type": "timeseries",
+   "title": "Model çağrısı süresi",
+   "description": "",
+   "datasource": {
+    "type": "loki",
+    "uid": "loki"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "loki",
+      "uid": "loki"
+     },
+     "legendFormat": "{{kaynak}} · {{profil}}",
+     "expr": "quantile_over_time(0.5, {service_name=\"alterego\"} | deployment_environment_name=~\"$ortam\" | olay=\"model\" | sure!=\"\" | unwrap sure [$__interval]) by (kaynak,profil)",
+     "queryType": "range"
+    }
+   ],
+   "gridPos": {
+    "x": 12,
+    "y": 24,
+    "w": 6,
+    "h": 8
+   },
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom"
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "transformations": [],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "s",
+     "custom": {
+      "drawStyle": "line",
+      "fillOpacity": 12,
+      "lineWidth": 2,
+      "showPoints": "auto",
+      "spanNulls": true,
+      "stacking": {
+       "mode": "none"
+      }
+     }
+    },
+    "overrides": []
+   },
+   "id": 16
+  },
+  {
+   "type": "timeseries",
+   "title": "İlk token gecikmesi",
+   "description": "Girdiyi işleme süresi. Önbellek kapalıysa her çağrıda baştan ödenir.",
+   "datasource": {
+    "type": "loki",
+    "uid": "loki"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "loki",
+      "uid": "loki"
+     },
+     "legendFormat": "{{kaynak}}",
+     "expr": "quantile_over_time(0.5, {service_name=\"alterego\"} | deployment_environment_name=~\"$ortam\" | olay=\"model\" | ttft!=\"\" | unwrap ttft [$__interval]) by (kaynak)",
+     "queryType": "range"
+    }
+   ],
+   "gridPos": {
+    "x": 18,
+    "y": 24,
+    "w": 6,
+    "h": 8
+   },
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom"
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "transformations": [],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "s",
+     "custom": {
+      "drawStyle": "line",
+      "fillOpacity": 12,
+      "lineWidth": 2,
+      "showPoints": "auto",
+      "spanNulls": true,
+      "stacking": {
+       "mode": "none"
+      }
+     }
+    },
+    "overrides": []
+   },
+   "id": 17
+  },
+  {
+   "type": "timeseries",
+   "title": "Üretim hızı",
+   "description": "",
+   "datasource": {
+    "type": "loki",
+    "uid": "loki"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "loki",
+      "uid": "loki"
+     },
+     "legendFormat": "{{profil}}",
+     "expr": "quantile_over_time(0.5, {service_name=\"alterego\"} | deployment_environment_name=~\"$ortam\" | olay=\"model\" | decode!=\"\" | unwrap decode [$__interval]) by (profil)",
+     "queryType": "range"
+    }
+   ],
+   "gridPos": {
+    "x": 0,
+    "y": 32,
+    "w": 6,
+    "h": 8
+   },
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom"
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "transformations": [],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "suffix: tok/s",
+     "custom": {
+      "drawStyle": "line",
+      "fillOpacity": 12,
+      "lineWidth": 2,
+      "showPoints": "auto",
+      "spanNulls": true,
+      "stacking": {
+       "mode": "none"
+      }
+     }
+    },
+    "overrides": []
+   },
+   "id": 18
+  },
+  {
+   "type": "timeseries",
+   "title": "Model belleği",
+   "description": "",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
+     "legendFormat": "kullanılan",
+     "expr": "max(alterego_model_bellek_bytes)",
+     "instant": false,
+     "range": true
+    },
+    {
+     "refId": "B",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
+     "legendFormat": "sınır",
+     "expr": "max(alterego_model_bellek_siniri_bytes)",
+     "instant": false,
+     "range": true
+    }
+   ],
+   "gridPos": {
+    "x": 6,
+    "y": 32,
+    "w": 6,
+    "h": 8
+   },
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom"
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "transformations": [],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "bytes",
+     "custom": {
+      "drawStyle": "line",
+      "fillOpacity": 12,
+      "lineWidth": 2,
+      "showPoints": "auto",
+      "spanNulls": true,
+      "stacking": {
+       "mode": "none"
+      }
+     }
+    },
+    "overrides": []
+   },
+   "id": 19
+  },
+  {
+   "type": "timeseries",
+   "title": "oMLX kuyruğu",
+   "description": "",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
+     "legendFormat": "{{durum}}",
+     "expr": "max by (durum) (alterego_model_istek)",
+     "instant": false,
+     "range": true
+    }
+   ],
+   "gridPos": {
+    "x": 12,
+    "y": 32,
+    "w": 6,
+    "h": 8
+   },
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom"
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "transformations": [],
+   "fieldConfig": {
+    "defaults": {
+     "custom": {
+      "drawStyle": "line",
+      "fillOpacity": 12,
+      "lineWidth": 2,
+      "showPoints": "auto",
+      "spanNulls": true,
+      "stacking": {
+       "mode": "none"
+      }
+     }
+    },
+    "overrides": []
+   },
+   "id": 20
+  },
+  {
+   "type": "piechart",
+   "title": "Token payı",
+   "description": "",
+   "datasource": {
+    "type": "loki",
+    "uid": "loki"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "loki",
+      "uid": "loki"
+     },
+     "legendFormat": "{{kaynak}}",
+     "expr": "sum by (kaynak) (sum_over_time({service_name=\"alterego\"} | deployment_environment_name=~\"$ortam\" | olay=\"model\" | prompt_tokens!=\"\" | unwrap prompt_tokens [$__range]))",
+     "queryType": "instant"
+    }
+   ],
+   "gridPos": {
+    "x": 18,
+    "y": 32,
+    "w": 6,
+    "h": 8
+   },
+   "options": {
+    "pieType": "donut",
+    "legend": {
+     "displayMode": "table",
+     "placement": "right",
+     "values": [
+      "value",
+      "percent"
+     ]
+    },
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ]
+    }
+   },
+   "transformations": [],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short"
+    },
+    "overrides": []
+   },
+   "id": 21
+  },
+  {
+   "type": "row",
+   "title": "Araçlar ve ekran kullanımı",
+   "gridPos": {
+    "x": 0,
+    "y": 40,
+    "w": 24,
+    "h": 1
+   },
+   "collapsed": false,
+   "panels": [],
+   "id": 22
+  },
+  {
+   "type": "bargauge",
+   "title": "Araç kullanımı",
+   "description": "",
+   "datasource": {
+    "type": "loki",
+    "uid": "loki"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "loki",
+      "uid": "loki"
+     },
+     "legendFormat": "{{ad}}",
+     "expr": "sum by (ad) (count_over_time({service_name=\"alterego\"} | deployment_environment_name=~\"$ortam\" | olay=\"arac\" [$__range]))",
+     "queryType": "instant"
+    }
+   ],
+   "gridPos": {
+    "x": 0,
+    "y": 41,
+    "w": 8,
+    "h": 8
+   },
+   "options": {
+    "orientation": "horizontal",
+    "displayMode": "gradient",
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ]
+    }
+   },
+   "transformations": [],
+   "fieldConfig": {
+    "defaults": {
+     "color": {
+      "mode": "fixed",
+      "fixedColor": "blue"
+     }
+    },
+    "overrides": []
+   },
+   "id": 23
+  },
+  {
+   "type": "bargauge",
+   "title": "Araç süresi (p95)",
+   "description": "",
+   "datasource": {
+    "type": "loki",
+    "uid": "loki"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "loki",
+      "uid": "loki"
+     },
+     "legendFormat": "{{ad}}",
+     "expr": "quantile_over_time(0.95, {service_name=\"alterego\"} | deployment_environment_name=~\"$ortam\" | olay=\"arac\" | sure!=\"\" | unwrap sure [$__range]) by (ad)",
+     "queryType": "instant"
+    }
+   ],
+   "gridPos": {
+    "x": 8,
+    "y": 41,
+    "w": 8,
+    "h": 8
+   },
+   "options": {
+    "orientation": "horizontal",
+    "displayMode": "gradient",
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ]
+    }
+   },
+   "transformations": [],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "s",
+     "color": {
+      "mode": "fixed",
+      "fixedColor": "purple"
+     }
+    },
+    "overrides": []
+   },
+   "id": 24
+  },
+  {
+   "type": "piechart",
+   "title": "Ekran görevlerinin sonucu",
+   "description": "",
+   "datasource": {
+    "type": "loki",
+    "uid": "loki"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "loki",
+      "uid": "loki"
+     },
+     "legendFormat": "{{ekran_sonucu}}",
+     "expr": "sum by (ekran_sonucu) (count_over_time({service_name=\"alterego\"} | deployment_environment_name=~\"$ortam\" | olay=\"arac\" | ekran_sonucu!=\"\" [$__range]))",
+     "queryType": "instant"
+    }
+   ],
+   "gridPos": {
+    "x": 16,
+    "y": 41,
+    "w": 8,
+    "h": 8
+   },
+   "options": {
+    "pieType": "donut",
+    "legend": {
+     "displayMode": "table",
+     "placement": "right",
+     "values": [
+      "value"
+     ]
+    },
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ]
+    }
+   },
+   "transformations": [],
+   "fieldConfig": {
+    "defaults": {},
+    "overrides": []
+   },
+   "id": 25
+  },
+  {
+   "type": "bargauge",
+   "title": "Zaman nereye gidiyor? (iz adımlarının ortalama süresi)",
+   "description": "",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
+     "legendFormat": "{{span_name}}",
+     "expr": "sort_desc(sum by (span_name) (increase(traces_spanmetrics_latency_sum{service=\"alterego\"}[$__range])) / sum by (span_name) (increase(traces_spanmetrics_latency_count{service=\"alterego\"}[$__range])))",
+     "instant": true,
+     "range": false
+    }
+   ],
+   "gridPos": {
+    "x": 0,
+    "y": 49,
+    "w": 24,
+    "h": 9
+   },
+   "options": {
+    "orientation": "horizontal",
+    "displayMode": "gradient",
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ]
+    }
+   },
+   "transformations": [],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "s",
+     "color": {
+      "mode": "fixed",
+      "fixedColor": "purple"
+     }
+    },
+    "overrides": []
+   },
+   "id": 26
+  },
+  {
+   "type": "row",
+   "title": "İzler ve canlı günlük",
+   "gridPos": {
+    "x": 0,
+    "y": 58,
+    "w": 24,
+    "h": 1
+   },
+   "collapsed": false,
+   "panels": [],
+   "id": 27
+  },
+  {
+   "type": "table",
+   "title": "Son görevler (iz)",
+   "description": "",
+   "datasource": {
+    "type": "tempo",
+    "uid": "tempo"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "tempo",
+      "uid": "tempo"
+     },
+     "legendFormat": "",
+     "queryType": "traceql",
+     "query": "{resource.service.name=\"alterego\" && name=\"gorev\"}",
+     "limit": 25,
+     "tableType": "traces"
+    }
+   ],
+   "gridPos": {
+    "x": 0,
+    "y": 59,
+    "w": 10,
+    "h": 10
+   },
+   "options": {},
+   "transformations": [],
+   "fieldConfig": {
+    "defaults": {},
+    "overrides": []
+   },
+   "id": 28
+  },
+  {
+   "type": "logs",
+   "title": "Canlı günlük",
+   "description": "",
+   "datasource": {
+    "type": "loki",
+    "uid": "loki"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "loki",
+      "uid": "loki"
+     },
+     "legendFormat": "",
+     "expr": "{service_name=\"alterego\"} | deployment_environment_name=~\"$ortam\"",
+     "queryType": "range"
+    }
+   ],
+   "gridPos": {
+    "x": 10,
+    "y": 59,
+    "w": 14,
+    "h": 10
+   },
+   "options": {
+    "showTime": true,
+    "wrapLogMessage": true,
+    "enableLogDetails": true,
+    "sortOrder": "Descending"
+   },
+   "transformations": [],
+   "fieldConfig": {
+    "defaults": {},
+    "overrides": []
+   },
+   "id": 29
+  }
+ ],
+ "templating": {
+  "list": [
+   {
+    "name": "ortam",
+    "label": "Ortam",
+    "type": "custom",
+    "query": "gercek,test",
+    "includeAll": true,
+    "allValue": ".*",
+    "current": {
+     "text": "gercek",
+     "value": "gercek"
+    },
+    "options": [
+     {
+      "text": "All",
+      "value": "$__all",
+      "selected": false
+     },
+     {
+      "text": "gercek",
+      "value": "gercek",
+      "selected": true
+     },
+     {
+      "text": "test",
+      "value": "test",
+      "selected": false
+     }
+    ]
+   }
+  ]
+ }
+}

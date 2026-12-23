@@ -157,7 +157,7 @@ class Izin:
             if olay.is_set() or self.iptal is not olay:
                 return dur
             self._yaz(k, tur, baslik, "reddedildi")
-            return {"durum": "reddedildi", "mesaj": "Kullanıcı onaylamadı; işlem yapılmadı. Tekrar deneme, başka yol arama."}
+            return {"durum": "reddedildi", "mesaj": "Onay verilmedi; işlem yapılmadı."}
         # Onay beklerken veritabanını kilitleme. Başlatma hakkını tek işlemde al.
         with self._db_kilit, self.db:
             self.db.execute("begin immediate")

@@ -1,0 +1,34 @@
+# AlterEgo izleme yığını (OrbStack / Docker Compose): Grafana + Loki + Tempo + Prometheus + OTel Collector.
+# Yönetim: `alterego izleme baslat | durdur | durum | ac | hatalar`
+# Yalnız bu Mac'ten erişilir; veriler "veri" biriminde kalır, dışarıya kullanım bildirimi gönderilmez.
+name: alterego-izleme
+services:
+  lgtm:
+    image: grafana/otel-lgtm:0.44.0@sha256:9fe7517699e00adb1573b52f5c6217813b1360090629e1f115e2d9f5721a53a2
+    container_name: alterego-izleme
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${ALTEREGO_GRAFANA_PORT:-18300}:3000"
+      - "127.0.0.1:${ALTEREGO_OTLP_PORT:-18318}:4318"
+    environment:
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+      GF_USERS_DEFAULT_LANGUAGE: tr-TR
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /panolar/alterego.json
+      GF_DASHBOARDS_MIN_REFRESH_INTERVAL: 5s
+      PROMETHEUS_EXTRA_ARGS: --storage.tsdb.retention.time=90d --storage.tsdb.retention.size=2GB
+    volumes:
+      - veri:/data
+      - ./loki-config.yaml:/otel-lgtm/loki-config.yaml:ro
+      - ./grafana/saglayici.yaml:/otel-lgtm/grafana/conf/provisioning/dashboards/grafana-dashboards.yaml:ro
+      - ./grafana/alterego.json:/panolar/alterego.json:ro
+    mem_limit: 2g
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:13133/ready"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+volumes:
+  veri:

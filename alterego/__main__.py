@@ -1,7 +1,7 @@
 """alterego — terminal (sohbet ya da tek istek), Raycast/kısayol penceresi, zamanlanmış görev, kurulum ve durum."""
 import argparse, json, os, signal, subprocess, sys, threading, time
 from pathlib import Path
-from . import ayar
+from . import ayar, izleme
 
 # launchd ve Raycast asgari PATH verir: Homebrew araçları (ffmpeg, yt-dlp, gh…) bulunabilsin.
 os.environ["PATH"] = ":".join(x for x in dict.fromkeys(os.environ.get("PATH", "").split(":") + [
@@ -76,6 +76,7 @@ def kur_ajan(mod, ui, sorucu):
     from .izin import Izin
     from .hafiza import Hafiza
     from .ajan import Ajan
+    izleme.kur({"zamanli": "zamanli"}.get(mod, "komut"))  # arayüz köprüsü kendi kurulumunu önceden yapar
     llm = LLM()
     hafiza = Hafiza(llm)
     return Ajan(llm, Izin(sorucu), hafiza, mod=mod, arayuz=ui)
@@ -322,9 +323,21 @@ def main():
         from . import model
         islem = {"baslat": model.baslat, "durdur": model.durdur, "durum": model.durum}.get(" ".join(a.istek[1:]))
         if not islem:
-            p.error("kullanım: ajan model baslat | durdur | durum")
+            p.error("kullanım: alterego model baslat | durdur | durum")
         print(islem())
         return 0
+    if a.istek[:1] == ["izleme"]:
+        from .izleme_servis import ISLEMLER
+        from .baglam import AracHatasi
+        islem = ISLEMLER.get(" ".join(a.istek[1:]) or "durum")
+        if not islem:
+            p.error("kullanım: alterego izleme " + " | ".join(ISLEMLER))
+        try:
+            print(islem())
+            return 0
+        except AracHatasi as e:
+            print(e)
+            return 1
     if a.istek[:1] == ["kur"]:
         return kur()
     if a.istek[:1] == ["google-bagla"]:
