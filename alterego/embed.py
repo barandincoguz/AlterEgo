@@ -3,7 +3,7 @@ import json, os
 
 ROOT = Path(__file__).resolve().parents[1]
 MODELS = {"small": "e5-small", "large": "e5-large"}
-os.environ["TOKENIZERS_PARALLELISM"] = "false"
+os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
 
 
 class E5:
@@ -31,6 +31,10 @@ class E5:
 
     def encode(self, texts, query=False):
         import numpy as np
+
+        texts = list(texts)
+        if not texts:
+            return np.empty((0, self.dim), dtype=np.float32)
 
         out = []
         for start in range(0, len(texts), 8):

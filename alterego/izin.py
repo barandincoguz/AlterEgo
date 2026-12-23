@@ -72,7 +72,9 @@ class PencereSorucu(Sorucu):
     def __init__(self, sure=120):
         self.sure = sure
 
-    def __call__(self, baslik, ayrinti):
+    def __call__(self, baslik, ayrinti, olay=None):
+        if olay is not None and olay.is_set():
+            return False
         metin = (baslik + ("\n\n" + ayrinti if ayrinti else ""))[:1400]
         betik = (
             'on run argv\n'
@@ -80,11 +82,42 @@ class PencereSorucu(Sorucu):
             f'default button "Vazgeç" cancel button "Vazgeç" giving up after {self.sure} with icon caution\n'
             'return button returned of result\nend run'
         )
+        p = subprocess.Popen(["osascript", "-e", betik, metin], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        son = time.monotonic() + self.sure + 10
         try:
-            r = subprocess.run(["osascript", "-e", betik, metin], capture_output=True, text=True, timeout=self.sure + 10)
-        except subprocess.TimeoutExpired:
-            return False
-        return r.returncode == 0 and r.stdout.strip() == "Onayla"
+            while p.poll() is None:
+                if (olay is not None and olay.is_set()) or time.monotonic() > son:
+                    try:
+                        p.terminate()
+                        p.wait(timeout=2)
+                    except subprocess.TimeoutExpired:
+                        p.kill()
+                        p.wait(timeout=2)
+                    except OSError:
+                        pass
+                    return False
+                time.sleep(0.1)
+            out, _ = p.communicate(timeout=2)
+            return p.returncode == 0 and out.strip() == "Onayla"
+        except BaseException:
+            if p.poll() is None:
+                try:
+                    p.terminate()
+                    p.wait(timeout=2)
+                except Exception:
+                    try:
+                        p.kill()
+                        p.wait(timeout=2)
+                    except Exception:
+                        pass
+            raise
+        finally:
+            for akim in (p.stdout, p.stderr):
+                if akim is not None:
+                    try:
+                        akim.close()
+                    except Exception:
+                        pass
 
 
 class RetSorucu(Sorucu):
@@ -112,11 +145,18 @@ class Izin:
         )
         self.db.commit()
 
-    def sor(self, tur, baslik, ayrinti=""):
+    def sor(self, tur, baslik, ayrinti="", olay=None):
+        olay = self.iptal if olay is None else olay
         with self._kilit:
-            olay = self.iptal
-            ok = (not olay.is_set() and bool(self.sorucu(temiz(baslik, 300), temiz(ayrinti, 1500)))
-                  and not olay.is_set() and self.iptal is olay)
+            if olay.is_set() or self.iptal is not olay:
+                ok = False
+            else:
+                t_bas, t_ayr = temiz(baslik, 300), temiz(ayrinti, 1500)
+                if isinstance(self.sorucu, PencereSorucu):
+                    cevap = self.sorucu(t_bas, t_ayr, olay=olay)
+                else:
+                    cevap = self.sorucu(t_bas, t_ayr)
+                ok = bool(cevap) and not olay.is_set() and self.iptal is olay
         self.iz("izin", tur=tur, onay=ok)
         return ok
 
@@ -153,7 +193,7 @@ class Izin:
         tekrar = son and son[0] == "tamam" and time.time() - son[1] < (86400 if onay_gerekli else 1800)
         if tekrar:
             baslik = "TEKRAR: bu işlem " + time.strftime("%H:%M", time.localtime(son[1])) + " saatinde zaten yapıldı. " + baslik
-        if (onay_gerekli or tekrar) and not self.sor(tur, baslik, ayrinti):
+        if (onay_gerekli or tekrar) and not self.sor(tur, baslik, ayrinti, olay=olay):
             if olay.is_set() or self.iptal is not olay:
                 return dur
             self._yaz(k, tur, baslik, "reddedildi")
