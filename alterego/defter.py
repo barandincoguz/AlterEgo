@@ -189,7 +189,7 @@ def _geri(i):
     p = Path(i["yol"])
     if not _alinabilir(i):
         return "olmadi", "Çöp Sepeti'nden geri alınabilir." if i["silindi"] else "Önceki hâli saklanmamış."
-    if (i["klasor"] and not p.is_dir()) or (not i["klasor"] and surum(p) != i["sonra"]):
+    if (i["klasor"] and not p.is_dir()) or (not i["klasor"] and (i["sonra"] is None or surum(p) != i["sonra"])):
         return "degismis", "Sonradan değişmiş ya da taşınmış; dokunulmadı."
     if i["once"] is None and not i["klasor"]:
         cope_tasi(p)

@@ -1,5 +1,5 @@
 """İş defteri, dosya kartı, dürüst sonuç, yarım kalan işi sürdürme ve veri kaybı düzeltmeleri. Ajan canlı kipte (etkilesimli) koşar."""
-import datetime as dt, io, json, threading, time
+import datetime as dt, io, json, re, threading, time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -644,3 +644,53 @@ def test_gorev_sinirinda_kesilen_yanitin_yazilan_kismi_kalir(d):
     a.llm.sohbet = lambda *x, **k: {"icerik": "İlk üç madde", "bitis": "length", "kullanim": {}, "cagrilar": []}
     r = a.calistir("uzun anlat")
     assert r["durum"] == "eksik" and r["yanit"].startswith("İlk üç madde") and "kesildi" in r["yanit"]
+
+
+# ---------- Excel okuma: dosyada ne varsa o görünür ----------
+def _excel_oku(d, icerik):
+    p = d / f"{time.time_ns()}.xlsx"
+    A.KAYIT["belge_olustur"].fn(bag(), str(p), icerik)
+    return p, A.KAYIT["dosya_oku"].fn(bag(), str(p))["icerik"]
+
+
+def test_excel_okurken_bastaki_sifir_ve_formul_kaybolmaz(d):
+    """Eskiden dosya doğruyken okuma 5321234567 ve NaN gösteriyordu; model doğru dosyayı bozuk sanıp bir dakika uğraşıyordu."""
+    _, m = _excel_oku(d, "ad,telefon,adet\nAli,05321234567,2\nAyşe,05419876543,3\nToplam,,=SUM(C2:C3)")
+    assert "| Ali | 05321234567 | 2 |" in m and "| Ayşe | 05419876543 | 3 |" in m
+    assert "| Toplam |  | =SUM(C2:C3) |" in m and "NaN" not in m and "Unnamed" not in m
+
+
+def test_excel_okuma_tarih_bos_satir_boru_ve_cok_sayfa(d):
+    import datetime as dt
+    from openpyxl import Workbook
+    wb = Workbook()
+    wb.active.title = "Bir"
+    for r in ([dt.datetime(2026, 12, 23), "a|b", "iki\nsatır", None], [], [dt.datetime(2026, 1, 2, 9, 30), 0, False, 1.5]):
+        wb.active.append(r)
+    wb.active["F40"].number_format = "0.00"  # yalnız biçimli boş hücre: tablo büyümez
+    wb.create_sheet("Boş")
+    wb.create_sheet("İki").append(["x"])
+    wb.save(d / "k.xlsx")
+    m = A.KAYIT["dosya_oku"].fn(bag(), str(d / "k.xlsx"))["icerik"]
+    assert "| 2026-12-23 | a\\|b | iki satır |  |" in m and "| 2026-01-02 09:30:00 | 0 | False | 1.5 |" in m
+    assert "## Bir" in m and "## Boş" in m and "## İki" in m and m.count("\n") < 20
+
+
+def test_excel_kaydedilmis_formul_sonucu_gorunur(d):
+    """Excel'in kendisinin kaydettiği dosyada formülün hesaplanmış değeri vardır; o gösterilir."""
+    import zipfile
+    p, _ = _excel_oku(d, "a\n=1+1")
+    q = d / "hesapli.xlsx"
+    with zipfile.ZipFile(p) as z, zipfile.ZipFile(q, "w") as y:
+        for n in z.namelist():
+            v = z.read(n)
+            if n.endswith("sheet1.xml"):
+                assert b"<f>1+1</f><v" in v
+                v = re.sub(rb"<f>1\+1</f><v\s*/>|<f>1\+1</f><v></v>", b"<f>1+1</f><v>2</v>", v)
+            y.writestr(n, v)
+    assert "| 2 |" in A.KAYIT["dosya_oku"].fn(bag(), str(q))["icerik"]
+
+
+def test_sekmeyle_ayrilmis_tablo_sutunlara_bolunur(d):
+    _, s = _xlsx(d, "ad\ttelefon\nAli\t05321234567")
+    assert s == [["ad", "telefon"], ["Ali", "05321234567"]]

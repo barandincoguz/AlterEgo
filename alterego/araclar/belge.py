@@ -1,6 +1,6 @@
 """Belge oluşturma: Word (docx), Excel (xlsx), PowerPoint (pptx), PDF (Chromium ile), Markdown/HTML.
 Okuma/dönüştürme için dosya_oku (MarkItDown) kullanılır."""
-import csv, io, json, re
+import csv, datetime as dt, io, json, re
 from pathlib import Path
 from . import arac
 from .cekirdek import olusturdu, yol as _yol, yazma_denetimi, yedekle
@@ -65,7 +65,8 @@ def _tablo_ayristir(icerik):
             tablo = [[h.strip() for h in x.strip().strip("|").split("|")] for x in satir
                      if x.startswith("|") and not re.fullmatch(r"\|?[\s:|-]+\|?", x)]
             return {"Sayfa1": tablo}
-        ayrac = ";" if satir and satir[0].count(";") > satir[0].count(",") else ","
+        ilk = next((x for x in icerik.splitlines() if x.strip()), "")
+        ayrac = max(",;\t", key=ilk.count)
         return {"Sayfa1": list(csv.reader(io.StringIO(icerik), delimiter=ayrac))}
     if isinstance(v, dict) and "sayfalar" in v:
         return {s.get("ad", f"Sayfa{i+1}"): _satirlar(s["satirlar"]) for i, s in enumerate(v["sayfalar"])}
@@ -120,6 +121,39 @@ def _xlsx(p, icerik):
         ayni(s.cell(i, j).value, x) for s, satirlar in zip(wb2.worksheets, beklenen)
         for i, r in enumerate(satirlar, 1) for j, x in enumerate(r, 1))
     return {"sayfalar": {s.title: s.max_row for s in wb2.worksheets}, "dogrulandi": dogru}
+
+
+def excel_metni(p):
+    """Excel dosyasını olduğu gibi gösterir: baştaki sıfırlar, metin sayılar ve tarihler durur; hesaplanmamış formül formül olarak
+    görünür. (MarkItDown pandas'tan geçirdiği için 0532… → 532…, formül → NaN oluyordu.)"""
+    from openpyxl import load_workbook
+
+    def metin(x):
+        if isinstance(x, dt.datetime) and x.time() == dt.time():
+            x = x.date()
+        x = getattr(x, "text", x)  # dizi formülü
+        return "" if x is None else " ".join(str(x).replace("|", "\\|").split("\n"))
+    degerler, formuller = (load_workbook(p, read_only=True, data_only=v) for v in (True, False))
+    cikti = []
+    try:
+        for s, f in zip(degerler.worksheets, formuller.worksheets):
+            s.reset_dimensions()  # bazı programlar tablo boyutunu yanlış yazar; satırlar eksik okunurdu
+            f.reset_dimensions()
+            satirlar = []
+            for r, g in zip(s.iter_rows(values_only=True), f.iter_rows(values_only=True)):
+                h = [metin(y if x is None else x) for x, y in zip(r, g)]
+                while h and not h[-1]:
+                    h.pop()
+                satirlar.append(h)
+            while satirlar and not satirlar[-1]:
+                satirlar.pop()
+            en = max(map(len, satirlar), default=0)
+            tablo = ["| " + " | ".join(h + [""] * (en - len(h))) + " |" for h in satirlar]
+            cikti += [f"## {s.title}", *tablo[:1], *(["| " + " | ".join(["---"] * en) + " |"] if tablo else ["(boş sayfa)"]), *tablo[1:], ""]
+    finally:
+        degerler.close()
+        formuller.close()
+    return "\n".join(cikti).strip()
 
 
 def _pptx(p, md):

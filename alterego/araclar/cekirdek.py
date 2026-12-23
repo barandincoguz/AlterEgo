@@ -134,7 +134,10 @@ def dosya_oku(b, yol, baslangic=0, karakter=0):
         from ..izin import harici
         o = ocr_dosya(p)
         return {"dosya": str(p), "ocr": harici(f"ocr:{p.name}", o) if isinstance(o, str) else o}
-    if uz in DONUSTUR:
+    if uz in (".xlsx", ".xlsm"):
+        from .belge import excel_metni
+        metin = excel_metni(p)
+    elif uz in DONUSTUR:
         from markitdown import MarkItDown
         metin = MarkItDown(enable_plugins=False).convert(str(p)).text_content
     else:
