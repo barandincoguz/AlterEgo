@@ -91,6 +91,20 @@ HIZLI = re.compile(r"^(aç|kapat|göster|ara|bul|listele|oku|saat|hava|ne zaman|
                    r"\b(aç|göster|listele)\b")
 UST = {"hizli": "genel", "genel": "derin", "derin": "derin"}
 OZET_ESIK = 20000
+MASKE_ACAN = {"dosya_yaz", "dosya_duzenle"}  # gizlenmiş gerçek değerin geri konduğu tek araçlar
+
+
+def esik(secim):
+    """Bağlam kısaltma eşiği (token). Bulutta modelin bağlamına göre; maliyet ve gecikme için 128K'yla sınırlı."""
+    return int(min(secim.baglam, 128000) * .6) if secim is not None and secim.bulut else OZET_ESIK
+
+
+def _bulut_notu(s, maske):
+    return (f"\nModelin {s.model}, {s.baslik} üzerinden çalışıyor. " + (
+            "Yazışma, okunan dosyalar ve ekran görüntüleri bu sağlayıcıya gider; sorulursa bunu söyle." if s.disari
+            else "Sunucu bu Mac'te.") + (
+            "\n⟦SIR-n⟧ gizlenmiş gerçek bir değerdir (parola, anahtar, kart). Dosya düzenlerken aynen koru; başka araca yazma, "
+            "o adımı kullanıcıya bırak." if maske else ""))
 # Kullanıcının belirttiği doğrudan arayüz işi hiçbir adımda genel amaçlı kabuk yetkisi kazanmaz.
 SURUS = re.compile(r"\b(?:freefall|bilgisayar(?:ı|ımı|ımda|da)\s+(?:kullan\w*|yap)|use (?:my |the )?computer|"
                    r"ekran(?:ı|ımı) kullan|fare ve klavye|computer use)\b", re.I)
@@ -145,6 +159,16 @@ class Ajan:
                 pass
         izleme.olay(olay, seviye, **k)
 
+    def _gecmis_turlari(self, bulut):
+        """Önceki görevlerin turları. Bulutta tek mesajdır: bazı sağlayıcılar her yardımcı turunda, saklamadığımız düşünme
+        metnini de ister (DeepSeek yoksa 400 döner)."""
+        son = self.gecmis[-12:]
+        if not bulut or not son:
+            return son
+        ad = {"user": "Kullanıcı", "assistant": "AlterEgo"}
+        return [{"role": "user", "content": "Önceki konuşma (yalnız bağlam; yeni istek sonraki mesajda):\n\n" +
+                 "\n\n".join(f"{ad[m['role']]}: {m['content']}" for m in son)}]
+
     def _baglam_metni(self, istek):
         simdi = dt.datetime.now().astimezone()
         gun = ["Pazartesi", "Salı", "Çarşamba", "Perşembe", "Cuma", "Cumartesi", "Pazar"][simdi.weekday()]
@@ -185,13 +209,19 @@ class Ajan:
         # Her görevin kendi iptal olayı: Ctrl-C ile bırakılan eski görev, yenisi başlarken iptalini kaybetmez.
         self.iptal = self.izin.iptal = iptal
         self.llm.iptal.clear()
+        basla = getattr(self.llm, "gorev_basla", None)
+        secim = basla() if basla else None
+        self._maske = getattr(self.llm, "maske", None)
         ek = dict(self.ek, istek=istek, harici_okundu=False)
         self.izin.iz = self._iz
         b = Baglam(izin=self.izin, llm=self.llm, hafiza=self.hafiza, mod=self.mod, dizin=self.dizin, iz=self._iz,
                    durum=self.ui.durum, iptal=iptal, gruplar=A.sec(istek, self.oturum_gruplar), ek=ek)
         profil = profil_sec(istek)
         self._iz("istek", uzunluk=len(istek), profil=profil, gruplar=sorted(b.gruplar))
-        mesajlar = [{"role": "system", "content": SISTEM}] + self.gecmis[-12:] + [
+        bulut = secim is not None and secim.bulut
+        self._esik = esik(secim)
+        sistem = SISTEM if not bulut else SISTEM.replace("kişisel yerel asistansın", "kişisel asistansın", 1) + _bulut_notu(secim, self._maske)
+        mesajlar = [{"role": "system", "content": sistem}] + self._gecmis_turlari(bulut) + [
             {"role": "user", "content": self._baglam_metni(istek) + istek}]
         eylemler, onceki, ardisik_hata, yanit = [], {}, 0, ""
         bitis = "tamam"
@@ -265,7 +295,7 @@ class Ajan:
                     akis = (lambda x: parca(self._kimlik, adim, cjk_temizle_istege_gore(istek, x)) if not iptal.is_set() else None) if parca else None
                     y = self.llm.sohbet(mesajlar, semalar, profil, iptal=iptal, hassas=hassas, **({"akis": akis} if akis else {}))
                 except LLMHatasi as e:
-                    if "oMLX 400" not in str(e) and "oMLX 413" not in str(e):
+                    if e.kod != "baglam":
                         raise
                     self._bagami_kis(mesajlar, zorla=True)  # büyük olasılıkla bağlam sınırı: sert kısalt, bir kez daha dene
                     y = self.llm.sohbet(mesajlar, semalar, profil, iptal=iptal, hassas=hassas)
@@ -284,7 +314,7 @@ class Ajan:
                     elif b.ek["ekran"] and not eylemler:
                         if not durtuldu:
                             durtuldu = True
-                            mesajlar += [{"role": "assistant", "content": yanit or "…"}, {"role": "user", "content":
+                            mesajlar += [{"role": "assistant", "content": yanit or "…", **y.get("dusunce", {})}, {"role": "user", "content":
                                          "[sistem] Henüz hiçbir araç çağırmadın; ekranda bir şey yapılmadı. Görevi `bilgisayar` aracıyla "
                                          "şimdi yap. Yapamıyorsan neyin eksik olduğunu tek cümleyle söyle."}]
                             continue
@@ -300,7 +330,7 @@ class Ajan:
                         son = next((e for e in reversed(eylemler) if not e["ok"]), {})
                         if not durtuldu and son and yanit and not DURUST.search(yanit):
                             durtuldu, bitis = True, "tamam"
-                            mesajlar += [{"role": "assistant", "content": yanit}, {"role": "user", "content":
+                            mesajlar += [{"role": "assistant", "content": yanit, **y.get("dusunce", {})}, {"role": "user", "content":
                                          f"[sistem] Son adım başarısız oldu ({son.get('ad', '')}: {son.get('hata', '')}). Tamamlandı deme: "
                                          "farklı bir yol dene ya da neyin olmadığını açıkça söyle."}]
                             continue
@@ -308,8 +338,8 @@ class Ajan:
                         yanit = (f"{yanit}\n\n" if DURUST.search(yanit or "") else "") + (
                             f"⚠️ Son adım doğrulanamadı: {son.get('ad', '')} {son.get('hata', '')}".strip())
                     break
-                mesajlar.append({"role": "assistant", "content": y["icerik"] or None, "tool_calls": [
-                    {"id": c["id"], "type": "function", "function": {"name": c["ad"], "arguments": c["arguman"] or "{}"}}
+                mesajlar.append({"role": "assistant", "content": y["icerik"] or None, **y.get("dusunce", {}), "tool_calls": [
+                    {"id": c["id"], "type": "function", "function": {"name": c["ad"], "arguments": c["arguman"] or "{}"}, **c.get("ek", {})}
                     for c in y["cagrilar"]]})
                 if b.ek["ekran"]:
                     # Yanlış adı kendimiz eşlemeyiz. Yalnız hiç çalışmamış öneri bir kez düzeltilebilir.
@@ -351,6 +381,8 @@ class Ajan:
                     elif c["ad"] in A.KAYIT and A.KAYIT[c["ad"]].yazar:
                         acik_hata.add(c["ad"])
                     adim_hata = adim_hata or not ok
+                    if self._maske:  # JSON'a çevrilmeden: çok satırlı sırlar geri konurken kaçış karakteri taşımasın
+                        sonuc = self._maske.gizle(sonuc)
                     mesajlar.append({"role": "tool", "tool_call_id": c["id"],
                                      "content": json.dumps(sonuc, ensure_ascii=False, default=str)[:14000]})
                 ardisik_hata = ardisik_hata + 1 if adim_hata else 0
@@ -380,6 +412,8 @@ class Ajan:
         if bitis == "tamam" and not eylemler:
             bitis = "yanit"
         yanit = cjk_temizle_istege_gore(istek, yanit)
+        if self._maske:
+            yanit = self._maske.ac(yanit)
         self.ui.akis(yanit)
         dipnot = self._dipnot(eylemler, yanit)
         if dipnot:
@@ -433,6 +467,13 @@ class Ajan:
             eylemler.append({"ad": ad, "ok": False, "hata": "json"})
             return {"hata": "Argümanlar geçerli JSON nesnesi değil. Düzeltip tekrar çağır."}, False
         anahtar = ad + json.dumps(args, sort_keys=True, ensure_ascii=False)
+        maske = getattr(self, "_maske", None)
+        if maske and maske.var_mi(args):
+            args = maske.ac(args) if ad in MASKE_ACAN else args
+            if maske.var_mi(args):
+                eylemler.append({"ad": ad, "ok": False, "hata": "gizli değer"})
+                return {"hata": "Bu adım gizlenmiş bir değer (parola, anahtar ya da kart) gerektiriyor; bu adımı kullanıcı yapmalı. "
+                                "Kalan işi bitir ve hangi adımın kaldığını söyle."}, False
         arac = A.KAYIT.get(ad)
         google = ad.startswith("g_")
         if ((b.ek.get("ekran") and ad not in EKRAN_ARACLARI)
@@ -538,7 +579,7 @@ class Ajan:
         """Bağlam 32K'ya yaklaşınca eski araç çıktılarını, eski yanıtları ve uzun araç argümanlarını kısalt (son 3 araç
         çıktısı korunur). `zorla`: sunucu bağlamı reddettiyse son çıktılar dahil sert kısaltma."""
         tahmin = getattr(self, "_son_prompt", 0) + sum(len(m.get("content") or "") for m in mesajlar[-4:]) // 3
-        if tahmin < OZET_ESIK and not zorla:
+        if tahmin < getattr(self, "_esik", OZET_ESIK) and not zorla:
             return
         araclar = [m for m in mesajlar if m["role"] == "tool"]
         for m in (araclar if zorla else araclar[:-3]):

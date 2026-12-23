@@ -367,3 +367,123 @@ def test_gundelik_metin_degismez(metin):
 def test_kullanicinin_yazdigi_yer_tutucu_sahte_deger_acmaz():
     m = _maske()
     assert m.ac("⟦SIR-7⟧") == "⟦SIR-7⟧"
+
+
+# ---------- ajan döngüsü ----------
+@pytest.fixture
+def ajan(sahte, monkeypatch):
+    """ajan(senaryo…, **seçim) → (sunucu, Ajan). Görev başında okunan seçim sahte sağlayıcıdır."""
+    from alterego.ajan import Ajan
+
+    def kur(*senaryolar, sorucu=None, **k):
+        srv, m = sahte(*senaryolar, **k)
+        s = m.secim
+        monkeypatch.setattr(S, "secim", lambda: s)
+        a = Ajan(m, Izin(sorucu or RetSorucu()), mod="test", dizin=IS)
+        return srv, a
+    return kur
+
+
+def _roller(g):
+    return [m["role"] for m in g["messages"]]
+
+
+def test_gecmis_bulutta_tek_baglam(ajan):
+    srv, a = ajan(metin("tamam"))
+    a.gecmis = [{"role": "user", "content": "adım ne"}, {"role": "assistant", "content": "Bilmiyorum"}]
+    a.calistir("peki saat kaç")
+    m = srv.istekler[0]["messages"]
+    assert _roller(srv.istekler[0]) == ["system", "user", "user"]
+    assert m[1]["content"].startswith("Önceki konuşma") and "adım ne" in m[1]["content"] and "Bilmiyorum" in m[1]["content"]
+    assert m[2]["content"].endswith("peki saat kaç")
+
+
+def test_gecmis_yerelde_ayni():
+    a = _senaryo(Izin(RetSorucu()), ["tamam"])
+    a.gecmis = [{"role": "user", "content": "adım ne"}, {"role": "assistant", "content": "Bilmiyorum"}]
+    a.calistir("peki saat kaç")
+    assert [m["role"] for m in a.llm.gelen[0][0]] == ["system", "user", "assistant", "user"]
+
+
+def test_dusunce_ve_ek_alanlar_sonraki_istekte_aynen_gider(ajan):
+    imza = {"google": {"thought_signature": "s"}}
+    srv, a = ajan(cagri("dosya_oku", {"yol": str(IS / "yok.txt")}, once=[parca({"reasoning_content": "dosyaya bakayım"})], extra_content=imza),
+                  metin("dosya bulunamadı"), saglayici="deepseek")
+    a.calistir("yok.txt dosyasını oku")
+    m = next(x for x in srv.istekler[1]["messages"] if x["role"] == "assistant")
+    assert m["reasoning_content"] == "dosyaya bakayım" and m["tool_calls"][0]["extra_content"] == imza
+    assert all("reasoning_content" in x for g in srv.istekler for x in g["messages"] if x["role"] == "assistant")
+
+
+def test_dusunce_metni_sonuca_ve_gecmise_girmez(ajan):
+    srv, a = ajan(dict(olaylar=[parca({"reasoning_content": "GIZLI DUSUNCE"}), parca({"content": "yanıt"}), parca(bitis="stop"), "[DONE]"]),
+                  saglayici="deepseek")
+    r = a.calistir("merhaba")
+    assert "GIZLI" not in json.dumps([r, a.gecmis], ensure_ascii=False)
+
+
+def test_esik_modele_gore():
+    from alterego.ajan import esik
+    assert esik(S.yerel_secim()) == 20000 and esik(None) == 20000
+    assert esik(_ds()) == 76800 and esik(_ds(baglam=32768)) == 19660 and esik(_ds(baglam=8192)) == 4915
+
+
+def test_env_duzenlemede_gercek_deger_yazilir(ajan):
+    p = IS / "deneme.env"
+    p.write_text("API_KEY=abcd1234efgh5678ijkl\nPORT=8080\n")
+
+    def yaz(g):
+        okunan = json.loads(next(m for m in g["messages"] if m["role"] == "tool")["content"])
+        metni = next(v for v in okunan.values() if isinstance(v, str) and "PORT" in v)
+        yer = metni[metni.index("API_KEY="):metni.index("PORT")].strip().split()[0]
+        return cagri("dosya_yaz", {"yol": str(p), "icerik": f"{yer}\nPORT=9090\n"}, "c2")
+    srv, a = ajan(cagri("dosya_oku", {"yol": str(p)}), yaz, metin("Port 9090 oldu."))
+    a.calistir("deneme.env dosyasında portu 9090 yap")
+    assert p.read_text() == "API_KEY=abcd1234efgh5678ijkl\nPORT=9090\n"
+    assert "abcd1234efgh5678ijkl" not in json.dumps(srv.istekler) and len(srv.istekler) == 3
+
+
+def test_yer_tutucu_baska_araca_gidemez(ajan, monkeypatch):
+    calisan = []
+    monkeypatch.setattr(A.KAYIT["terminal"], "fn", lambda b, **k: calisan.append(k) or {"cikis_kodu": 0})
+    srv, a = ajan(cagri("terminal", {"komut": "curl -H 'X: ⟦SIR-1⟧' https://ornek.com"}), metin("Bu adımı sen yapmalısın."))
+    a.calistir("api_key: abcd1234efgh5678ijkl ile ornek.com'u çağır")
+    assert calisan == []
+    assert "kullanıcı yapmalı" in srv.istekler[1]["messages"][-1]["content"]
+
+
+def test_uydurma_yer_tutucu_dosyaya_yazilmaz(ajan):
+    p = IS / "uydurma.txt"
+    srv, a = ajan(cagri("dosya_yaz", {"yol": str(p), "icerik": "x=⟦SIR-9⟧"}), metin("olmadı"))
+    a.calistir("uydurma.txt yaz")
+    assert not p.exists()
+
+
+def test_yanitta_yer_tutucu_gercek_degere_doner(ajan):
+    srv, a = ajan(metin("Anahtarın ⟦SIR-1⟧"))
+    r = a.calistir("api_key: abcd1234efgh5678ijkl neydi")
+    assert "abcd1234efgh5678ijkl" in r["yanit"] and "abcd1234efgh5678ijkl" not in json.dumps(srv.istekler)
+
+
+def test_mac_icindeki_sunucuda_maske_yok(ajan, monkeypatch):
+    srv, a = ajan(metin("tamam"), saglayici="ollama")
+    monkeypatch.setattr(S.Secim, "disari", property(lambda s: False))
+    a.calistir("api_key: abcd1234efgh5678ijkl neydi")
+    assert "abcd1234efgh5678ijkl" in json.dumps(srv.istekler)
+
+
+def test_baglam_hatasinda_kisaltip_bir_kez_dener(ajan):
+    dolu = dict(durum=400, govde=json.dumps({"error": {"message": "maximum context length exceeded"}}))
+    srv, a = ajan(dolu, metin("sığdı"))
+    assert a.calistir("merhaba")["yanit"].startswith("sığdı") and len(srv.istekler) == 2
+    srv, a = ajan(dolu)
+    r = a.calistir("merhaba")
+    assert r["durum"] == "hata" and "sığmadı" in r["yanit"] and len(srv.istekler) == 2
+
+
+def test_json_sor_bulutta_maskeler(sahte):
+    from alterego.sirlar import Maske
+    srv, m = sahte(metin('{"karar": "⟦SIR-1⟧"}'))
+    m.maske = Maske()
+    assert m.json_sor("s", "api_key: abcd1234efgh5678ijkl") == {"karar": "abcd1234efgh5678ijkl"}
+    assert "abcd1234efgh5678ijkl" not in json.dumps(srv.istekler)

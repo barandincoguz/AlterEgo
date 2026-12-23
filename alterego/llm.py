@@ -3,6 +3,7 @@ import asyncio, json, re, threading, time
 import httpx
 from . import ayar, izleme, saglayici
 from .saglayici import LLMHatasi
+from .sirlar import Maske
 
 PROFILLER = ("hizli", "genel", "derin")
 
@@ -115,7 +116,14 @@ class LLM:
         self.base = ayar.yerel_url(base or ayar.OMLX)
         self.iptal = threading.Event()
         self.secim = saglayici.yerel_secim() if base else saglayici.secim()
+        self.maske = Maske() if self.secim.disari else None
         self.son_kullanim = {}
+
+    def gorev_basla(self):
+        """Seçimi görev boyunca sabitler; sır tablosu görevler arasında taşınmaz."""
+        self.secim = saglayici.secim()
+        self.maske = Maske() if self.secim.disari else None
+        return self.secim
 
     def sohbet(self, mesajlar, araclar=None, profil="genel", max_tokens=4096, akis=None, sicaklik=None, iptal=None, hassas=False):
         """Bir model çağrısı. Dönüş: dict(icerik, cagrilar=[{id,ad,arguman(str),ek}], kullanim, bitis, dusunce).
@@ -170,7 +178,7 @@ class LLM:
                 async with istemci.stream("POST", "/chat/completions", json=veri) as r:
                     if r.status_code != 200:
                         await r.aread()
-                        raise LLMHatasi(f"oMLX {r.status_code}: {r.text[:300]}")
+                        raise LLMHatasi(f"oMLX {r.status_code}: {r.text[:300]}", "baglam" if r.status_code in (400, 413) else "")
                     async for satir in r.aiter_lines():
                         if olay.is_set():
                             raise Iptal()
@@ -241,6 +249,8 @@ class LLM:
 
     async def _bulut(self, s, olay, mesajlar, araclar, profil, max_tokens, akis, sicaklik, hassas):
         """Seçilen sağlayıcı. Yalnız yanıt başlamadan gelen geçici hatalar aynı modele yeniden sorulur."""
+        if self.maske:  # yalnız içerik: düşünme ve imza alanları değiştirilirse sağlayıcı reddeder
+            mesajlar = [dict(m, content=self.maske.gizle(m["content"])) if m.get("content") else m for m in mesajlar]
         veri = dict(messages=mesajlar, max_tokens=max_tokens, stream=True, stream_options={"include_usage": True})
         if sicaklik is not None:
             veri["temperature"] = sicaklik
@@ -307,4 +317,5 @@ class LLM:
         a, b = t.find("{"), t.rfind("}")
         if a < 0 or b < 0:
             raise LLMHatasi("JSON yok")
-        return json.loads(t[a:b + 1])
+        d = json.loads(t[a:b + 1])
+        return self.maske.ac(d) if self.maske else d
