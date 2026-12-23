@@ -18,6 +18,7 @@ public enum ClientCommand: Sendable, Equatable {
     case modelListesi(istek: String, sorgu: ModelChoice)
     case modelSec(istek: String, secim: ModelChoice)
     case modelAnahtarSil(istek: String, saglayici: String)
+    case geriAl(istek: String, gorev: String, yol: String)
 
     public var requestID: String {
         switch self {
@@ -37,7 +38,8 @@ public enum ClientCommand: Sendable, Equatable {
              .modelAyar(let istek),
              .modelListesi(let istek, _),
              .modelSec(let istek, _),
-             .modelAnahtarSil(let istek, _):
+             .modelAnahtarSil(let istek, _),
+             .geriAl(let istek, _, _):
             return istek
         }
     }
@@ -61,6 +63,7 @@ public enum ClientCommand: Sendable, Equatable {
         case .modelListesi: return "model_listesi"
         case .modelSec: return "model_sec"
         case .modelAnahtarSil: return "model_anahtar_sil"
+        case .geriAl: return "geri_al"
         }
     }
 
@@ -102,7 +105,11 @@ public enum ClientCommand: Sendable, Equatable {
             payload = [
                 "tur": "gecmis_yukle",
                 "istek": istek,
-                "turlar": turlar.map { ["kullanici": $0.kullanici, "asistan": $0.asistan] },
+                "turlar": turlar.map { t in
+                    var o = ["kullanici": t.kullanici, "asistan": t.asistan]
+                    if let gorev = t.gorev { o["gorev"] = gorev }
+                    return o
+                },
             ]
         case .modelAyar(let istek):
             payload = ["tur": "model_ayar", "istek": istek]
@@ -115,6 +122,8 @@ public enum ClientCommand: Sendable, Equatable {
             if let key = secim.key, !key.isEmpty { payload["anahtar"] = key }
         case .modelAnahtarSil(let istek, let saglayici):
             payload = ["tur": "model_anahtar_sil", "istek": istek, "saglayici": saglayici]
+        case .geriAl(let istek, let gorev, let yol):
+            payload = ["tur": "geri_al", "istek": istek, "gorev": gorev, "yol": yol]
         }
         var data = try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
         data.append(0x0A)
@@ -125,10 +134,13 @@ public enum ClientCommand: Sendable, Equatable {
 public struct HistoryTurn: Sendable, Equatable {
     public let kullanici: String
     public let asistan: String
+    /// Görev kimliği: açılan sohbette "geri al" doğru görevi bulur.
+    public let gorev: String?
 
-    public init(kullanici: String, asistan: String) {
+    public init(kullanici: String, asistan: String, gorev: String? = nil) {
         self.kullanici = kullanici
         self.asistan = asistan
+        self.gorev = gorev
     }
 }
 
@@ -365,7 +377,8 @@ public enum ServerEvent: Sendable, Equatable {
     case aracSonuc(istek: String, ad: String, ok: Bool, dogrulandi: Bool?, sure: Double?)
     case taslak(istek: String, gorev: String?, adim: Int, metin: String)
     case onay(istek: String, soru: String, baslik: String, ayrinti: String)
-    case sonuc(istek: String, gorev: String?, durum: String, yanit: String, kanit: String?, sure: Double?, ekranSonucu: String?, hassas: Bool = false)
+    case sonuc(istek: String, gorev: String?, durum: String, yanit: String, kanit: String?, sure: Double?, ekranSonucu: String?, hassas: Bool = false, teslim: [DeliveredFile] = [])
+    case geriAlindi(istek: String, gorev: String, veriler: [UndoResult])
     case gecmis(istek: String, veriler: [HistoryEntry], ozel: Bool)
     case hafiza(istek: String, veriler: [MemoryRecord])
     case hafizaSonuc(istek: String, result: MemoryMutationResult)
@@ -388,7 +401,8 @@ public enum ServerEvent: Sendable, Equatable {
              .aracSonuc(let istek, _, _, _, _),
              .taslak(let istek, _, _, _),
              .onay(let istek, _, _, _),
-             .sonuc(let istek, _, _, _, _, _, _, _),
+             .sonuc(let istek, _, _, _, _, _, _, _, _),
+             .geriAlindi(let istek, _, _),
              .gecmis(let istek, _, _),
              .hafiza(let istek, _),
              .hafizaSonuc(let istek, _),
@@ -422,6 +436,7 @@ public enum ServerEvent: Sendable, Equatable {
         case .sistemDurumu: return "sistem_durumu"
         case .sesMetin: return "ses_metin"
         case .bugun: return "bugun"
+        case .geriAlindi: return "geri_alindi"
         case .gecmisYuklendi: return "gecmis_yuklendi"
         case .modelAyar: return "model_ayar"
         case .modelListesi: return "model_listesi"
@@ -620,6 +635,7 @@ public struct ConversationTurn: Sendable, Equatable, Identifiable {
     public var rawDurum: String?
     public var gorev: String?  // iz kimliği
     public var kanit: String?
+    public var files: [DeliveredFile]
     public var durationSeconds: Double?
     public var currentStepNumber: Int?
     public var activeProfile: String?
@@ -642,6 +658,7 @@ public struct ConversationTurn: Sendable, Equatable, Identifiable {
         currentStepNumber: Int? = nil,
         activeProfile: String? = nil,
         toolSteps: [ToolStepItem] = [],
+        files: [DeliveredFile] = [],
         createdAt: Date = Date()
     ) {
         self.id = id
@@ -657,6 +674,7 @@ public struct ConversationTurn: Sendable, Equatable, Identifiable {
         self.currentStepNumber = currentStepNumber
         self.activeProfile = activeProfile
         self.toolSteps = toolSteps
+        self.files = files
         self.createdAt = createdAt
     }
 }

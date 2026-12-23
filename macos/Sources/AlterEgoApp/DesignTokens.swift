@@ -117,6 +117,7 @@ struct OutcomeTone {
 struct TaskOutcomeBadge: View {
     let status: TaskOutcomeStatus
     let durationSeconds: Double?
+    var files: [DeliveredFile] = []
 
     @Environment(\.colorSchemeContrast) private var contrast
 
@@ -133,7 +134,7 @@ struct TaskOutcomeBadge: View {
                     .foregroundStyle(tone.foreground)
                     .accessibilityHidden(true)
             }
-            Text(status.labelTR)
+            Text(status.label(files: files))
                 .font(.caption.weight(.medium))
                 .foregroundStyle(Color.primary)
             if let durationSeconds, status.isTerminal {
@@ -158,8 +159,8 @@ struct TaskOutcomeBadge: View {
 
     private var accessibilityDescription: String {
         if let durationSeconds, status.isTerminal {
-            return "Görev durumu: \(status.labelTR), süre \(String(format: "%.1f", durationSeconds)) saniye"
+            return "Görev durumu: \(status.label(files: files)), süre \(String(format: "%.1f", durationSeconds)) saniye"
         }
-        return "Görev durumu: \(status.labelTR)"
+        return "Görev durumu: \(status.label(files: files))"
     }
 }

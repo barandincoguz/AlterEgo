@@ -174,8 +174,13 @@ public enum StdioDecoder {
                 kanit: kanit,
                 sure: sure,
                 ekranSonucu: ekranSonucu,
-                hassas: (object["hassas"] as? Bool) ?? true  // alan yoksa gizli say (fail-closed)
+                hassas: (object["hassas"] as? Bool) ?? true,  // alan yoksa gizli say (fail-closed)
+                teslim: ((object["teslim"] as? [Any]) ?? []).compactMap(DeliveredFile.init(json:))
             ))
+
+        case "geri_alindi":
+            return .event(.geriAlindi(istek: istek, gorev: (object["gorev"] as? String) ?? "",
+                                      veriler: ((object["veriler"] as? [Any]) ?? []).compactMap(UndoResult.init(json:))))
 
         case "gecmis":
             guard let rawList = object["veriler"] as? [[String: Any]] else {

@@ -19,6 +19,8 @@ final class CapsuleController: NSObject, UNUserNotificationCenterDelegate {
     private var host: NSHostingController<CapsuleView>?
     private var mode: CapsuleMode = .hidden
     private var lastApprovalSoru: String?
+    private var runningTurn: String?
+    private static let finishID = "bitti"
 
     init(store: SessionStore, commandBar: CommandBarController) {
         self.store = store
@@ -43,6 +45,7 @@ final class CapsuleController: NSObject, UNUserNotificationCenterDelegate {
             _ = store.pendingApproval
             _ = store.turns.last?.toolSteps
             _ = store.turns.last?.activity
+            _ = store.turns.last?.status
         } onChange: { [weak self] in
             Task { @MainActor in
                 self?.refresh()
@@ -67,6 +70,7 @@ final class CapsuleController: NSObject, UNUserNotificationCenterDelegate {
         AppModel.surface.mainWindowKey = mainWindowKey
         AppModel.surface.commandBarVisible = commandBar.isVisible
         notifyIfNeeded()
+        notifyIfFinished()
         guard yeni != mode || panel == nil else { return }
         let onceki = mode
         mode = yeni
@@ -144,12 +148,40 @@ final class CapsuleController: NSObject, UNUserNotificationCenterDelegate {
         }
     }
 
+    /// Uygulama arkadayken biten iş. Yalnız bu oturumda çalıştığı görülen görev için, bir kez.
+    private func notifyIfFinished() {
+        guard let turn = store.turns.last else { return }
+        let center = UNUserNotificationCenter.current()
+        if !turn.status.isTerminal {
+            if runningTurn != turn.id { center.removeDeliveredNotifications(withIdentifiers: [Self.finishID]) }
+            runningTurn = turn.id
+            return
+        }
+        guard runningTurn == turn.id else { return }
+        runningTurn = nil
+        guard let notice = FinishNotice.make(for: turn, appActive: NSApp.isActive, commandBarVisible: commandBar.isVisible) else { return }
+        let content = UNMutableNotificationContent()
+        content.title = notice.title
+        content.body = notice.body
+        content.sound = .default
+        let request = UNNotificationRequest(identifier: Self.finishID, content: content, trigger: nil)
+        center.requestAuthorization(options: [.alert, .sound]) { granted, _ in
+            guard granted else { return }
+            center.add(request) { _ in }
+        }
+    }
+
     nonisolated func userNotificationCenter(
         _ center: UNUserNotificationCenter,
         didReceive response: UNNotificationResponse,
         withCompletionHandler completionHandler: @escaping () -> Void
     ) {
+        let finished = response.notification.request.identifier == "bitti"
         Task { @MainActor in
+            if finished {
+                AppLifecycleDelegate.focusMainWindow()
+                return
+            }
             // Onay çoktan bittiyse tıklama hiçbir şey yapmaz.
             if self.store.pendingApproval != nil, self.mode == .approval {
                 self.panel?.orderFrontRegardless()

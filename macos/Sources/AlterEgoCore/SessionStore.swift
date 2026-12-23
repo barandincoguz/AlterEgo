@@ -79,6 +79,7 @@ public final class SessionStore {
     private var closedRequestIDs: Set<String> = []
     private var consumedApprovalIDs: Set<String> = []
     private var pendingUtilityRequests: [String: String] = [:]
+    private var pendingUndos: [String: (turnID: String, path: String)] = [:]
     private var pendingVoiceRequests: Set<String> = []
 
     public var isBusy: Bool {
@@ -377,9 +378,11 @@ public final class SessionStore {
                 userPrompt: t.prompt,
                 finalResponse: t.answer,
                 status: .answered,
+                files: t.files ?? [],
                 createdAt: t.date
             )
         }
+        for (i, t) in conv.turns.enumerated() { turns[i].gorev = t.task }
 
         let yeniID = makeRequestID(prefix: "yeni")
         pendingUtilityRequests[yeniID] = "yeni_ac"
@@ -406,7 +409,8 @@ public final class SessionStore {
         for t in stored.reversed() where !t.hassas {
             let turn = HistoryTurn(
                 kullanici: String(t.prompt.prefix(Self.resumeFieldLimit)),
-                asistan: String(t.answer.prefix(Self.resumeFieldLimit))
+                asistan: String(t.answer.prefix(Self.resumeFieldLimit)) + Self.fileNote(t.files),
+                gorev: t.task
             )
             let size = turn.kullanici.utf8.count + turn.asistan.utf8.count
             if picked.count >= Self.resumeTurnLimit || (bytes + size > Self.resumeByteBudget && !picked.isEmpty) { break }
@@ -416,9 +420,54 @@ public final class SessionStore {
         return picked.reversed()
     }
 
+    /// Açılan sohbette model "o dosya"nın hangisi olduğunu bilsin.
+    private static func fileNote(_ files: [DeliveredFile]?) -> String {
+        let live = (files ?? []).filter { $0.undoState != .done }.suffix(8)
+        return live.isEmpty ? "" : "\n[dosyalar: " + live.map { "\($0.path) (\($0.change.labelTR))" }.joined(separator: " | ") + "]"
+    }
+
+    // MARK: - Teslim kartı
+
+    /// Dosyayı görevden önceki hâline döndürür. Ne yapılacağına Python'daki iş defteri karar verir.
+    public func undo(turnID: String, path: String) async {
+        guard let transport = activeTransport, connectionState.isReady, !isBusy,
+              let turn = turns.firstIndex(where: { $0.id == turnID }), let gorev = turns[turn].gorev,
+              let file = turns[turn].files.firstIndex(where: { $0.path == path }), turns[turn].files[file].canUndo,
+              turns[turn].files[file].undoState != .pending, turns[turn].files[file].undoState != .done else { return }
+        let reqID = makeRequestID(prefix: "gerial")
+        pendingUndos[reqID] = (turnID, path)
+        turns[turn].files[file].undoState = .pending
+        do {
+            try await transport.send(.geriAl(istek: reqID, gorev: gorev, yol: path))
+        } catch {
+            finishUndo(reqID, .failed("Arka plan bağlantısı yok."))
+        }
+    }
+
+    private func finishUndo(_ reqID: String, _ state: DeliveredFile.UndoState) {
+        guard let (turnID, path) = pendingUndos.removeValue(forKey: reqID),
+              let turn = turns.firstIndex(where: { $0.id == turnID }),
+              let file = turns[turn].files.firstIndex(where: { $0.path == path }) else { return }
+        turns[turn].files[file].undoState = state
+        guard state == .done, let archive, let stored = storedTurns.lastIndex(where: { $0.task != nil && $0.task == turns[turn].gorev }) else { return }
+        storedTurns[stored].files = turns[turn].files
+        try? archive.save(StoredConversation(id: currentConversationID, updatedAt: Date(), turns: storedTurns))
+    }
+
+    /// Yalnız son görev, yarım kaldıysa ve arka plandaki kaydı hâlâ duruyorsa sürdürülebilir.
+    public func canResume(_ turn: ConversationTurn) -> Bool {
+        canSendMessage && turn.id == turns.last?.id && turn.rawDurum != nil && !turn.toolSteps.isEmpty
+            && [.userTookControl, .stopped, .canceled, .denied, .error, .unverified].contains(turn.status)
+    }
+
+    public func resumeLastTask() async {
+        guard let last = turns.last, canResume(last) else { return }
+        _ = await sendMessage("devam et")
+    }
+
     private func archiveTurn(_ turn: ConversationTurn, answer: String, hassas: Bool) {
         guard let archive else { return }
-        storedTurns.append(StoredTurn(prompt: turn.userPrompt, answer: answer, hassas: hassas, date: Date()))
+        storedTurns.append(StoredTurn(prompt: turn.userPrompt, answer: answer, hassas: hassas, date: Date(), task: turn.gorev, files: turn.files))
         do {
             try archive.save(StoredConversation(id: currentConversationID, updatedAt: Date(), turns: storedTurns))
             conversations = archive.list()
@@ -757,7 +806,7 @@ public final class SessionStore {
                 turns[idx].status = .waitingApproval
             }
 
-        case .sonuc(let istek, let gorev, let durum, let yanit, let kanit, let sure, let ekranSonucu, let hassas):
+        case .sonuc(let istek, let gorev, let durum, let yanit, let kanit, let sure, let ekranSonucu, let hassas, let teslim):
             guard !closedRequestIDs.contains(istek) else { return }
             closedRequestIDs.insert(istek)
 
@@ -795,6 +844,7 @@ public final class SessionStore {
                 turns[idx].rawDurum = durum
                 turns[idx].gorev = gorev
                 turns[idx].kanit = kanit
+                turns[idx].files = teslim
                 turns[idx].durationSeconds = sure
                 // Close any lingering running tool steps cleanly on terminal outcome.
                 for sIdx in turns[idx].toolSteps.indices where turns[idx].toolSteps[sIdx].state == .running {
@@ -812,6 +862,10 @@ public final class SessionStore {
                 pendingUtilityRequests[reqID] = "yeni"
                 try? await transport.send(.yeni(istek: reqID))
             }
+
+        case .geriAlindi(let istek, _, let veriler):
+            let sonuc = pendingUndos[istek].flatMap { p in veriler.first { $0.path == p.path } }
+            finishUndo(istek, sonuc?.ok == true ? .done : .failed(sonuc?.reason ?? "Bu işin kaydı artık yok."))
 
         case .gecmis(let istek, let veriler, let ozel):
             pendingUtilityRequests.removeValue(forKey: istek)
@@ -896,6 +950,10 @@ public final class SessionStore {
 
         case .hata(let istek, let kod, let neden):
             pendingVoiceRequests.remove(istek)
+            if pendingUndos[istek] != nil {
+                finishUndo(istek, .failed("Şu an yapılamadı; yeniden deneyin."))
+                return
+            }
             let utility = pendingUtilityRequests.removeValue(forKey: istek)
             if utility == "model_baslat" {
                 modelStartRequestedAt = nil
@@ -925,6 +983,7 @@ public final class SessionStore {
     }
 
     private func handleUnexpectedTermination(exitCode: Int32) {
+        for id in Array(pendingUndos.keys) { finishUndo(id, .failed("Arka plan bağlantısı kesildi.")) }
         if let activeID = activeRequestID ?? pendingSubmissionRequestID {
             closedRequestIDs.insert(activeID)
             if let idx = turnIndex(for: activeID) {

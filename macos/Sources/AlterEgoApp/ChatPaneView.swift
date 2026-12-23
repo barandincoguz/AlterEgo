@@ -18,7 +18,7 @@ struct ChatPaneView: View {
                         emptySessionView
                     } else {
                         ForEach(store.turns) { turn in
-                            ConversationTurnView(turn: turn, monitoring: store.systemHealth?.monitoring)
+                            ConversationTurnView(store: store, turn: turn, monitoring: store.systemHealth?.monitoring)
                                 .id(turn.id)
                         }
                     }
@@ -189,6 +189,7 @@ struct ChatPaneView: View {
 }
 
 struct ConversationTurnView: View {
+    let store: SessionStore
     let turn: ConversationTurn
     var monitoring: MonitoringLinks?
 
@@ -227,7 +228,7 @@ struct ConversationTurnView: View {
                     Text("AlterEgo")
                         .font(.caption.weight(.medium))
                         .foregroundStyle(Color.secondary)
-                    TaskOutcomeBadge(status: turn.status, durationSeconds: turn.durationSeconds)
+                    TaskOutcomeBadge(status: turn.status, durationSeconds: turn.durationSeconds, files: turn.files)
                     if let step = turn.currentStepNumber, !turn.status.isTerminal {
                         Text("Adım \(step)")
                             .font(.caption.monospacedDigit())
@@ -286,6 +287,11 @@ struct ConversationTurnView: View {
                         .font(.callout)
                         .foregroundStyle(Color.secondary)
                 }
+
+                if !turn.files.isEmpty {
+                    DeliveryCard(store: store, turn: turn)
+                }
+                ResumeButton(store: store, turn: turn)
 
                 if turn.status == .unverified || turn.status == .ambiguous {
                     HStack(spacing: Spacing.xs + 2) {

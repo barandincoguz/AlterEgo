@@ -200,6 +200,8 @@ struct CommandBarView: View {
                             .font(.callout)
                             .foregroundStyle(Color.secondary)
                     }
+                    if !turn.files.isEmpty { DeliveryCard(store: store, turn: turn, limit: 3) }
+                    ResumeButton(store: store, turn: turn)
                 }
             }
 

@@ -5,12 +5,17 @@ public struct StoredTurn: Codable, Equatable, Sendable {
     public var answer: String
     public var hassas: Bool
     public var date: Date
+    // Eski kayıtlarda bu alanlar yok.
+    public var task: String?
+    public var files: [DeliveredFile]?
 
-    public init(prompt: String, answer: String, hassas: Bool = false, date: Date = Date()) {
+    public init(prompt: String, answer: String, hassas: Bool = false, date: Date = Date(), task: String? = nil, files: [DeliveredFile]? = nil) {
         self.prompt = prompt
         self.answer = answer
         self.hassas = hassas
         self.date = date
+        self.task = task
+        self.files = files
     }
 }
 
@@ -78,6 +83,8 @@ public final class ConversationArchive: @unchecked Sendable {
             if t.hassas {
                 t.prompt = Self.redactedText
                 t.answer = Self.redactedText
+                t.task = nil
+                t.files = nil
             }
             return t
         }

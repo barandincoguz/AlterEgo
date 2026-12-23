@@ -461,7 +461,7 @@ struct QuickCompanionPopover: View {
             if let latest = store.turns.last {
                 Divider()
                 VStack(alignment: .leading, spacing: Spacing.xs) {
-                    TaskOutcomeBadge(status: latest.status, durationSeconds: latest.durationSeconds)
+                    TaskOutcomeBadge(status: latest.status, durationSeconds: latest.durationSeconds, files: latest.files)
                     let preview = latest.finalResponse.isEmpty ? latest.draftText : latest.finalResponse
                     if !preview.isEmpty {
                         Text(preview)
@@ -469,6 +469,8 @@ struct QuickCompanionPopover: View {
                             .foregroundStyle(Color.primary)
                             .lineLimit(4)
                     }
+                    if !latest.files.isEmpty { DeliveryCard(store: store, turn: latest, limit: 2) }
+                    ResumeButton(store: store, turn: latest)
                 }
             }
 
