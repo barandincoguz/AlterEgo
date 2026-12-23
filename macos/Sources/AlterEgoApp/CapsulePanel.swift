@@ -42,6 +42,7 @@ final class CapsuleController: NSObject, UNUserNotificationCenterDelegate {
             _ = store.isBusy
             _ = store.pendingApproval
             _ = store.turns.last?.toolSteps
+            _ = store.turns.last?.activity
         } onChange: { [weak self] in
             Task { @MainActor in
                 self?.refresh()
@@ -197,7 +198,9 @@ struct CapsuleView: View {
     }
 
     private var stepText: String {
-        guard let turn = store.turns.last, let step = turn.toolSteps.last else { return "Çalışıyor…" }
+        guard let turn = store.turns.last else { return "Çalışıyor…" }
+        if let activity = turn.activity { return activity }
+        guard let step = turn.toolSteps.last else { return "Çalışıyor…" }
         let hedef = step.targetApp.map { " · \($0)" } ?? ""
         return "\(step.name)\(hedef) · adım \(turn.toolSteps.count)"
     }

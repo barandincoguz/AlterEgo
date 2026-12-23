@@ -69,6 +69,9 @@ struct ModelSettingsView: View {
             guard let yeni, provider.isEmpty || eski?.selection != yeni.selection else { return }
             show(yeni.selection)
         }
+        .onChange(of: store.modelFeedback) { _, yeni in
+            if yeni?.isError == false { clearKey() }  // anahtar kaydedildi; alanda açık kalmasın
+        }
         .confirmationDialog("Kayıtlı anahtar silinsin mi?", isPresented: $confirmDeleteKey) {
             Button("Anahtarı sil", role: .destructive) { Task { await store.deleteModelKey(provider: provider) } }
             Button("Vazgeç", role: .cancel) {}
@@ -108,6 +111,12 @@ struct ModelSettingsView: View {
                     }
                     Toggle("Bağlantı olmazsa Qwen4'e geç", isOn: $fallback)
                         .accessibilityIdentifier("model-fallback")
+                    if unsavedToggles {
+                        Text("Bu değişiklik “Dene ve kullan” ile kaydedilir.")
+                            .font(.caption)
+                            .foregroundStyle(Color(nsColor: .systemOrange))
+                            .accessibilityIdentifier("model-unsaved")
+                    }
                 }
                 .padding(.leading, labelWidth + Spacing.md)
             }
@@ -129,7 +138,13 @@ struct ModelSettingsView: View {
         .disabled(locked)
     }
 
-    private var sendsData: Bool { !["yerel", "ollama", "lmstudio"].contains(provider) }
+    private var sendsData: Bool { ModelSelection.sendsData(provider: provider, model: trimmed(model)) }
+
+    /// Seçili modelin anahtarları değiştirildi ama henüz kaydedilmedi.
+    private var unsavedToggles: Bool {
+        guard let s = settings?.selection, s.provider == provider else { return false }
+        return s.fallback != fallback || (provider == "openrouter" && s.noRetention != noRetention)
+    }
 
     @ViewBuilder
     private var keyField: some View {
@@ -146,6 +161,7 @@ struct ModelSettingsView: View {
             VStack(alignment: .leading, spacing: Spacing.xs) {
                 SecureField(current?.needsKey == true ? "Anahtarı yapıştır" : "Anahtar (gerekmiyorsa boş bırak)", text: $key)
                     .textFieldStyle(.roundedBorder)
+                    .onSubmit { reload() }
                     .accessibilityIdentifier("model-key")
                 if provider == "openrouter" {
                     Text("OpenRouter'da anahtar oluştururken harcama sınırı koyabilirsin.")
@@ -168,9 +184,17 @@ struct ModelSettingsView: View {
                     Text("Modeller alınıyor…").font(.caption).foregroundStyle(Color.secondary)
                 }
             } else if store.modelList.isEmpty {
-                Button("Modelleri listele") { reload() }
-                    .controlSize(.small)
-                    .accessibilityIdentifier("model-list-load")
+                HStack(spacing: Spacing.sm) {
+                    Button("Modelleri listele") { reload() }
+                        .controlSize(.small)
+                        .disabled(!canList)
+                        .accessibilityIdentifier("model-list-load")
+                    if !canList {
+                        Text(current?.needsAddress == true ? "Önce adresi yaz." : "Önce anahtarı yapıştır.")
+                            .font(.caption)
+                            .foregroundStyle(Color.secondary)
+                    }
+                }
             } else {
                 TextField("Listede ara", text: $query)
                     .textFieldStyle(.roundedBorder)
@@ -319,11 +343,17 @@ struct ModelSettingsView: View {
         editingKey = false
     }
 
-    /// OpenRouter'ın listesi herkese açık; diğerleri kayıtlı anahtar ister.
+    /// OpenRouter'ın listesi herkese açık; diğerleri kayıtlı ya da az önce yapıştırılmış anahtar ister.
+    private var canList: Bool {
+        guard let current, !isLocal else { return false }
+        if current.needsAddress { return !trimmed(address).isEmpty }
+        return provider == "openrouter" || !current.needsKey || hasKey || !trimmed(key).isEmpty
+    }
+
     private func reload() {
-        guard let current, !isLocal, current.needsAddress ? !trimmed(address).isEmpty : (provider == "openrouter" || !current.needsKey || hasKey)
-        else { return store.clearModelList() }
-        Task { await store.loadModels(provider: provider, address: trimmed(address)) }
+        guard canList else { return store.clearModelList() }
+        let yeniAnahtar = trimmed(key)
+        Task { await store.loadModels(provider: provider, address: trimmed(address), key: yeniAnahtar.isEmpty ? nil : yeniAnahtar) }
     }
 
     private func choose(_ id: String) {

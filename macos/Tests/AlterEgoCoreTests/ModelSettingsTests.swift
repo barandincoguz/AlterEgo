@@ -184,13 +184,46 @@ struct ModelStoreTests {
     @MainActor func staleListIgnored() async {
         let (store, mock) = await store()
         await store.loadModels(provider: "openrouter")
-        guard case .modelListesi(let eski, _, _) = await mock.recordedCommands().last else { Issue.record("liste istenmedi"); return }
+        guard case .modelListesi(let eski, _) = await mock.recordedCommands().last else { Issue.record("liste istenmedi"); return }
         await store.loadModels(provider: "deepseek")
-        guard case .modelListesi(let yeni, _, _) = await mock.recordedCommands().last else { Issue.record("liste istenmedi"); return }
+        guard case .modelListesi(let yeni, _) = await mock.recordedCommands().last else { Issue.record("liste istenmedi"); return }
         await mock.emit(.event(.modelListesi(istek: yeni, saglayici: "deepseek", modeller: [model("deepseek-flash")])))
         await mock.emit(.event(.modelListesi(istek: eski, saglayici: "openrouter", modeller: [model("a"), model("b")])))
         try? await Task.sleep(for: .milliseconds(60))
         #expect(store.modelList.map(\.id) == ["deepseek-flash"] && !store.isLoadingModels)
+    }
+
+    @Test("Liste, henüz kaydedilmemiş anahtarla istenir; anahtar açıklamaya düşmez")
+    @MainActor func listUsesTypedKey() async throws {
+        let (store, mock) = await store()
+        await store.loadModels(provider: "gemini", key: "gizli-anahtar")
+        let c = try #require(await mock.recordedCommands().last)
+        let o = try #require(JSONSerialization.jsonObject(with: c.encodedLine()) as? [String: Any])
+        #expect(o["tur"] as? String == "model_listesi" && o["saglayici"] as? String == "gemini" && o["anahtar"] as? String == "gizli-anahtar")
+        #expect(!String(describing: c).contains("gizli") && !String(reflecting: c).contains("gizli"))
+        await store.loadModels(provider: "gemini")
+        let c2 = try #require(await mock.recordedCommands().last)
+        let o2 = try #require(JSONSerialization.jsonObject(with: c2.encodedLine()) as? [String: Any])
+        #expect(o2["anahtar"] == nil)
+    }
+
+    @Test("Qwen4 açılırken görev bunu söyler, sonraki olayda kalkar")
+    @MainActor func startingLocalModelIsShown() async {
+        let (store, mock) = await store()
+        _ = await store.sendMessage("görev")
+        guard let istek = await mock.recordedCommands().last?.requestID else { Issue.record("görev başlamadı"); return }
+        await mock.emit(.event(.basladi(istek: istek)))
+        await mock.emit(.event(.durum(istek: istek, olay: "yedek_aciliyor", adim: nil, profil: nil, ekranSonucu: nil)))
+        #expect(await waitUntil { store.turns.last?.activity == "Qwen4 başlatılıyor…" })
+        await mock.emit(.event(.durum(istek: istek, olay: "yedek", adim: nil, profil: nil, ekranSonucu: nil)))
+        #expect(await waitUntil { store.turns.last?.activity == nil })
+    }
+
+    @Test("Verinin dışarı çıktığı seçimler", arguments: [
+        ("openrouter", "a/b", true), ("ozel", "m", true), ("yerel", "", false), ("lmstudio", "m", false), ("ollama", "qwen:7b", false),
+        ("ollama", "gpt-oss:120b-cloud", true)])
+    func sendsData(provider: String, model: String, beklenen: Bool) {
+        #expect(ModelSelection.sendsData(provider: provider, model: model) == beklenen)
     }
 
     @Test("Bağlantı koparsa deneme bekler durumda kalmaz")

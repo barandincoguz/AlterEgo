@@ -196,7 +196,7 @@ struct CommandBarView: View {
                         .frame(maxHeight: 8 * 18)
                         .fixedSize(horizontal: false, vertical: true)
                     } else if turn.status == .running {
-                        Text("Yanıt bekleniyor…")
+                        Text(turn.activity ?? "Yanıt bekleniyor…")
                             .font(.callout)
                             .foregroundStyle(Color.secondary)
                     }

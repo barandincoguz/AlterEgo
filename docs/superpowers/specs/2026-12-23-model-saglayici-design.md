@@ -107,9 +107,11 @@ Bazı sağlayıcılar düşünme metninin sonraki isteklerde geri gönderilmesin
 - **Aynı şart Freefall isteklerine de eklenir.** Freefall'ın bugünkü OpenRouter bağlantısı bunu göndermiyor; eklenmezse ekran görüntüleri başka yere gidebilir.
 - DeepSeek doğrudan seçilirse bir kez bilgi verilir: politikasına göre veriler Çin'de saklanır, API verisinin eğitimde kullanılmayacağına dair açık bir güvence bulunamadı.
 - Gemini ve Özel adres için ekran, verinin o şirketin kendi politikasına tabi olduğunu söyler ve doğrulanmamış bir güvence vermez.
-  Ollama ve LM Studio bu Mac'teyse "Mac'ten çıkmaz" yazar.
+  Ollama ve LM Studio bu Mac'teyse "Mac'ten çıkmaz" yazar; Ollama'nın `cloud` modelleri bunun dışındadır.
 - **Sırlar buluta gitmez:** metinlerdeki API anahtarı, özel anahtar, parola ve kart numarası yer tutucuyla değiştirilir (`⟦SIR-1⟧`).
-  - Yer tutucu tablosu yalnız görev süresince bellektedir.
+  - Yer tutucu tablosu yalnız görev süresince bellektedir. Konuşma geçmişine gerçek değer değil `[gizli değer]` yazılır.
+  - Qwen4 dışındaki her seçimde açıktır: bu Mac'teki bir sunucu da isteği başka yere aktarabilir.
+  - Güçlü biçimli sır her yerde, sözcük parola yalnız parola olarak yazıldığı yerde gizlenir (kod işleri bozulmasın).
   - Model bir dosyayı geri yazarsa (`dosya_yaz`, `dosya_duzenle`) gerçek değer yerine konur; dosyaya maske yazılmaz.
   - Yer tutucu başka bir araca (e-posta, web, terminal, ekran) giderse çağrı çalışmaz ve model o adımı kullanıcıya bırakır.
   - IBAN, TC kimlik ve doğrulama kodu **maskelenmez**: "faturadaki IBAN'ı bul" gibi işler bunlara bağlıdır ve kullanıcının kararı "hepsi"dir.

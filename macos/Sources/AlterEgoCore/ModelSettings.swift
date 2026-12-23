@@ -46,6 +46,15 @@ public struct ModelSelection: Sendable, Equatable {
         self.summary = summary
     }
 
+    /// Yazılanlar bu Mac'ten çıkıyor mu? Ollama'nın "…cloud" modelleri yerel adresten kendi sunucularına gider.
+    public static func sendsData(provider: String, model: String) -> Bool {
+        switch provider {
+        case "yerel", "lmstudio": return false
+        case "ollama": return model.hasSuffix("cloud")
+        default: return true
+        }
+    }
+
     init?(json: Any?) {
         guard let o = json as? [String: Any], let saglayici = o["saglayici"] as? String, let model = o["model"] as? String else { return nil }
         self.init(provider: saglayici, title: (o["baslik"] as? String) ?? saglayici, model: model, address: (o["adres"] as? String) ?? "",
@@ -59,7 +68,7 @@ public struct ModelSettings: Sendable, Equatable {
     public let providers: [ModelProvider]
 }
 
-/// "Dene ve kullan" isteği. Anahtar hata ayıklama çıktısına düşmesin diye açıklama elle yazılır.
+/// "Dene ve kullan" ve liste isteği. Anahtar hata ayıklama çıktısına düşmesin diye açıklama elle yazılır.
 public struct ModelChoice: Sendable, Equatable, CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
     public let provider: String
     public let model: String

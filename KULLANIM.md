@@ -87,11 +87,13 @@ Seçilen model her işi yapar: sohbet, e-posta, takvim, hafıza, dosya, web ve e
 |---|---|
 | OpenRouter | Tek anahtarla yüzlerce model (DeepSeek, Claude, GPT, Gemini…). "Yalnız veri saklamayan şirketler" varsayılan olarak açıktır |
 | DeepSeek, Gemini | Kendi API anahtarın. Veriler o şirketin politikasına tabidir; DeepSeek verileri Çin'de saklar |
-| Ollama, LM Studio | Bu Mac'teki sunucu, anahtar gerekmez, veri dışarı çıkmaz |
+| Ollama, LM Studio | Bu Mac'teki sunucu, anahtar gerekmez, veri dışarı çıkmaz. Ollama'da adı `cloud` ile biten modeller Ollama'nın sunucularında çalışır |
 | Özel adres | OpenAI `chat/completions` biçimini konuşan her sunucu. `https` zorunludur (bu Mac hariç). Anahtar o adrese bağlı saklanır |
 
 **Ne nereye gider:** bulut modeli seçiliyken mesajların, okuduğu e-postalar, dosyalar ve ekran görüntüleri o sağlayıcıya gider. Metinlerdeki parola,
-API anahtarı ve kart numarası yer tutucuyla değiştirilir. Ekran görüntüsündeki yazı, IBAN, TC kimlik ve doğrulama kodu **gizlenmez**.
+API anahtarı ve kart numarası yer tutucuyla değiştirilir. Bu bir süzgeçtir, alışılmadık biçimde yazılmış bir sırrı kaçırabilir. `admin` gibi sözcük parolalar
+yalnız parola olarak yazıldıkları yerde gizlenir. Ekran görüntüsündeki yazı, IBAN, TC kimlik ve doğrulama kodu **gizlenmez**.
+Bir yanıtta gizlenmiş değer geçtiyse o konuşma turu sonradan modele yeniden yüklenmez.
 Anahtar macOS Anahtar Zinciri'nde durur; dosyaya, günlüğe ya da ize yazılmaz.
 
 **Bulut yanıt vermezse** (internet yok, kredi bitti, yoğunluk) görevi Qwen4 tamamlar ve yanıtın altında nedeni yazar. Geçersiz anahtarda yedeğe geçilmez,

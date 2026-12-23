@@ -233,6 +233,12 @@ struct ConversationTurnView: View {
                             .font(.caption.monospacedDigit())
                             .foregroundStyle(Color.secondary)
                     }
+                    if let activity = turn.activity, !turn.status.isTerminal {
+                        Text(activity)
+                            .font(.caption)
+                            .foregroundStyle(Color.secondary)
+                            .accessibilityIdentifier("turn-activity")
+                    }
                     Spacer()
                     if [.unverified, .ambiguous, .stopped, .error].contains(turn.status),
                        let url = monitoring?.trace(turn.gorev) {

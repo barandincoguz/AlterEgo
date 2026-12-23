@@ -15,7 +15,7 @@ public enum ClientCommand: Sendable, Equatable {
     case bugun(istek: String)
     case gecmisYukle(istek: String, turlar: [HistoryTurn])
     case modelAyar(istek: String)
-    case modelListesi(istek: String, saglayici: String, adres: String)
+    case modelListesi(istek: String, sorgu: ModelChoice)
     case modelSec(istek: String, secim: ModelChoice)
     case modelAnahtarSil(istek: String, saglayici: String)
 
@@ -35,7 +35,7 @@ public enum ClientCommand: Sendable, Equatable {
              .bugun(let istek),
              .gecmisYukle(let istek, _),
              .modelAyar(let istek),
-             .modelListesi(let istek, _, _),
+             .modelListesi(let istek, _),
              .modelSec(let istek, _),
              .modelAnahtarSil(let istek, _):
             return istek
@@ -106,8 +106,9 @@ public enum ClientCommand: Sendable, Equatable {
             ]
         case .modelAyar(let istek):
             payload = ["tur": "model_ayar", "istek": istek]
-        case .modelListesi(let istek, let saglayici, let adres):
-            payload = ["tur": "model_listesi", "istek": istek, "saglayici": saglayici, "adres": adres]
+        case .modelListesi(let istek, let sorgu):
+            payload = ["tur": "model_listesi", "istek": istek, "saglayici": sorgu.provider, "adres": sorgu.address]
+            if let key = sorgu.key, !key.isEmpty { payload["anahtar"] = key }
         case .modelSec(let istek, let secim):
             payload = ["tur": "model_sec", "istek": istek, "saglayici": secim.provider, "model": secim.model, "adres": secim.address,
                        "saklamasin": secim.noRetention, "yedek": secim.fallback]
@@ -623,6 +624,8 @@ public struct ConversationTurn: Sendable, Equatable, Identifiable {
     public var currentStepNumber: Int?
     public var activeProfile: String?
     public var toolSteps: [ToolStepItem]
+    /// Uzun süren hazırlık ("Qwen4 başlatılıyor…"); görev ilerleyince kalkar.
+    public var activity: String?
     public let createdAt: Date
 
     public init(

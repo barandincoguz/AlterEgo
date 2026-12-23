@@ -197,9 +197,12 @@ public final class SessionStore {
         await sendModelCommand("model_ayar") { .modelAyar(istek: $0) }
     }
 
-    public func loadModels(provider: String, address: String = "") async {
+    /// `key`: henüz kaydedilmemiş anahtar. Model seçilmeden liste alınabilsin diye yalnız bu istekte kullanılır.
+    public func loadModels(provider: String, address: String = "", key: String? = nil) async {
         clearModelList()
-        modelListRequest = await sendModelCommand("model_listesi") { .modelListesi(istek: $0, saglayici: provider, adres: address) }
+        modelListRequest = await sendModelCommand("model_listesi") {
+            .modelListesi(istek: $0, sorgu: ModelChoice(provider: provider, model: "", address: address, noRetention: true, fallback: true, key: key))
+        }
         isLoadingModels = modelListRequest != nil
     }
 
@@ -661,6 +664,7 @@ public final class SessionStore {
             if let idx = turnIndex(for: istek) {
                 if let adim { turns[idx].currentStepNumber = adim }
                 if let profil { turns[idx].activeProfile = profil }
+                turns[idx].activity = olay == "yedek_aciliyor" ? "Qwen4 başlatılıyor…" : nil
             }
             if olay == "arac", ekranSonucu == "kullanici_devraldi" {
                 freefallState = .userTookControl
@@ -675,6 +679,7 @@ public final class SessionStore {
         case .arac(let istek, let ad, let uygulama, let sadeceOku, let surus):
             guard istek == activeRequestID, !closedRequestIDs.contains(istek), !isCancelingActiveTask else { return }
             if let idx = turnIndex(for: istek) {
+                turns[idx].activity = nil
                 // Close any intermediate step draft once the model transitions to tool execution.
                 turns[idx].draftText = ""
                 turns[idx].draftStep = nil
@@ -703,6 +708,7 @@ public final class SessionStore {
                 } else {
                     resolvedState = .completed
                 }
+                turns[idx].activity = nil
                 turns[idx].toolSteps[stepIdx].state = resolvedState
                 turns[idx].toolSteps[stepIdx].durationSeconds = sure
             }
@@ -719,6 +725,7 @@ public final class SessionStore {
                 return
             }
             if let idx = turnIndex(for: istek) {
+                turns[idx].activity = nil
                 if turns[idx].draftStep != adim {
                     turns[idx].draftStep = adim
                     turns[idx].draftText = metin
