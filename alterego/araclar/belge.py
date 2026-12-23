@@ -3,7 +3,7 @@ Okuma/dönüştürme için dosya_oku (MarkItDown) kullanılır."""
 import csv, io, json, re
 from pathlib import Path
 from . import arac
-from .cekirdek import yol as _yol, yazma_denetimi, yedekle
+from .cekirdek import yol as _yol, yazma_denetimi, yedekle, olusturdu
 from ..baglam import AracHatasi
 
 
@@ -68,13 +68,26 @@ def _tablo_ayristir(icerik):
         ayrac = ";" if satir and satir[0].count(";") > satir[0].count(",") else ","
         return {"Sayfa1": list(csv.reader(io.StringIO(icerik), delimiter=ayrac))}
     if isinstance(v, dict) and "sayfalar" in v:
-        return {s.get("ad", f"Sayfa{i+1}"): s["satirlar"] for i, s in enumerate(v["sayfalar"])}
+        sayfalar = {s.get("ad", f"Sayfa{i+1}"): s["satirlar"] for i, s in enumerate(v["sayfalar"])}
+        if not sayfalar:
+            raise AracHatasi("Excel içeriğinde en az bir sayfa olmalı.")
+        return sayfalar
     if isinstance(v, list) and v and isinstance(v[0], dict):
-        bas = list(dict.fromkeys(k for satir in v for k in satir))
-        return {"Sayfa1": [bas] + [[r.get(k) for k in bas] for r in v]}
+        bas = list(dict.fromkeys(k for satir in v if isinstance(satir, dict) for k in satir))
+        return {"Sayfa1": [bas] + [[r.get(k) if isinstance(r, dict) else None for k in bas] for r in v]}
     if isinstance(v, list):
         return {"Sayfa1": v}
     raise AracHatasi("Excel içeriği: CSV metni, satır listesi, nesne listesi ya da {\"sayfalar\":[{\"ad\",\"satirlar\"}]} olmalı.")
+
+
+def _hucre_degeri(x):
+    if not isinstance(x, str):
+        return x
+    if re.fullmatch(r"-?(?:0|[1-9]\d*)", x):
+        return int(x) if len(x.lstrip("-")) <= 15 else x
+    if re.fullmatch(r"-?(?:0|[1-9]\d*)\.\d+", x):
+        return float(x)
+    return x
 
 
 def _xlsx(p, icerik):
@@ -85,7 +98,7 @@ def _xlsx(p, icerik):
     for ad, satirlar in _tablo_ayristir(icerik).items():
         ws = wb.create_sheet(str(ad)[:31])
         for r in satirlar:
-            ws.append([(float(x) if isinstance(x, str) and re.fullmatch(r"-?(?:0|[1-9]\d*)(?:\.\d+)?", x) else x) for x in r])
+            ws.append([_hucre_degeri(x) for x in r])
         for c in ws[1]:
             c.font = Font(bold=True)
         for col in ws.columns:
@@ -121,26 +134,60 @@ def _pptx(p, md):
 
 def _html(md):
     import html
-    out, liste = [], False
-    for s in md.splitlines():
-        m = re.match(r"^(#{1,4})\s+(.*)", s)
-        e = html.escape(s)
-        e = re.sub(r"\*\*([^*]+)\*\*", r"<b>\1</b>", e)
+    def _bicim(metin):
+        return re.sub(r"\*\*([^*]+)\*\*", r"<b>\1</b>", html.escape(metin))
+
+    out, liste = [], None
+    satirlar = md.splitlines()
+    i = 0
+    while i < len(satirlar):
+        s = satirlar[i]
+        if (s.strip().startswith("|") and i + 1 < len(satirlar)
+                and re.fullmatch(r"\|?[\s:|-]+\|?", satirlar[i + 1].strip()) and "-" in satirlar[i + 1]):
+            if liste:
+                out.append(f"</{liste}>")
+                liste = None
+            hucre = lambda x: [c.strip() for c in x.strip().strip("|").split("|")]  # noqa: E731
+            bas = hucre(s)
+            i += 2
+            govde = []
+            while i < len(satirlar) and satirlar[i].strip().startswith("|"):
+                govde.append(hucre(satirlar[i]))
+                i += 1
+            out.append("<table><thead><tr>" + "".join(f"<th>{_bicim(c)}</th>" for c in bas) + "</tr></thead><tbody>")
+            for row in govde:
+                out.append("<tr>" + "".join(f"<td>{_bicim(c)}</td>" for c in row) + "</tr>")
+            out.append("</tbody></table>")
+            continue
         if re.match(r"^\s*[-*•]\s+", s):
-            if not liste:
+            if liste != "ul":
+                if liste:
+                    out.append(f"</{liste}>")
                 out.append("<ul>")
-                liste = True
-            out.append("<li>" + re.sub(r"^\s*[-*•]\s+", "", e) + "</li>")
+                liste = "ul"
+            out.append("<li>" + _bicim(re.sub(r"^\s*[-*•]\s+", "", s)) + "</li>")
+            i += 1
+            continue
+        if re.match(r"^\s*\d+[.)]\s+", s):
+            if liste != "ol":
+                if liste:
+                    out.append(f"</{liste}>")
+                out.append("<ol>")
+                liste = "ol"
+            out.append("<li>" + _bicim(re.sub(r"^\s*\d+[.)]\s+", "", s)) + "</li>")
+            i += 1
             continue
         if liste:
-            out.append("</ul>")
-            liste = False
+            out.append(f"</{liste}>")
+            liste = None
+        m = re.match(r"^(#{1,4})\s+(.*)", s)
         if m:
             out.append(f"<h{len(m.group(1))}>{html.escape(m.group(2))}</h{len(m.group(1))}>")
         elif s.strip():
-            out.append(f"<p>{e}</p>")
+            out.append(f"<p>{_bicim(s)}</p>")
+        i += 1
     if liste:
-        out.append("</ul>")
+        out.append(f"</{liste}>")
     return ("<html><head><meta charset='utf-8'><style>body{font-family:-apple-system,Helvetica;margin:2cm;line-height:1.5}"
             "h1,h2{color:#222}table{border-collapse:collapse}td,th{border:1px solid #999;padding:4px}</style></head><body>"
             + "\n".join(out) + "</body></html>")
@@ -169,20 +216,22 @@ def belge_olustur(b, yol, icerik):
 
 def _olustur(b, p, icerik):
     uz = p.suffix.lower()
+    f = {".docx": _docx, ".xlsx": _xlsx, ".pptx": _pptx, ".pdf": _pdf}.get(uz)
+    if not f and uz not in (".md", ".txt", ".html", ".htm"):
+        raise AracHatasi("Desteklenen türler: docx, xlsx, pptx, pdf, md, txt, html")
+    if p.is_symlink():
+        raise AracHatasi("Sembolik bağlantıya belge yazılamaz.")
     vardi = p.exists()
     yedek = yedekle(b, p) if vardi else None
     p.parent.mkdir(parents=True, exist_ok=True)
-    f = {".docx": _docx, ".xlsx": _xlsx, ".pptx": _pptx, ".pdf": _pdf}.get(uz)
     if f:
         bilgi = f(p, icerik)
     elif uz in (".md", ".txt"):
         p.write_text(icerik, encoding="utf-8")
         bilgi = {}
-    elif uz in (".html", ".htm"):
+    else:
         p.write_text(_html(icerik), encoding="utf-8")
         bilgi = {}
-    else:
-        raise AracHatasi("Desteklenen türler: docx, xlsx, pptx, pdf, md, txt, html")
     if not vardi:
-        b.olusturulan.add(str(p))
+        olusturdu(b, p)
     return {"dosya": str(p), "boyut": p.stat().st_size, **bilgi, "yedek": yedek, "dogrulandi": p.stat().st_size > 0}

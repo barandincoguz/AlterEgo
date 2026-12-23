@@ -28,6 +28,39 @@ def _altinda(p, koklar):
     return any(r == str(T._r(k)).casefold() or r.startswith(str(T._r(k)).casefold() + "/") for k in koklar)
 
 
+def _iceriyor(p, koklar):
+    r = str(T._r(p)).casefold().rstrip("/")
+    if not r:
+        return bool(koklar)
+    return any((rk := str(T._r(k)).casefold().rstrip("/")) == r or rk.startswith(r + "/") for k in koklar)
+
+
+def _atomik_yaz(p: Path, veri: bytes):
+    import tempfile
+    p.parent.mkdir(parents=True, exist_ok=True)
+    mod = None
+    if p.exists():
+        try:
+            mod = p.stat().st_mode & 0o777
+        except OSError:
+            pass
+    fd, tmp = tempfile.mkstemp(dir=p.parent, prefix=f".{p.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(veri)
+            f.flush()
+            os.fsync(f.fileno())
+        if mod is not None:
+            os.chmod(tmp, mod)
+        os.replace(tmp, p)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
 def yazma_denetimi(b, p, eylem, fn):
     """Yazan dosya araçları için: ajanın kendi kodu/ayarı/defteri/yedekleri asla; kalıcılık noktaları (oturum açılışı,
     kabuk/git ayarı) onayla. Diğer her yer serbest."""
@@ -86,9 +119,9 @@ def dosya_listele(b, yol, desen="*", derinlik=1):
         seviye = len(d.relative_to(kok).parts)
         dn[:] = sorted(x for x in dn if not x.startswith(".") and not ayar.sir_mi(d / x)) if seviye + 1 < derinlik else []
         for ad in sorted(dn) + sorted(fn):
-            if ad.startswith(".") or not fnmatch.fnmatch(ad.lower(), (desen or "*").lower()) and not (d / ad).is_dir():
-                continue
             p = d / ad
+            if ad.startswith(".") or ayar.sir_mi(p) or (not fnmatch.fnmatch(ad.lower(), (desen or "*").lower()) and not p.is_dir()):
+                continue
             try:
                 st = p.stat()
             except OSError:
@@ -109,6 +142,7 @@ def dosya_oku(b, yol, baslangic=0, karakter=0):
     if p.is_dir():
         raise AracHatasi("Bu bir klasör; dosya_listele kullan.")
     uz = p.suffix.lower()
+    kesildi = False
     if uz in GORSEL:
         from .mac import ocr_dosya
         from ..izin import harici
@@ -118,7 +152,10 @@ def dosya_oku(b, yol, baslangic=0, karakter=0):
         from markitdown import MarkItDown
         metin = MarkItDown(enable_plugins=False).convert(str(p)).text_content
     else:
-        ham = p.read_bytes()[:5_000_000]
+        with open(p, "rb") as f:
+            ham = f.read(5_000_001)
+        kesildi = len(ham) > 5_000_000
+        ham = ham[:5_000_000]
         if b"\x00" in ham[:4096] and uz not in METIN_UZANTI:
             raise AracHatasi(f"İkili dosya ({uz or 'uzantısız'}, {len(ham)} B); metin değil.")
         metin = ham.decode("utf-8", errors="replace")
@@ -143,6 +180,8 @@ def dosya_oku(b, yol, baslangic=0, karakter=0):
         kalan, i, kar = kalan - boy, i + 1, 0
     from ..izin import harici
     r = {"dosya": str(p), "satirlar": f"{bas}-{i}/{len(satirlar)}"}
+    if kesildi:
+        r["not"] = "dosya 5 MB sınırında kesildi"
     if i < len(satirlar):  # içerikten önce: sonuç kesilse bile kaybolmaz
         r["devam"] = {"baslangic": i, **({"karakter": kar} if kar else {})}
     r["icerik"] = harici(f"dosya:{p.name}", "\n".join(parca))
@@ -154,15 +193,21 @@ def dosya_oku(b, yol, baslangic=0, karakter=0):
       yol=("string", "dosya yolu"), icerik=("string", "dosyanın tam içeriği"), ekle=("boolean", "sona ekle", False))
 def dosya_yaz(b, yol, icerik, ekle=False):
     p = globals()["yol"](b, yol)
+    if p.is_symlink():
+        raise AracHatasi("Sembolik bağlantıya yazılamaz.")
 
     def yap():
         vardi = p.exists()
+        kendi = kendi_mi(b, p) if vardi else False
         beklenen = (p.read_bytes() if ekle and vardi else b"") + icerik.encode("utf-8")
         yedek = yedekle(b, p) if vardi else None
         p.parent.mkdir(parents=True, exist_ok=True)
-        with open(p, "a" if ekle else "w", encoding="utf-8") as f:
-            f.write(icerik)
-        if not vardi:
+        if ekle:
+            with open(p, "a", encoding="utf-8") as f:
+                f.write(icerik)
+        else:
+            _atomik_yaz(p, beklenen)
+        if not vardi or kendi:
             olusturdu(b, p)
         ok = p.read_bytes() == beklenen
         return {"dosya": str(p), "boyut": p.stat().st_size, "yedek": yedek, "dogrulandi": ok}
@@ -174,6 +219,8 @@ def dosya_yaz(b, yol, icerik, ekle=False):
       yeni=("string", "yeni metin"), hepsi=("boolean", "tüm geçişleri değiştir", False))
 def dosya_duzenle(b, yol, eski, yeni, hepsi=False):
     p = globals()["yol"](b, yol, var=True)
+    if p.is_symlink():
+        raise AracHatasi("Sembolik bağlantı düzenlenemez.")
     if not eski:
         raise AracHatasi("Değiştirilecek metin boş olamaz.")
     s = p.read_bytes().decode("utf-8")
@@ -186,9 +233,12 @@ def dosya_duzenle(b, yol, eski, yeni, hepsi=False):
     def yap():
         if p.read_bytes() != s.encode("utf-8"):
             raise AracHatasi("Dosya değişti. Önce yeniden oku.")
+        kendi = kendi_mi(b, p)
         yedek = yedekle(b, p)
         beklenen = s.replace(eski, yeni, -1 if hepsi else 1).encode("utf-8")
-        p.write_bytes(beklenen)
+        _atomik_yaz(p, beklenen)
+        if kendi:
+            olusturdu(b, p)
         return {"dosya": str(p), "degisen": n if hepsi else 1, "yedek": yedek, "dogrulandi": p.read_bytes() == beklenen}
     return yazma_denetimi(b, p, "Dosya düzenleniyor", yap)
 
@@ -202,8 +252,10 @@ def dosya_tasi(b, kaynak, hedef):
         h = h / k.name
     if h.exists() or h.is_symlink():
         raise AracHatasi(f"Hedef zaten var: {h}. Farklı bir ad seç.")
-    if _altinda(k, ayar.DAIMA_KORUNAN) or _altinda(k, ayar.KORUNAN) and T._r(k) in [T._r(x) for x in ayar.KORUNAN]:
+    if _altinda(k, ayar.DAIMA_KORUNAN) or _iceriyor(k, ayar.DAIMA_KORUNAN + ayar.SIRLAR + ayar.KORUNAN):
         raise AracHatasi("Bu klasör/dosya taşınamaz.")
+    if _altinda(h, ayar.DAIMA_KORUNAN) or _iceriyor(h, ayar.DAIMA_KORUNAN + ayar.SIRLAR + ayar.KORUNAN):
+        raise AracHatasi("Ajanın kendi kodu, ayarları, defteri ve yedekleri araçlarla değiştirilemez.")
     kendi = kendi_mi(b, k)
 
     def yap():
@@ -212,8 +264,24 @@ def dosya_tasi(b, kaynak, hedef):
         if kendi:
             olusturdu(b, h)
         return {"tasindi": str(h), "dogrulandi": h.exists() and not k.exists()}
-    if _altinda(k, ayar.kalicilik()):
-        return yazma_denetimi(b, k, "Taşınıyor", yap)
+    kal = ayar.kalicilik()
+    k_kalici = _altinda(k, kal) or _iceriyor(k, kal)
+    h_kalici = _altinda(h, kal) or _iceriyor(h, kal)
+
+    def _kalici_onayla(p, eylem, islem):
+        if _altinda(p, kal):
+            return yazma_denetimi(b, p, eylem, islem)
+        r = b.izin.kritik("kalici", f"{eylem}: {p}", "Bu klasör oturum açılışında ya da her komut/git işleminde çalışan bir "
+                          "ayar içeriyor. Değişiklik kalıcı davranış değişikliği demek.",
+                          {"yol": str(p), "eylem": eylem}, islem)
+        return r.get("sonuc") or r
+
+    if k_kalici and h_kalici:
+        return _kalici_onayla(k, "Taşınıyor (kaynak)", lambda: _kalici_onayla(h, "Taşınıyor (hedef)", yap))
+    if k_kalici:
+        return _kalici_onayla(k, "Taşınıyor", yap)
+    if h_kalici:
+        return _kalici_onayla(h, "Taşınıyor", yap)
     return yazma_denetimi(b, h, "Taşınıyor", yap)
 
 
@@ -230,8 +298,8 @@ def dosya_sil(b, yol):
             raise AracHatasi("Çöp'e taşınamadı: " + (r.stderr or r.stdout)[:200])
         return {"cope_tasindi": str(p), "dogrulandi": not p.exists()}
 
-    if _altinda(p, ayar.DAIMA_KORUNAN):
-        raise AracHatasi("Ajanın kendi dosyaları silinemez.")
+    if _altinda(p, ayar.DAIMA_KORUNAN) or _iceriyor(p, ayar.DAIMA_KORUNAN + ayar.SIRLAR + ayar.KORUNAN):
+        raise AracHatasi("Ajanın kendi dosyaları veya korunan klasörler silinemez.")
     if kendi_mi(b, p):
         return cop()
     boyut = sum(f.stat().st_size for f in p.rglob("*") if f.is_file()) if p.is_dir() else p.stat().st_size

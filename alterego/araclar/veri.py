@@ -27,6 +27,13 @@ def python_calistir(b, kod, zaman_asimi=120):
 def _calistir(b, kod, zaman_asimi):
     cikti = ayar.EV / "ciktilar"
     cikti.mkdir(parents=True, exist_ok=True)
+    once = {}
+    for p in cikti.glob("*.png"):
+        try:
+            if p.is_file():
+                once[p] = p.stat().st_mtime_ns
+        except OSError:
+            pass
     with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False, dir=ayar.EV / "ciktilar") as f:
         f.write(ON + "\n" + kod)
         yol = f.name
@@ -35,7 +42,16 @@ def _calistir(b, kod, zaman_asimi):
                        str(b.dizin), max(5, min(int(zaman_asimi or 120), 900)), b.iptal)
     finally:
         Path(yol).unlink(missing_ok=True)
-    yeni = sorted(str(p) for p in cikti.glob("*.png") if p.stat().st_mtime > __import__("time").time() - 300)
+    yeni = []
+    for p in cikti.glob("*.png"):
+        try:
+            if p.is_file():
+                mt = p.stat().st_mtime_ns
+                if p not in once or mt > once[p]:
+                    yeni.append((mt, str(p)))
+        except OSError:
+            pass
+    yeni.sort()
     if yeni:
-        r["yeni_dosyalar"] = yeni[-5:]
+        r["yeni_dosyalar"] = [ad for _, ad in yeni[-5:]]
     return r

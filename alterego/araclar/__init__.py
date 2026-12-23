@@ -76,7 +76,7 @@ def arac(grup, aciklama, yazar=False, **params):
 
 def sec(istek: str, onceki=()):
     """İstek metnine göre grupları seç."""
-    t = unicodedata.normalize("NFC", istek)
+    t = unicodedata.normalize("NFC", istek).replace("i\u0307", "i")
     gruplar = {"cekirdek", *onceki}
     for g, desen in IPUCLARI.items():
         if re.search(desen, t, re.IGNORECASE):
