@@ -70,7 +70,7 @@ def _tablo_ayristir(icerik):
     if isinstance(v, dict) and "sayfalar" in v:
         return {s.get("ad", f"Sayfa{i+1}"): s["satirlar"] for i, s in enumerate(v["sayfalar"])}
     if isinstance(v, list) and v and isinstance(v[0], dict):
-        bas = list(v[0])
+        bas = list(dict.fromkeys(k for satir in v for k in satir))
         return {"Sayfa1": [bas] + [[r.get(k) for k in bas] for r in v]}
     if isinstance(v, list):
         return {"Sayfa1": v}
@@ -85,7 +85,7 @@ def _xlsx(p, icerik):
     for ad, satirlar in _tablo_ayristir(icerik).items():
         ws = wb.create_sheet(str(ad)[:31])
         for r in satirlar:
-            ws.append([(float(x) if isinstance(x, str) and re.fullmatch(r"-?\d+(\.\d+)?", x) else x) for x in r])
+            ws.append([(float(x) if isinstance(x, str) and re.fullmatch(r"-?(?:0|[1-9]\d*)(?:\.\d+)?", x) else x) for x in r])
         for c in ws[1]:
             c.font = Font(bold=True)
         for col in ws.columns:

@@ -24,7 +24,7 @@ def _norm(u):
     try:
         p = urllib.parse.urlsplit(u)
         q = "&".join(x for x in p.query.split("&") if x and not x.lower().startswith(("utm_", "fbclid", "gclid", "ref=")))
-        return (p.netloc.lower().removeprefix("www.") + p.path.rstrip("/") + ("?" + q if q else "")).lower()
+        return p.netloc.lower().removeprefix("www.") + p.path.rstrip("/") + ("?" + q if q else "")
     except Exception:
         return u
 
