@@ -279,6 +279,20 @@ def _fd_ayir(akim, fd, mod, hedef):
     return os.fdopen(kopya, mod, encoding="utf-8", closefd=True)
 
 
+def bosta_bekcisi(aralik=60):
+    """Bulut modeli seçiliyken yedek için açılmış Qwen4'ü boşta kapatır."""
+    def dongu():
+        from . import model
+        while True:
+            time.sleep(aralik)
+            try:
+                if model.bosta_kapat():
+                    izleme.olay("yedek_kapandi")
+            except (Exception, SystemExit):
+                pass  # işaret yerinde kalır, sonraki turda yeniden denenir
+    threading.Thread(target=dongu, daemon=True, name="bosta").start()
+
+
 def baslat():
     # Alt süreçler (Freefall, screencapture) protokol borularını miras almasın: fd 0 /dev/null, fd 1 stderr.
     sys.stdout.flush()
@@ -293,6 +307,7 @@ def baslat():
     izleme.kur("arayuz")
     izleme.olay("surec", asama="basladi", pid=os.getpid())
     k = Kopru(cikis)
+    bosta_bekcisi()
     try:
         for satir in giris:
             if len(satir) > _MAX_SATIR:

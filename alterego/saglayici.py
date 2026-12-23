@@ -183,6 +183,8 @@ class LLMHatasi(Exception):
         self.kod = kod
 
 
+# Bu hatalarda Qwen4 devralır. Anahtar, istek ve model adı hataları kullanıcının düzeltmesi gereken hatalardır.
+YEDEK_NEDENI = {"ag": "sunucusuna ulaşılamadı", "akis": "bağlantısı koptu", "kredi": "kredisi bitti", "sinir": "çok yoğundu", "sunucu": "yanıt vermedi"}
 BAGLAM_ASIMI = re.compile(r"context.{0,40}(length|window|limit|exceed)|too (long|many tokens)|maximum.{0,30}tokens|exceeds?.{0,40}context", re.I)
 KREDI = re.compile(r"credit|balance|quota|key limit|spend|billing", re.I)
 

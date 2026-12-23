@@ -88,7 +88,7 @@ if [ "$KOMUT" = kur ]; then
 import plistlib, sys
 kok, app, la = sys.argv[1:4]
 plistler = {
-    "tr.alterego.model": [f"{kok}/bin/alterego", "model", "baslat"],
+    "tr.alterego.model": [f"{kok}/bin/alterego", "model", "acilis"],
     "tr.alterego.izleme": [f"{kok}/bin/alterego", "izleme", "baslat"],
     "tr.alterego.ui": ["/usr/bin/open", "-g", "-a", app, "--args", "--arkaplan"],
 }

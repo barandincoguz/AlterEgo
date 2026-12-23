@@ -8,9 +8,13 @@ from alterego import saglayici as S
 
 
 @pytest.fixture(autouse=True)
-def temiz_alan(monkeypatch):
-    """Her test boş ayarla ve bellekteki sahte Anahtar Zinciri ile başlar."""
+def temiz_alan(monkeypatch, tmp_path):
+    """Her test boş ayarla ve bellekteki sahte Anahtar Zinciri ile başlar. Gerçek Qwen4 başlatılamaz, durdurulamaz."""
     import keyring
+    from alterego import model
+    monkeypatch.setattr(model, "ST", tmp_path / "model-durumu")
+    for ad in ("baslat", "durdur", "yapilandir", "denetle"):
+        monkeypatch.setattr(model, ad, lambda *a, _ad=ad, **k: pytest.fail(f"test gerçek modele dokundu: model.{_ad}"))
     kasa = {}
     monkeypatch.setattr(keyring, "get_password", lambda s, u: kasa.get((s, u)))
     monkeypatch.setattr(keyring, "set_password", lambda s, u, p: kasa.__setitem__((s, u), p))
@@ -151,7 +155,7 @@ def sahte(monkeypatch):
 def _hata(m, **k):
     from alterego.llm import LLMHatasi
     with pytest.raises(LLMHatasi) as e:
-        m.sohbet(SORU, **k)
+        m.sohbet(SORU, yedek=False, **k)
     assert ANAHTAR not in str(e.value)
     return e.value
 
@@ -487,3 +491,175 @@ def test_json_sor_bulutta_maskeler(sahte):
     m.maske = Maske()
     assert m.json_sor("s", "api_key: abcd1234efgh5678ijkl") == {"karar": "abcd1234efgh5678ijkl"}
     assert "abcd1234efgh5678ijkl" not in json.dumps(srv.istekler)
+
+
+# ---------- yedek: Qwen4 ----------
+@pytest.fixture
+def yedekli(ajan, monkeypatch, tmp_path):
+    """yedekli(yerel senaryolar, bulut senaryoları…) → (bulut, yerel, Ajan). Gerçek model hiç başlatılmaz."""
+    from alterego import model
+    acik = []
+    monkeypatch.setattr(model, "baslat", lambda: "Model hazır.")
+    monkeypatch.setattr(model, "ayakta", lambda: True)
+
+    def kur(yerel, *bulut, **k):
+        y = Sahte(*yerel)
+        acik.append(y)
+        srv, a = ajan(*bulut, **k)
+        a.llm.base = y.adres
+        monkeypatch.setattr(ayar, "OMLX", y.adres)
+        return srv, y, a
+    yield kur
+    for x in acik:
+        x.kapat()
+
+
+KREDISIZ = dict(durum=402, govde='{"error": {"message": "Insufficient credits"}}')
+
+
+def test_kredi_bitince_qwen_tamamlar(yedekli):
+    srv, y, a = yedekli([metin("Ankara.")], KREDISIZ)
+    r = a.calistir("türkiye'nin başkenti neresi")
+    assert r["durum"] == "yanit"
+    assert r["yanit"] == "Ankara.\nⓘ OpenRouter kredisi bitti, bu yanıtı Qwen4 hazırladı."
+    assert y.istekler[0]["model"].startswith(ayar.MODEL)
+
+
+@pytest.mark.parametrize("senaryo,neden", [
+    (dict(durum=429), "OpenRouter çok yoğundu"), (dict(durum=503), "OpenRouter yanıt vermedi"),
+    (dict(olaylar=[parca({"content": "yarım"})]), "OpenRouter bağlantısı koptu")])
+def test_yedek_nedenleri(yedekli, senaryo, neden):
+    srv, y, a = yedekli([metin("tamam")], senaryo)
+    assert f"ⓘ {neden}, bu yanıtı Qwen4 hazırladı." in a.calistir("merhaba")["yanit"]
+
+
+def test_kopan_akista_arac_bir_kez_calisir_taslak_silinir(yedekli, monkeypatch):
+    calisan = []
+    monkeypatch.setattr(A.KAYIT["dosya_yaz"], "fn", lambda b, **k: calisan.append(k) or {"dogrulandi": True})
+    yarim = dict(olaylar=[parca({"content": "yarım metin"}), parca({"tool_calls": [{"index": 0, "id": "c", "function": {
+        "name": "dosya_yaz", "arguments": '{"yol": "a.txt", "icerik": "x"}'}}]})])
+    srv, y, a = yedekli([cagri("dosya_yaz", {"yol": "a.txt", "icerik": "x"}), metin("Yazıldı.")], yarim)
+    taslaklar = []
+    a.ui.taslak = lambda gorev, adim, m: taslaklar.append((adim, m))
+    r = a.calistir("a.txt yaz")
+    assert len(calisan) == 1 and "Yazıldı." in r["yanit"] and "yarım metin" not in r["yanit"]
+    son_adim = taslaklar[-1][0]
+    assert "yarım" not in "".join(m for adim, m in taslaklar if adim == son_adim)
+    assert taslaklar[1][0] != taslaklar[0][0]  # adım değişince arayüz yarım taslağı siler
+
+
+def test_anahtar_ve_istek_hatasinda_yedek_yok(yedekli):
+    for durum in (401, 400, 404):
+        srv, y, a = yedekli([metin("x")], dict(durum=durum))
+        r = a.calistir("merhaba")
+        assert r["durum"] == "hata" and y.istekler == [] and "Qwen4" not in r["yanit"]
+
+
+def test_yedek_kapaliysa_hata(yedekli):
+    srv, y, a = yedekli([metin("x")], KREDISIZ, yedek=False)
+    r = a.calistir("merhaba")
+    assert r["durum"] == "hata" and "kredin bitti" in r["yanit"] and y.istekler == []
+
+
+def test_qwen_de_acilamazsa_iki_neden(yedekli, monkeypatch):
+    from alterego import model
+    srv, y, a = yedekli([metin("x")], KREDISIZ)
+
+    def olmaz():
+        raise SystemExit("oMLX açılamadı")
+    monkeypatch.setattr(model, "ayakta", lambda: False)
+    monkeypatch.setattr(model, "baslat", olmaz)
+    r = a.calistir("merhaba")
+    assert r["durum"] == "hata" and "kredin bitti" in r["yanit"] and "Qwen4 de açılamadı: oMLX açılamadı" in r["yanit"]
+
+
+def test_yedek_gorev_boyunca_surer_ve_istek_temizlenir(yedekli):
+    """Buluttan kalan düşünme ve imza alanları oMLX'e gitmez; görev ortasında buluta geri dönülmez."""
+    for i in (1, 2):
+        (IS / f"parca{i}.txt").write_text(f"içerik {i}")
+    srv, y, a = yedekli([cagri("dosya_oku", {"yol": "parca2.txt"}, "c9"), metin("bitti")],
+                        cagri("dosya_oku", {"yol": "parca1.txt"}, once=[parca({"reasoning_content": "d"})], extra_content={"g": 1}), KREDISIZ,
+                        saglayici="deepseek")
+    r = a.calistir("parca1 ve parca2'yi oku")
+    assert len(srv.istekler) == 2 and len(y.istekler) == 2 and "DeepSeek kredisi bitti" in r["yanit"]
+    g = json.dumps(y.istekler, ensure_ascii=False)
+    assert "reasoning" not in g and "extra_content" not in g and "provider" not in g
+    assert "içerik 1" in g  # bulutta yapılan adım yedeğe aktarılır, yinelenmez
+    a.calistir("yeniden")
+    assert len(srv.istekler) == 3  # yeni görev yine önce bulutu dener
+
+
+def test_yedek_acilirken_iptal(yedekli, monkeypatch):
+    from alterego import model
+    srv, y, a = yedekli([metin("x")], KREDISIZ)
+    monkeypatch.setattr(model, "ayakta", lambda: False)
+    monkeypatch.setattr(model, "baslat", lambda: time.sleep(3))
+    olay = threading.Event()
+    threading.Timer(.3, olay.set).start()
+    t = time.time()
+    assert a.calistir("merhaba", olay)["durum"] == "iptal" and time.time() - t < 2
+
+
+def test_yan_soru_yedek_icin_model_acmaz(yedekli, monkeypatch):
+    from alterego import model
+    from alterego.llm import LLMHatasi
+    srv, y, a = yedekli([metin("{}")], KREDISIZ)
+    monkeypatch.setattr(model, "hazirla", lambda *k, **kk: pytest.fail("model açıldı"))
+    with pytest.raises(LLMHatasi):
+        a.llm.json_sor("s", "x")
+
+
+@pytest.fixture
+def yerel_model(monkeypatch, tmp_path):
+    from alterego import model
+    durum = {"acik": True, "olay": []}
+    monkeypatch.setattr(model, "ST", tmp_path)
+    monkeypatch.setattr(model, "ayakta", lambda: durum["acik"])
+    monkeypatch.setattr(model, "baslat", lambda: durum.update(acik=True) or durum["olay"].append("baslat") or "Model hazır.")
+    monkeypatch.setattr(model, "durdur", lambda: durum.update(acik=False) or durum["olay"].append("durdur"))
+    monkeypatch.setattr(S, "secim", lambda: _ds())
+    return model, durum
+
+
+def test_acilista_bulutta_baslamaz(yerel_model, monkeypatch):
+    model, d = yerel_model
+    model.acilista()
+    assert d["olay"] == []
+    monkeypatch.setattr(S, "secim", S.yerel_secim)
+    model.acilista()
+    assert d["olay"] == ["baslat"]
+
+
+def test_bosta_kapat(yerel_model, monkeypatch):
+    model, d = yerel_model
+    d["acik"] = False
+    model.hazirla()
+    assert d["olay"] == ["baslat"] and not model.bosta_kapat()
+    os.utime(model.ST / "yedek", (time.time() - 700,) * 2)
+    model.kullanildi()
+    assert not model.bosta_kapat()  # az önce kullanıldı
+    os.utime(model.ST / "yedek", (time.time() - 700,) * 2)
+    assert model.bosta_kapat() and d["olay"] == ["baslat", "durdur"] and not model.bosta_kapat()
+
+
+def test_bosta_kapat_kullanicinin_modeline_dokunmaz(yerel_model, monkeypatch):
+    model, d = yerel_model
+    model.hazirla()  # zaten açıktı: onu biz açmadık
+    assert not (model.ST / "yedek").exists() and not model.bosta_kapat(0)
+    model.bosta_birak()  # buluta geçildi: artık boşta kapanabilir
+    monkeypatch.setattr(S, "secim", S.yerel_secim)  # sonra Qwen4'e dönüldü
+    assert not model.bosta_kapat(0) and d["olay"] == [] and not (model.ST / "yedek").exists()
+
+
+def test_bosta_bekcisi_surekli_bakar_hatada_durmaz(monkeypatch):
+    from alterego import model, stdio
+    sayi, son = [], threading.Event()
+
+    def kapat():
+        sayi.append(1)
+        if len(sayi) == 3:
+            son.set()
+        raise SystemExit("olmadı")
+    monkeypatch.setattr(model, "bosta_kapat", kapat)
+    stdio.bosta_bekcisi(.01)
+    assert son.wait(2)

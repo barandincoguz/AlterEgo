@@ -1,9 +1,9 @@
-"""Yerel model sunucusu (oMLX): ajan model baslat | durdur | durum.
+"""Yerel model sunucusu (oMLX): alterego model baslat | durdur | durum.
 
 Sunucu sandbox-exec içinde çalışır: ağa yalnız 127.0.0.1 üzerinden çıkabilir, HF çevrimdışıdır,
 anahtarsız istek reddedilir. Her başlatmada ayarlar yeniden yazılır (sunucu yönetici anahtarları rastgele).
 """
-import contextlib, fcntl, hashlib, json, os, secrets, signal, socket, subprocess, time
+import contextlib, fcntl, hashlib, json, os, secrets, signal, socket, subprocess, threading, time
 from pathlib import Path
 from . import ayar
 
@@ -197,3 +197,76 @@ def durdur():
 def durum():
     pid = calisiyor()
     return f"Model çalışıyor (PID {pid}, {_komut(pid)})." if pid else "Model kapalı."
+
+
+# ---------- bulut modeli seçiliyken: gerektiğinde aç, boşta kapat (yaklaşık 22 GB) ----------
+def _yedek():
+    """Bu dosya varsa model yalnız yedek olarak açıktır; değişiklik zamanı son kullanımdır."""
+    return ST / "yedek"
+
+
+def ayakta():
+    import httpx
+    try:
+        return httpx.get(ayar.OMLX + "/models", headers={"Authorization": "Bearer " + ayar.anahtar()}, timeout=2, trust_env=False).status_code == 200
+    except (httpx.HTTPError, OSError):
+        return False
+
+
+def bosta_birak():
+    ST.mkdir(parents=True, exist_ok=True, mode=0o700)
+    _yedek().touch()
+
+
+def kullanildi():
+    with contextlib.suppress(FileNotFoundError):
+        os.utime(_yedek())
+
+
+def hazirla(olay=None, bildir=None, sure=130):
+    """Model yanıt verene kadar bekler, kapalıysa başlatır. `olay` kurulursa hemen döner. Açılamazsa RuntimeError."""
+    if ayakta():
+        return kullanildi()
+    if bildir:
+        bildir()
+    bosta_birak()
+    sonuc = []
+
+    def ac():
+        try:
+            baslat()
+        except BaseException as e:  # baslat() nedeni SystemExit ile bildirir
+            sonuc.append(str(e) or type(e).__name__)
+    threading.Thread(target=ac, daemon=True).start()
+    son = time.monotonic() + sure
+    while time.monotonic() < son and not (olay and olay.is_set()):
+        if sonuc:
+            raise RuntimeError(sonuc[0])
+        if ayakta():
+            return kullanildi()
+        time.sleep(.2)
+    if not (olay and olay.is_set()):
+        raise RuntimeError("Model zamanında hazır olmadı")
+
+
+def bosta_kapat(sure=600):
+    """Yalnız yedek için açık kalmış modeli kapatır; kullanıcının kendi seçtiği Qwen4'e dokunmaz."""
+    from . import saglayici
+    try:
+        son = _yedek().stat().st_mtime
+    except FileNotFoundError:
+        return False
+    if not saglayici.secim().bulut:
+        _yedek().unlink(missing_ok=True)
+        return False
+    if time.time() - son < sure:
+        return False
+    durdur()
+    _yedek().unlink(missing_ok=True)
+    return True
+
+
+def acilista():
+    from . import saglayici
+    s = saglayici.secim()
+    return f"{s.baslik} seçili; Qwen4 gerekince açılır." if s.bulut else baslat()

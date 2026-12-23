@@ -321,7 +321,7 @@ def main():
         return durum()
     if a.istek[:1] == ["model"]:
         from . import model
-        islem = {"baslat": model.baslat, "durdur": model.durdur, "durum": model.durum}.get(" ".join(a.istek[1:]))
+        islem = {"baslat": model.baslat, "durdur": model.durdur, "durum": model.durum, "acilis": model.acilista}.get(" ".join(a.istek[1:]))
         if not islem:
             p.error("kullanım: alterego model baslat | durdur | durum")
         print(islem())

@@ -111,6 +111,19 @@ class Akis:
         return {"reasoning_content": ""} if s.saglayici == "deepseek" else {}
 
 
+def _yerele_uyarla(mesajlar):
+    """Buluta özgü alanları (düşünme, imza) ayıklar; sistem mesajına devri yazar."""
+    out = []
+    for m in mesajlar:
+        m = {k: v for k, v in m.items() if k in ("role", "content", "tool_calls", "tool_call_id")}
+        if m.get("tool_calls"):
+            m["tool_calls"] = [{k: c[k] for k in ("id", "type", "function")} for c in m["tool_calls"]]
+        out.append(m)
+    if out and out[0]["role"] == "system":
+        out[0]["content"] += "\nBağlantı sorunu nedeniyle bu görevi artık bu Mac'teki Qwen4 olarak sen sürdürüyorsun. Yapılmış adımları tekrarlama."
+    return out
+
+
 class LLM:
     def __init__(self, base=None):
         self.base = ayar.yerel_url(base or ayar.OMLX)
@@ -118,14 +131,16 @@ class LLM:
         self.secim = saglayici.yerel_secim() if base else saglayici.secim()
         self.maske = Maske() if self.secim.disari else None
         self.son_kullanim = {}
+        self.yedek_nedeni = ""  # doluysa bu görevi Qwen4 sürdürüyor
+        self.yedek_olayi = None  # (olay adı, hata kodu): ajan arayüzü ve izi bilgilendirir
 
     def gorev_basla(self):
         """Seçimi görev boyunca sabitler; sır tablosu görevler arasında taşınmaz."""
-        self.secim = saglayici.secim()
+        self.secim, self.yedek_nedeni = saglayici.secim(), ""
         self.maske = Maske() if self.secim.disari else None
         return self.secim
 
-    def sohbet(self, mesajlar, araclar=None, profil="genel", max_tokens=4096, akis=None, sicaklik=None, iptal=None, hassas=False):
+    def sohbet(self, mesajlar, araclar=None, profil="genel", max_tokens=4096, akis=None, sicaklik=None, iptal=None, hassas=False, yedek=True):
         """Bir model çağrısı. Dönüş: dict(icerik, cagrilar=[{id,ad,arguman(str),ek}], kullanim, bitis, dusunce).
         `dusunce` ve çağrılardaki `ek` gösterilmez; bazı sağlayıcılar sonraki istekte aynen geri ister.
         `akis(parca)` görünür metin parçalarını alır. `iptal` (threading.Event) kurulunca akış hemen kapatılır;
@@ -133,14 +148,41 @@ class LLM:
         olay = iptal or self.iptal
         if olay.is_set():
             raise Iptal()
+        gerisi = (araclar, profil, max_tokens, akis, sicaklik, hassas)
+        try:
+            return self._cagir(olay, mesajlar, *gerisi)
+        except LLMHatasi as e:
+            if not (yedek and self.secim.bulut and self.secim.yedek and e.kod in saglayici.YEDEK_NEDENI):
+                raise
+            self._yedege_gec(e, olay)
+        # Araçlar yalnız eksiksiz yanıttan sonra çalışır: yarım kalan çağrıdan hiçbir eylem yapılmadı, yeniden sormak güvenli.
+        return self._cagir(olay, mesajlar, *gerisi)
+
+    def _cagir(self, olay, mesajlar, araclar, profil, *gerisi):
+        if self.yedek_nedeni:
+            mesajlar = _yerele_uyarla(mesajlar)
         with izleme.span(f"chat {profil}", tur="istemci", **izleme.chat_alani(profil)) as s:
-            y = asyncio.run(self._istek(olay, mesajlar, araclar, profil, max_tokens, akis, sicaklik, hassas))
+            y = asyncio.run(self._istek(olay, mesajlar, araclar, profil, *gerisi))
             izleme.model_niteligi(s, y["kullanim"], y["bitis"])
             return y
+
+    def _yedege_gec(self, e, olay):
+        from . import model
+        bildir = self.yedek_olayi or (lambda *a: None)
+        try:
+            model.hazirla(olay, lambda: bildir("yedek_aciliyor", e.kod))
+        except RuntimeError as neden:
+            raise LLMHatasi(f"{e} Yedek Qwen4 de açılamadı: {neden}", "yedek") from e
+        if olay.is_set():
+            raise Iptal() from None
+        self.yedek_nedeni = f"{self.secim.baslik} {saglayici.YEDEK_NEDENI[e.kod]}"
+        self.secim = saglayici.yerel_secim()
+        bildir("yedek", e.kod)
 
     async def _istek(self, olay, *args):
         # Başlık beklerken de akışı okurken de aynı döngüde iptal et. Başka iş parçacığından
         # soketi kapatmak macOS'ta bekleyen recv çağrısını her zaman uyandırmıyor.
+        from . import model
         gorev = asyncio.current_task()
 
         async def bekci():
@@ -154,7 +196,11 @@ class LLM:
                 return await self._bulut(self.secim, olay, *args)
             async with httpx.AsyncClient(base_url=self.base, timeout=httpx.Timeout(600, connect=5), trust_env=False,
                                          headers={"Authorization": "Bearer " + ayar.anahtar()}) as istemci:
-                return await self._akis(istemci, olay, *args)
+                model.kullanildi()
+                try:
+                    return await self._akis(istemci, olay, *args)
+                finally:
+                    model.kullanildi()
         except asyncio.CancelledError:
             raise Iptal() from None
         finally:
@@ -311,7 +357,7 @@ class LLM:
     def json_sor(self, sistem, soru, profil="hizli", max_tokens=400):
         """Kısa, yapılandırılmış yan sorular (çelişki kontrolü, iş akışı özeti...)."""
         y = self.sohbet([{"role": "system", "content": sistem}, {"role": "user", "content": soru}],
-                        profil=profil, max_tokens=max_tokens, sicaklik=0, hassas=True)
+                        profil=profil, max_tokens=max_tokens, sicaklik=0, hassas=True, yedek=False)  # yan soru için 22 GB'lık model açılmaz
         izleme.model_olayi("yan", profil, y["kullanim"], sure=y["kullanim"].get("sure"))
         t = y["icerik"]
         a, b = t.find("{"), t.rfind("}")

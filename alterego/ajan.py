@@ -211,6 +211,8 @@ class Ajan:
         self.llm.iptal.clear()
         basla = getattr(self.llm, "gorev_basla", None)
         secim = basla() if basla else None
+        if basla:
+            self.llm.yedek_olayi = lambda olay, kod: self._iz(olay, "uyari", kod=kod)
         self._maske = getattr(self.llm, "maske", None)
         ek = dict(self.ek, istek=istek, harici_okundu=False)
         self.izin.iz = self._iz
@@ -219,7 +221,6 @@ class Ajan:
         profil = profil_sec(istek)
         self._iz("istek", uzunluk=len(istek), profil=profil, gruplar=sorted(b.gruplar))
         bulut = secim is not None and secim.bulut
-        self._esik = esik(secim)
         sistem = SISTEM if not bulut else SISTEM.replace("kişisel yerel asistansın", "kişisel asistansın", 1) + _bulut_notu(secim, self._maske)
         mesajlar = [{"role": "system", "content": sistem}] + self._gecmis_turlari(bulut) + [
             {"role": "user", "content": self._baglam_metni(istek) + istek}]
@@ -292,7 +293,8 @@ class Ajan:
                 self.ui.dusunuyor(profil)
                 try:
                     parca = getattr(self.ui, "taslak", None)
-                    akis = (lambda x: parca(self._kimlik, adim, cjk_temizle_istege_gore(istek, x)) if not iptal.is_set() else None) if parca else None
+                    # Yedeğe geçince adım numarası değişir: arayüz yarım kalan taslağı siler.
+                    akis = (lambda x: parca(self._kimlik, adim + (1000 if getattr(self.llm, "yedek_nedeni", "") else 0), cjk_temizle_istege_gore(istek, x)) if not iptal.is_set() else None) if parca else None
                     y = self.llm.sohbet(mesajlar, semalar, profil, iptal=iptal, hassas=hassas, **({"akis": akis} if akis else {}))
                 except LLMHatasi as e:
                     if e.kod != "baglam":
@@ -416,6 +418,8 @@ class Ajan:
             yanit = self._maske.ac(yanit)
         self.ui.akis(yanit)
         dipnot = self._dipnot(eylemler, yanit)
+        if getattr(self.llm, "yedek_nedeni", "") and bitis != "iptal":
+            dipnot = "\n".join(filter(None, [dipnot, f"ⓘ {self.llm.yedek_nedeni}, bu yanıtı Qwen4 hazırladı."]))
         if dipnot:
             self.ui.akis("\n" + dipnot)
             yanit = yanit + "\n" + dipnot
@@ -579,7 +583,7 @@ class Ajan:
         """Bağlam 32K'ya yaklaşınca eski araç çıktılarını, eski yanıtları ve uzun araç argümanlarını kısalt (son 3 araç
         çıktısı korunur). `zorla`: sunucu bağlamı reddettiyse son çıktılar dahil sert kısaltma."""
         tahmin = getattr(self, "_son_prompt", 0) + sum(len(m.get("content") or "") for m in mesajlar[-4:]) // 3
-        if tahmin < getattr(self, "_esik", OZET_ESIK) and not zorla:
+        if tahmin < esik(getattr(self.llm, "secim", None)) and not zorla:  # yedeğe geçilince eşik de düşer
             return
         araclar = [m for m in mesajlar if m["role"] == "tool"]
         for m in (araclar if zorla else araclar[:-3]):
