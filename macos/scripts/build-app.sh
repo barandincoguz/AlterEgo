@@ -28,7 +28,7 @@ plutil -lint "$APP_BUNDLE/Contents/Info.plist" >/dev/null
 SIGN_ID="$("$SCRIPT_DIR/imza.sh")"
 KC="$HOME/Library/Keychains/alterego-imza.keychain-db"
 listele() { security list-keychains -d user | sed -e 's/^[[:space:]]*"//' -e 's/"$//' | grep -v '/alterego-imza\.keychain-db$' || true; }
-ayarla() { set --; while IFS= read -r k; do [ -z "$k" ] || set -- "$@" "$k"; done; security list-keychains -d user -s "$@"; }
+ayarla() { set --; while IFS= read -r k; do [ -z "$k" ] || set -- "$@" "$k"; done; if [ "$#" -gt 0 ]; then security list-keychains -d user -s "$@"; fi; }
 ESKI="$(listele)"
 trap 'printf "%s\n" "$ESKI" | ayarla' EXIT
 printf '%s\n%s\n' "$ESKI" "$KC" | ayarla

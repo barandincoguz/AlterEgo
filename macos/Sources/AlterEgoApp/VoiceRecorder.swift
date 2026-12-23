@@ -28,7 +28,7 @@ final class VoiceRecorder {
     private nonisolated static let rate = 16000
     private static let minSeconds = 0.4
 
-    private let engine = AVAudioEngine()
+    private var engine: AVAudioEngine?
     private let box = PCMBox()
     private var running = false
 
@@ -43,11 +43,14 @@ final class VoiceRecorder {
         default:
             throw VoiceError.permissionDenied
         }
+        let engine = AVAudioEngine()
         let input = engine.inputNode
         let inFormat = input.outputFormat(forBus: 0)
         guard inFormat.sampleRate > 0,
+              inFormat.channelCount > 0,
               let outFormat = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: Double(Self.rate), channels: 1, interleaved: true),
               let converter = AVAudioConverter(from: inFormat, to: outFormat) else {
+            engine.stop()
             throw VoiceError.engineFailure
         }
         _ = box.take()
@@ -57,8 +60,10 @@ final class VoiceRecorder {
             try engine.start()
         } catch {
             input.removeTap(onBus: 0)
+            engine.stop()
             throw VoiceError.engineFailure
         }
+        self.engine = engine
         running = true
         VoiceMeter.shared.isRecording = true
     }
@@ -90,8 +95,11 @@ final class VoiceRecorder {
     func stop() -> URL? {
         guard running else { return nil }
         running = false
-        engine.inputNode.removeTap(onBus: 0)
-        engine.stop()
+        if let engine {
+            engine.inputNode.removeTap(onBus: 0)
+            engine.stop()
+            self.engine = nil
+        }
         VoiceMeter.shared.isRecording = false
         VoiceMeter.shared.levels = Array(repeating: 0, count: VoiceMeter.shared.levels.count)
         let pcm = box.take()

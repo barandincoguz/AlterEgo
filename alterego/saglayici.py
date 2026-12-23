@@ -389,8 +389,10 @@ def tani(s, anahtar=None):
             except LLMHatasi as e:
                 if e.kod == "ag":
                     raise
-                if e.kod in ("anahtar", "izin", "kredi", "kota", "sinir") and not bulunan:  # yol doğru, liste verilmedi: asıl neden budur
-                    bulunan, neden = replace(d, kimlik="bearer"), e
+                if e.kod in ("anahtar", "izin", "kredi", "kota", "sinir") and (
+                    not bulunan or (neden and neden.kod == "anahtar" and e.kod in ("izin", "kredi", "kota", "sinir"))
+                ):  # yol doğru, liste verilmedi: asıl neden budur
+                    bulunan, neden = d, e
                 neden = neden or e
                 if e.kod != "anahtar":
                     break

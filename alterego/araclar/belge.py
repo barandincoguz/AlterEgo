@@ -69,7 +69,10 @@ def _tablo_ayristir(icerik):
         ayrac = max(",;\t", key=ilk.count)
         return {"Sayfa1": list(csv.reader(io.StringIO(icerik), delimiter=ayrac))}
     if isinstance(v, dict) and "sayfalar" in v:
-        return {s.get("ad", f"Sayfa{i+1}"): _satirlar(s["satirlar"]) for i, s in enumerate(v["sayfalar"])}
+        sayfalar = {s.get("ad", f"Sayfa{i+1}"): _satirlar(s["satirlar"]) for i, s in enumerate(v["sayfalar"])}
+        if not sayfalar:
+            raise AracHatasi("Excel içeriğinde en az bir sayfa olmalı.")
+        return sayfalar
     if isinstance(v, list):
         return {"Sayfa1": _satirlar(v)}
     raise AracHatasi("Excel içeriği: CSV metni, satır listesi, nesne listesi ya da {\"sayfalar\":[{\"ad\",\"satirlar\"}]} olmalı.")
@@ -77,9 +80,9 @@ def _tablo_ayristir(icerik):
 
 def _satirlar(v):
     """Satır listesi ya da nesne listesi. Nesnelerde sütunlar bütün satırlardan toplanır: sonradan gelen alan kaybolmaz."""
-    if v and all(isinstance(r, dict) for r in v):
-        bas = list(dict.fromkeys(k for r in v for k in r))
-        v = [bas] + [[r.get(k) for k in bas] for r in v]
+    if v and isinstance(v[0], dict):
+        bas = list(dict.fromkeys(k for r in v if isinstance(r, dict) for k in r))
+        v = [bas] + [[r.get(k) for k in bas] if isinstance(r, dict) else r for r in v]
     return [list(r) if isinstance(r, (list, tuple)) else [r] for r in v]
 
 
@@ -181,26 +184,60 @@ def _pptx(p, md):
 
 def _html(md):
     import html
-    out, liste = [], False
-    for s in md.splitlines():
-        m = re.match(r"^(#{1,4})\s+(.*)", s)
-        e = html.escape(s)
-        e = re.sub(r"\*\*([^*]+)\*\*", r"<b>\1</b>", e)
+    def _bicim(metin):
+        return re.sub(r"\*\*([^*]+)\*\*", r"<b>\1</b>", html.escape(metin))
+
+    out, liste = [], None
+    satirlar = md.splitlines()
+    i = 0
+    while i < len(satirlar):
+        s = satirlar[i]
+        if (s.strip().startswith("|") and i + 1 < len(satirlar)
+                and re.fullmatch(r"\|?[\s:|-]+\|?", satirlar[i + 1].strip()) and "-" in satirlar[i + 1]):
+            if liste:
+                out.append(f"</{liste}>")
+                liste = None
+            hucre = lambda x: [c.strip() for c in x.strip().strip("|").split("|")]  # noqa: E731
+            bas = hucre(s)
+            i += 2
+            govde = []
+            while i < len(satirlar) and satirlar[i].strip().startswith("|"):
+                govde.append(hucre(satirlar[i]))
+                i += 1
+            out.append("<table><thead><tr>" + "".join(f"<th>{_bicim(c)}</th>" for c in bas) + "</tr></thead><tbody>")
+            for row in govde:
+                out.append("<tr>" + "".join(f"<td>{_bicim(c)}</td>" for c in row) + "</tr>")
+            out.append("</tbody></table>")
+            continue
         if re.match(r"^\s*[-*•]\s+", s):
-            if not liste:
+            if liste != "ul":
+                if liste:
+                    out.append(f"</{liste}>")
                 out.append("<ul>")
-                liste = True
-            out.append("<li>" + re.sub(r"^\s*[-*•]\s+", "", e) + "</li>")
+                liste = "ul"
+            out.append("<li>" + _bicim(re.sub(r"^\s*[-*•]\s+", "", s)) + "</li>")
+            i += 1
+            continue
+        if re.match(r"^\s*\d+[.)]\s+", s):
+            if liste != "ol":
+                if liste:
+                    out.append(f"</{liste}>")
+                out.append("<ol>")
+                liste = "ol"
+            out.append("<li>" + _bicim(re.sub(r"^\s*\d+[.)]\s+", "", s)) + "</li>")
+            i += 1
             continue
         if liste:
-            out.append("</ul>")
-            liste = False
+            out.append(f"</{liste}>")
+            liste = None
+        m = re.match(r"^(#{1,4})\s+(.*)", s)
         if m:
             out.append(f"<h{len(m.group(1))}>{html.escape(m.group(2))}</h{len(m.group(1))}>")
         elif s.strip():
-            out.append(f"<p>{e}</p>")
+            out.append(f"<p>{_bicim(s)}</p>")
+        i += 1
     if liste:
-        out.append("</ul>")
+        out.append(f"</{liste}>")
     return ("<html><head><meta charset='utf-8'><style>body{font-family:-apple-system,Helvetica;margin:2cm;line-height:1.5}"
             "h1,h2{color:#222}table{border-collapse:collapse}td,th{border:1px solid #999;padding:4px}</style></head><body>"
             + "\n".join(out) + "</body></html>")
@@ -224,25 +261,30 @@ def _pdf(p, md):
       yol=("string", "çıktı dosyası (uzantı türü belirler)"), icerik=("string", "içerik"))
 def belge_olustur(b, yol, icerik):
     p = _yol(b, yol)
+    if p.suffix.lower() not in YAZAN and p.suffix.lower() not in (".md", ".txt", ".html", ".htm"):
+        raise AracHatasi("Desteklenen türler: docx, xlsx, pptx, pdf, md, txt, html")
+    if p.is_symlink():
+        raise AracHatasi("Sembolik bağlantıya belge yazılamaz.")
     return yazma_denetimi(b, p, "Belge yazılıyor", lambda: _olustur(b, p, icerik), tam=True)
+
+
+YAZAN = {".docx": _docx, ".xlsx": _xlsx, ".pptx": _pptx, ".pdf": _pdf}
 
 
 def _olustur(b, p, icerik):
     uz = p.suffix.lower()
+    f = YAZAN.get(uz)
     vardi = p.exists()
     yedek = yedekle(b, p) if vardi else None
     p.parent.mkdir(parents=True, exist_ok=True)
-    f = {".docx": _docx, ".xlsx": _xlsx, ".pptx": _pptx, ".pdf": _pdf}.get(uz)
     if f:
         bilgi = f(p, icerik)
     elif uz in (".md", ".txt"):
         p.write_text(icerik, encoding="utf-8")
         bilgi = {}
-    elif uz in (".html", ".htm"):
+    else:
         p.write_text(_html(icerik), encoding="utf-8")
         bilgi = {}
-    else:
-        raise AracHatasi("Desteklenen türler: docx, xlsx, pptx, pdf, md, txt, html")
     if not vardi:
         olusturdu(b, p)
     return {"dosya": str(p), "boyut": p.stat().st_size, "yedek": yedek, "dogrulandi": p.stat().st_size > 0, **bilgi}

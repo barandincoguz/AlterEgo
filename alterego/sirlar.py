@@ -36,7 +36,11 @@ YER = re.compile(r"⟦SIR-\d+⟧")
 
 # `AD=değer`, `"ad": "değer"`, `| ad | değer |`, `<ad>değer</ad>`
 ALAN = re.compile(r"(?<![\w.-])((?i:pin kodu)\w{0,6}|[^\W\d][\w.-]{0,80})\??[\\\"'`*]*[ \t]*(=>|:=|={1,3}|[:|>])[*\t ]*(\n[ \t]*)?")
-DEGER = re.compile(rf"\\*([\"'`])((?:(?!\\*\1)[^\n⟦⟧]){{4,5000}})|({_D}{{4,5000}})")
+DEGER = re.compile(
+    rf"\\([\"'`])((?:\\{{3}}\1|\\{{2}}|\\(?!\1)|[^\n⟦⟧\\]){{4,5000}})"
+    rf"|([\"'`])((?:\\.|(?!\3)[^\n⟦⟧\\]){{4,5000}})"
+    rf"|({_D}{{4,5000}})"
+)
 _KELIME = re.compile(r"[A-ZÇĞİÖŞÜ]+(?![a-zçğıöşü])|[A-ZÇĞİÖŞÜ]?[a-zçğıöşü]+")
 _PAROLA_ADI = re.compile(rf"(?:{_PAROLA}|pass|pwd|secret)")
 _ANAHTAR_ADI = {"key", "apikey", "accesskey", "secretkey", "token", "auth", "credential", "credentials"}
@@ -102,9 +106,9 @@ class Maske:
             d = DEGER.match(m, a.end()) if kelime else None  # değer yalnız sır adından sonra aranır: uzun metinde süre doğrusal kalır
             if not d:
                 continue
-            i = 2 if d.group(2) else 3
-            v = d.group(i) if i == 2 else d.group(3).rstrip(".)]}>")
-            if len(v) >= 4 and _alan_sirri(a[1], kelime, a[2], a[3], v, i == 2):
+            i = 2 if d.group(2) else 4 if d.group(4) else 5
+            v = d.group(i) if i in (2, 4) else d.group(5).rstrip(".)]}>")
+            if len(v) >= 4 and _alan_sirri(a[1], kelime, a[2], a[3], v, i in (2, 4)):
                 out += [m[son:d.start(i)], self._tut(v, _guclu(v))]
                 son = d.start(i) + len(v)
         return "".join(out) + m[son:]
@@ -118,8 +122,28 @@ class Maske:
                 a, b = e.start(1) - e.start(), e.end(1) - e.start()
                 return e.group()[:a] + self._tut(v, _guclu(v) if guclu is None else guclu) + e.group()[b:]
             return f
-        for sir in self.bilinen:
-            if sir and len(sir) >= 8 and sir in m:  # daha kısası gündelik sözcüklerle karışır;  # yer tutucu ancak içerikte geçince açılır: geçmediği konuşmada modelin uyduracağı bir karşılığı olmaz
+        # Dışta kalan bilinen sırları (ör. prefix-sk-…) önce maskele; bir BICIM eşleşmesinin
+        # içinde kalan kısa alt dizeleri ise dış regex'in bütün yakalaması için bırak.
+        bicim_araliklari = [
+            e.span(1)
+            for k in BICIM
+            for e in k.finditer(m)
+        ]
+        for sir in sorted(self.bilinen, key=len, reverse=True):
+            if not sir or len(sir) < 8 or sir not in m:
+                continue
+            icinde_hepsi = True
+            pos = 0
+            while True:
+                idx = m.find(sir, pos)
+                if idx == -1:
+                    break
+                son = idx + len(sir)
+                if not any(bs <= idx and son <= be for bs, be in bicim_araliklari):
+                    icinde_hepsi = False
+                    break
+                pos = idx + 1
+            if not icinde_hepsi:
                 self._tut(sir)
                 m = m.replace(sir, self._yer[sir])
         for k in BICIM:
@@ -128,6 +152,10 @@ class Maske:
             m = k.sub(grup(None), m)
         m = self._alanlar(m)
         m = KART.sub(lambda e: self._tut(e.group()) if e.group()[0] in "3456" and _luhn(re.sub(r"\D", "", e.group())) else e.group(), m)
+        for sir in sorted(self.bilinen, key=len, reverse=True):
+            if sir and len(sir) >= 8 and sir in m:  # daha kısası gündelik sözcüklerle karışır; yer tutucu ancak içerikte geçince açılır: geçmediği konuşmada modelin uyduracağı bir karşılığı olmaz
+                self._tut(sir)
+                m = m.replace(sir, self._yer[sir])
         for sir in sorted(self._her_yerde, key=len, reverse=True):
             m = m.replace(sir, self._yer[sir])  # bir kez görülen güçlü sır, etiketsiz geçtiği yerde de gizlenir
         return m
@@ -143,7 +171,16 @@ class Maske:
         return self._gez(x, self._metin)
 
     def ac(self, x):
-        return self._gez(x, lambda m: YER.sub(lambda e: self._sir.get(e.group(), e.group()), m))
+        def genislet(m):
+            for _ in range(5):
+                if not YER.search(m):
+                    break
+                yeni = YER.sub(lambda e: self._sir.get(e.group(), e.group()), m)
+                if yeni == m:
+                    break
+                m = yeni
+            return m
+        return self._gez(x, genislet)
 
     def var_mi(self, x):
         bulundu = []
@@ -152,4 +189,15 @@ class Maske:
 
     def gecmise(self, x):
         """Görev bitince saklanacak metin: yer tutucular bir sonraki görevde anlamsızdır, gerçek değer de yazılmaz."""
-        return YER.sub(GIZLI_DEGER, self.gizle(x))
+        degerler = sorted({s for s in self._sir.values() if s}, key=len, reverse=True)
+        kalip = re.compile(
+            "|".join(re.escape(s) if len(s) >= 8 else rf"(?<!\w){re.escape(s)}(?!\w)" for s in degerler)
+        ) if degerler else None
+
+        def temizle(m):
+            m = YER.sub(GIZLI_DEGER, self._metin(m))
+            if not kalip:
+                return m
+            return GIZLI_DEGER.join(kalip.sub(GIZLI_DEGER, p) for p in m.split(GIZLI_DEGER))
+
+        return self._gez(x, temizle)

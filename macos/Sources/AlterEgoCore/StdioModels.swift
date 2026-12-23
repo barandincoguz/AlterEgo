@@ -390,6 +390,7 @@ public enum ServerEvent: Sendable, Equatable {
     case hafizaSonuc(istek: String, result: MemoryMutationResult)
     case yeni(istek: String)
     case sistemDurumu(istek: String, status: SystemHealthStatus)
+    case modelBaslat(istek: String)
     case sesMetin(istek: String, metin: String)
     case bugun(istek: String, ozet: TodaySummary)
     case gecmisYuklendi(istek: String, adet: Int)
@@ -414,6 +415,7 @@ public enum ServerEvent: Sendable, Equatable {
              .hafizaSonuc(let istek, _),
              .yeni(let istek),
              .sistemDurumu(let istek, _),
+             .modelBaslat(let istek),
              .sesMetin(let istek, _),
              .bugun(let istek, _),
              .gecmisYuklendi(let istek, _),
@@ -440,6 +442,7 @@ public enum ServerEvent: Sendable, Equatable {
         case .hafizaSonuc: return "hafiza_sonuc"
         case .yeni: return "yeni"
         case .sistemDurumu: return "sistem_durumu"
+        case .modelBaslat: return "model_baslat"
         case .sesMetin: return "ses_metin"
         case .bugun: return "bugun"
         case .geriAlindi: return "geri_alindi"

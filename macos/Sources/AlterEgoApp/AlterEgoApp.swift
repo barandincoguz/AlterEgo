@@ -76,8 +76,8 @@ final class AppLifecycleDelegate: NSObject, NSApplicationDelegate {
         if !CommandLine.arguments.contains("--arkaplan") {
             DistributedNotificationCenter.default().postNotificationName(
                 Self.showWindowNotification, object: nil, userInfo: nil, deliverImmediately: true)
+            other.activate()
         }
-        other.activate()
         return true
     }
 
@@ -211,6 +211,7 @@ final class AppLifecycleDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        hotKey.unregister()
         Task { @MainActor in
             await AppModel.store.shutdown()
             NSApp.reply(toApplicationShouldTerminate: true)

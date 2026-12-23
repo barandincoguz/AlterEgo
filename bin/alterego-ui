@@ -25,16 +25,22 @@ while [ $# -gt 0 ]; do
       shift
       ;;
     --sor)
-      PROMPT="${2:-}"
+      [ $# -ge 2 ] || { echo "Hata: --sor için bir değer gerekli." >&2; exit 2; }
+      PROMPT="$2"
       shift 2
       ;;
     --appearance)
-      APPEARANCE="${2:-}"
+      [ $# -ge 2 ] || { echo "Hata: --appearance için bir değer gerekli." >&2; exit 2; }
+      APPEARANCE="$2"
       shift 2
       ;;
     -h|--help)
       echo "Kullanım: bin/alterego-ui [--kur|--kaldir] [--derle] [--sor \"istek\"] [--appearance light|dark]"
       exit 0
+      ;;
+    --*)
+      echo "Hata: bilinmeyen seçenek: $1" >&2
+      exit 2
       ;;
     *)
       if [ -z "$PROMPT" ]; then
@@ -64,6 +70,12 @@ uygulamayi_kapat() {
     pgrep -f "$KURULU/Contents/MacOS/" >/dev/null 2>&1 || return 0
     sleep 0.5
   done
+  pkill -TERM -f "$KURULU/Contents/MacOS/" >/dev/null 2>&1 || true
+  sleep 1
+  if pgrep -f "$KURULU/Contents/MacOS/" >/dev/null 2>&1; then
+    echo "Hata: AlterEgo kapatılamadı; işlem durduruldu." >&2
+    return 1
+  fi
 }
 
 if [ "$KOMUT" = kaldir ]; then
@@ -71,7 +83,7 @@ if [ "$KOMUT" = kaldir ]; then
   for e in $ETIKETLER; do rm -f "$LA/$e.plist"; done
   uygulamayi_kapat
   if [ -d "$KURULU" ]; then
-    osascript -e "tell application \"Finder\" to delete POSIX file \"$KURULU\"" >/dev/null 2>&1 \
+    osascript -e 'on run argv' -e 'tell application "Finder" to delete POSIX file (item 1 of argv)' -e 'end run' "$KURULU" >/dev/null 2>&1 \
       && echo "Uygulama Çöp Sepeti'ne taşındı." \
       || echo "Uygulama Çöp Sepeti'ne taşınamadı: $KURULU elle silin."
   fi

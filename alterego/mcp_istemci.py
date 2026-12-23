@@ -1,6 +1,6 @@
 """Senkron, küçük bir MCP (Streamable HTTP) istemcisi: initialize, tools/list, tools/call.
 Google Workspace resmî MCP sunucuları ve Parallel Search MCP için kullanılır."""
-import itertools, json
+import itertools, json, threading
 import httpx
 
 SURUM = "2025-06-18"
@@ -27,6 +27,11 @@ class MCPIstemci:
         self._id = itertools.count(1)
         self._c = httpx.Client(timeout=zaman_asimi, trust_env=False)
         self._araclar = None
+        self._kilit = threading.RLock()
+
+    def close(self):
+        with self._kilit:
+            self._c.close()
 
     def _basliklar(self):
         h = {"Accept": "application/json, text/event-stream", "Content-Type": "application/json",
@@ -45,17 +50,18 @@ class MCPIstemci:
                 "io.modelcontextprotocol/protocolVersion": "2026-07-28",
                 "io.modelcontextprotocol/clientInfo": {"name": "AlterEgo", "version": "3"},
                 "io.modelcontextprotocol/clientCapabilities": {"elicitation": {"form": {}}}})
-        msg = {"jsonrpc": "2.0", "method": yontem, **({"params": params} if params is not None else {})}
-        if not bildirim:
-            msg["id"] = next(self._id)
-        h = self._basliklar()
-        if self.google:
-            h["Mcp-Method"] = yontem
-            if yontem == "tools/call":
-                h["Mcp-Name"] = params["name"]
-        r = self._c.post(self.url, json=msg, headers=h)
-        if not self.google and r.headers.get("mcp-session-id"):
-            self.oturum = r.headers["mcp-session-id"]
+        with self._kilit:
+            msg = {"jsonrpc": "2.0", "method": yontem, **({"params": params} if params is not None else {})}
+            if not bildirim:
+                msg["id"] = next(self._id)
+            h = self._basliklar()
+            if self.google:
+                h["Mcp-Method"] = yontem
+                if yontem == "tools/call":
+                    h["Mcp-Name"] = params["name"]
+            r = self._c.post(self.url, json=msg, headers=h)
+            if not self.google and r.headers.get("mcp-session-id"):
+                self.oturum = r.headers["mcp-session-id"]
         if bildirim:
             return None
         if r.status_code >= 400:
@@ -65,19 +71,28 @@ class MCPIstemci:
         tip = r.headers.get("content-type", "")
         if "event-stream" in tip:
             yanit = None
-            for satir in r.text.splitlines():
-                if satir.startswith("data:"):
-                    try:
-                        d = json.loads(satir[5:].strip())
-                    except ValueError:
-                        continue
-                    if d.get("id") == msg["id"]:
-                        yanit = d
+            tampon = []
+            for satir in r.text.splitlines() + [""]:
+                if satir == "":
+                    if tampon:
+                        try:
+                            d = json.loads("\n".join(tampon))
+                        except ValueError:
+                            pass
+                        else:
+                            if isinstance(d, dict) and d.get("id") == msg["id"]:
+                                yanit = d
+                        tampon.clear()
+                elif satir.startswith("data:"):
+                    tampon.append(satir[5:].removeprefix(" "))
             if yanit is None:
                 raise MCPHatasi(f"{yontem}: yanıt yok")
         else:
-            yanit = r.json()
-        if yanit.get("id") != msg["id"]:
+            try:
+                yanit = r.json()
+            except ValueError as e:
+                raise MCPHatasi(f"{yontem}: geçersiz JSON yanıtı") from e
+        if not isinstance(yanit, dict) or yanit.get("id") != msg["id"]:
             raise MCPHatasi("Eşleşmeyen MCP yanıtı")
         if self.google and "error" in yanit:
             raise MCPHatasi(f"Google MCP hata kodu {yanit['error'].get('code')}")
@@ -88,24 +103,26 @@ class MCPIstemci:
     def baslat(self):
         if self.google:
             return self
-        if self.oturum is None:
-            self._gonder("initialize", {"protocolVersion": SURUM, "capabilities": {},
-                                        "clientInfo": {"name": "alterego", "version": "3.0"}})
-            self._gonder("notifications/initialized", bildirim=True)
+        with self._kilit:
+            if self.oturum is None:
+                self._gonder("initialize", {"protocolVersion": SURUM, "capabilities": {},
+                                            "clientInfo": {"name": "alterego", "version": "3.0"}})
+                self._gonder("notifications/initialized", bildirim=True)
         return self
 
     def araclar(self):
-        if self._araclar is None:
-            self.baslat()
-            out, imlec = [], None
-            while True:
-                r = self._gonder("tools/list", {"cursor": imlec} if imlec else {})
-                out += r.get("tools", [])
-                imlec = r.get("nextCursor")
-                if not imlec:
-                    break
-            self._araclar = out
-        return self._araclar
+        with self._kilit:
+            if self._araclar is None:
+                self.baslat()
+                out, imlec = [], None
+                while True:
+                    r = self._gonder("tools/list", {"cursor": imlec} if imlec else {})
+                    out += r.get("tools", [])
+                    imlec = r.get("nextCursor")
+                    if not imlec:
+                        break
+                self._araclar = out
+            return self._araclar
 
     def cagir(self, ad, argumanlar, izin=None, iptal=None):
         self.baslat()

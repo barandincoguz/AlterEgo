@@ -6,6 +6,10 @@ from .araclar import google, mac
 _SORGU = "is:unread is:important newer_than:2d"
 
 
+# Google boş listeyi yanıta koymaz; boş günde yalnız takvimin kendi bilgileri gelir (list_events belgesi).
+_BILGI = {"summary", "description", "updated", "timeZone", "accessRole", "defaultReminders", "nextPageToken", "resultSizeEstimate"}
+
+
 def _liste(veri, *anahtarlar):
     """Beklenen liste. Hiç liste yoksa boş gündür; tanınmayan bir liste ya da metin geldiyse "boş" denmez, hata verilir."""
     if isinstance(veri, list):
@@ -14,11 +18,9 @@ def _liste(veri, *anahtarlar):
         for k in anahtarlar:
             if isinstance(veri.get(k), list):
                 return veri[k]
-        if not any(isinstance(v, list) and v for v in veri.values()):
+        if veri.keys() <= _BILGI:
             return []
-    elif not veri:
-        return []
-    raise ValueError("tanınmayan yanıt biçimi")
+    raise ValueError("beklenmeyen yanıt şeması")
 
 
 def _kisa(v, n=200):
@@ -49,14 +51,21 @@ def _takvim():
     veri = google.istemci("takvim").cagir("list_events", {
         "calendarId": "primary", "startTime": _yerel(bas), "endTime": _yerel(bas + timedelta(days=1)),
         "pageSize": 25, "orderBy": "startTime"})
+    liste = _liste(veri, "events", "items")
+    etkinlik_ham = [e for e in liste if isinstance(e, dict)]
+    if liste and not etkinlik_ham:
+        raise ValueError("beklenmeyen yanıt şeması")
     ol = [{"saat": _saat(e.get("start") or e.get("startTime")), "baslik": _kisa(e.get("summary") or e.get("title"), 120),
-           "yer": _kisa(e.get("location"), 120)} for e in _liste(veri, "events", "items") if isinstance(e, dict)]
+           "yer": _kisa(e.get("location"), 120)} for e in etkinlik_ham]
     return {"durum": "tamam", "etkinlikler": ol[:25]}
 
 
 def _posta():
     veri = google.istemci("gmail").cagir("search_threads", {"query": _SORGU, "pageSize": 10, "view": "THREAD_VIEW_SUMMARY"})
-    ham = [t for t in _liste(veri, "threads", "messages") if isinstance(t, dict)]
+    liste = _liste(veri, "threads", "messages")
+    ham = [t for t in liste if isinstance(t, dict)]
+    if liste and not ham:
+        raise ValueError("beklenmeyen yanıt şeması")
     ilk = []
     for t in ham[:3]:
         ms = [m for m in (t.get("messages") or []) if isinstance(m, dict)]

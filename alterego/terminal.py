@@ -62,12 +62,83 @@ OTOMASYON = re.compile(
 CALISTIRICI = {"python", "python3", "swift", "node", "ruby", "perl", "bash", "sh", "zsh", "osascript", "uv", "deno", "bun"}
 
 
+def _var_mi(p):
+    try:
+        return p.exists()
+    except (OSError, ValueError):
+        return False
+
+
+def _dizin_mi(p):
+    try:
+        return p.is_dir()
+    except (OSError, ValueError):
+        return False
+
+
+def _dosya_mi(p):
+    try:
+        return p.is_file()
+    except (OSError, ValueError):
+        return False
+
+
+def _bag_mi(p):
+    try:
+        return p.is_symlink()
+    except (OSError, ValueError):
+        return False
+
+
+def _satir_hazirla(komut):
+    """Tırnak dışındaki (ve çift tırnak içindeki) satır devamlarını birleştir, kalan satır sonlarını ' ; ' yap."""
+    out, i, n, tirnak = [], 0, len(komut), None
+    while i < n:
+        c = komut[i]
+        if tirnak == "'":
+            out.append(c)
+            if c == "'":
+                tirnak = None
+            i += 1
+        elif tirnak == '"':
+            if c == "\\" and i + 1 < n and komut[i + 1] == "\n":
+                i += 2
+                continue
+            if c == "\\" and i + 1 < n:
+                out.append(komut[i:i + 2])
+                i += 2
+                continue
+            out.append(c)
+            if c == '"':
+                tirnak = None
+            i += 1
+        else:
+            if c == "\\" and i + 1 < n and komut[i + 1] == "\n":
+                i += 2
+                continue
+            if c == "\\" and i + 1 < n:
+                out.append(komut[i:i + 2])
+                i += 2
+                continue
+            if c in ("'", '"'):
+                tirnak = c
+                out.append(c)
+                i += 1
+            elif c == "\n":
+                out.append(" ; ")
+                i += 1
+            else:
+                out.append(c)
+                i += 1
+    return "".join(out)
+
+
 def otomasyon_mu(komut, dizin):
     """Komut ya da çalıştırdığı yerel betik arayüz otomasyonu içeriyor mu?"""
     if OTOMASYON.search(komut):
         return True
     try:
-        parcalar = shlex.split(komut.replace("\n", " ; "), posix=True)
+        parcalar = shlex.split(_satir_hazirla(komut), posix=True)
     except ValueError:
         return False
     for i, t in enumerate(parcalar):
@@ -77,33 +148,70 @@ def otomasyon_mu(komut, dizin):
             try:
                 if p.is_file() and p.stat().st_size < 400_000 and OTOMASYON.search(p.read_text(errors="ignore")):
                     return True
-            except OSError:
+            except (OSError, ValueError):
                 pass
     return False
 
 
+_YONLENDIRME_SIRA = ("<<<", "&>>", "<<", ">>", ">&", "<&", "<>", ">|", "&>", "<", ">")
+_AYIRAC_SIRA = (";;&", ";;", ";&", ";|", "|&", "||", "&&", "|", ";", "&", "(", ")", "\n")
+
+
 def _parcala(komut):
-    """Komutu basit komutlara böl (|, ;, &&, ||, satır sonu). Boru zincirini de döndürür."""
-    lex = shlex.shlex(komut, posix=True, punctuation_chars=";&|<>")
-    lex.whitespace_split = True
-    lex.commenters = ""
-    try:
-        tokenlar = list(lex)
-    except ValueError:
-        return None
-    komutlar, simdi, borular = [], [], []
-    for t in tokenlar:
-        if t in (";", "&&", "||", "&", "|", "\n"):
-            if simdi:
-                komutlar.append(simdi)
-            if t == "|":
-                borular.append(len(komutlar))
-            simdi = []
+    """Komutu tırnaksız/kaçışsız ayırıcılarda böl (|, ;, &&, ||, |&, parantez, satır sonu). Boru zincirini de döndürür."""
+    parcalar, borular = [], []
+    bas, i, n, tirnak = 0, 0, len(komut), None
+
+    def ekle(bitis):
+        seg = komut[bas:bitis]
+        if not seg.strip():
+            return True
+        try:
+            argv = shlex.split(seg, posix=True)
+        except ValueError:
+            return False
+        if argv:
+            parcalar.append(argv)
+        return True
+
+    while i < n:
+        c = komut[i]
+        if tirnak == "'":
+            if c == "'":
+                tirnak = None
+            i += 1
+        elif tirnak == '"':
+            if c == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if c == '"':
+                tirnak = None
+            i += 1
         else:
-            simdi.append(t)
-    if simdi:
-        komutlar.append(simdi)
-    return komutlar, borular
+            if c == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if c in ("'", '"'):
+                tirnak = c
+                i += 1
+                continue
+            eslesen_y = next((op for op in _YONLENDIRME_SIRA if komut.startswith(op, i)), None)
+            if eslesen_y:
+                i += len(eslesen_y)
+                continue
+            eslesen_a = next((op for op in _AYIRAC_SIRA if komut.startswith(op, i)), None)
+            if eslesen_a:
+                if not ekle(i):
+                    return None
+                if eslesen_a in ("|", "|&"):
+                    borular.append(len(parcalar))
+                i += len(eslesen_a)
+                bas = i
+                continue
+            i += 1
+    if tirnak is not None or not ekle(n):
+        return None
+    return parcalar, borular
 
 
 def _yol(arg, dizin):
@@ -112,22 +220,172 @@ def _yol(arg, dizin):
 
 
 ON_EK = ("env", "nohup", "time", "command", "exec", "caffeinate", "nice", "builtin", "noglob", "nocorrect")
+_ORTAM_ATAMA = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=.*")
+_TEHLIKELI_ORTAM = re.compile(
+    r"^(GIT_(CONFIG|SSH|EXEC_PATH|DIR|WORK_TREE|ASKPASS|EDITOR|PAGER|TEMPLATE)\w*|"
+    r"DYLD_\w*|LD_\w*|BASH_ENV|ENV|ZDOTDIR|PROMPT_COMMAND|"
+    r"PIP_CONFIG_FILE|CURL_HOME|PYTHONSTARTUP|PYTHONPATH|NODE_OPTIONS|RUBYOPT|PERL5OPT|PATH|HOME)="
+)
+
+
+def _ortam_atamalari(argv):
+    """Komut başındaki ortam atamaları ile env/sarmalayıcı ve export içindeki tüm VAR=val atamalarını döndür."""
+    atamalar, i = [], 0
+    while i < len(argv) and argv[i] in ("{", "(", "!"):
+        i += 1
+    while i < len(argv):
+        t = argv[i]
+        ad = os.path.basename(t)
+        if _ORTAM_ATAMA.match(t):
+            atamalar.append(t)
+            i += 1
+        elif ad in ON_EK:
+            i += 1
+            while i < len(argv):
+                a = argv[i]
+                if _ORTAM_ATAMA.match(a):
+                    atamalar.append(a)
+                    i += 1
+                elif a.startswith("-"):
+                    if ad == "env" and (
+                        a in ("-S", "--split-string") or a.startswith("--split-string=")
+                        or (not a.startswith("--") and "S" in a[1:])
+                    ):
+                        return atamalar  # payload degerlendir()'de özyinelemeli incelenir
+                    i += 1
+                    if ad == "env" and a in ("-u", "-C", "-P", "--unset", "--chdir") and i < len(argv):
+                        i += 1
+                    elif ad == "exec" and a == "-a" and i < len(argv):
+                        i += 1
+                    elif ad == "nice" and a == "-n" and i < len(argv):
+                        i += 1
+                    elif i < len(argv) and argv[i].isdigit():
+                        i += 1
+                else:
+                    break
+        elif ad == "export":
+            for a in argv[i + 1:]:
+                if _ORTAM_ATAMA.match(a):
+                    atamalar.append(a)
+            break
+        else:
+            break
+    return atamalar
+
+
+def _env_ozel_degerlendir(argv, dizin, _derinlik=0):
+    """env -S/--split-string yükünü özyinelemeli değerlendir; env -P için 'sor' döndür."""
+    sira = {"serbest": 0, "sor": 1, "red": 2}
+    en_kotu = ("serbest", "")
+    i = 0
+    while i < len(argv) and argv[i] in ("{", "(", "!"):
+        i += 1
+    while i < len(argv):
+        t = argv[i]
+        ad = os.path.basename(t)
+        if _ORTAM_ATAMA.match(t):
+            i += 1
+        elif ad in ON_EK:
+            i += 1
+            while i < len(argv):
+                a = argv[i]
+                if _ORTAM_ATAMA.match(a):
+                    i += 1
+                elif a.startswith("-"):
+                    if ad == "env":
+                        if a == "--split-string":
+                            payload = argv[i + 1] if i + 1 < len(argv) else ""
+                            if not payload or _derinlik >= 5:
+                                return "sor", "env --split-string komutu çözümlenemedi"
+                            k, n = degerlendir(payload, dizin, _derinlik=_derinlik + 1)
+                            return (k, n) if sira[k] > sira[en_kotu[0]] else en_kotu
+                        if a.startswith("--split-string="):
+                            payload = a.split("=", 1)[1]
+                            if not payload or _derinlik >= 5:
+                                return "sor", "env --split-string komutu çözümlenemedi"
+                            k, n = degerlendir(payload, dizin, _derinlik=_derinlik + 1)
+                            return (k, n) if sira[k] > sira[en_kotu[0]] else en_kotu
+                        if not a.startswith("--") and "S" in a[1:]:
+                            idx = a.index("S", 1)
+                            payload = a[idx + 1:] if idx + 1 < len(a) else (argv[i + 1] if i + 1 < len(argv) else "")
+                            if not payload or _derinlik >= 5:
+                                return "sor", "env -S komutu çözümlenemedi"
+                            k, n = degerlendir(payload, dizin, _derinlik=_derinlik + 1)
+                            return (k, n) if sira[k] > sira[en_kotu[0]] else en_kotu
+                        if a == "-P" or (not a.startswith("--") and "P" in a[1:]):
+                            en_kotu = ("sor", "env -P ile PATH değiştiriliyor")
+                            i += 2 if a == "-P" and i + 1 < len(argv) else 1
+                            continue
+                    i += 1
+                    if ad == "env" and a in ("-u", "-C", "--unset", "--chdir") and i < len(argv):
+                        i += 1
+                    elif ad == "exec" and a == "-a" and i < len(argv):
+                        i += 1
+                    elif ad == "nice" and a == "-n" and i < len(argv):
+                        i += 1
+                    elif i < len(argv) and argv[i].isdigit():
+                        i += 1
+                else:
+                    break
+        else:
+            break
+    return en_kotu
 
 
 def _sadelestir(argv):
-    """Ortam atamalarını ve sarmalayıcıları (env, nohup, time…) at: asıl çalışan program kalsın."""
-    while argv and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", argv[0]):
+    """Baştaki {, (, ! ile ortam atamalarını ve sarmalayıcıları (env, nohup, time…) at: asıl çalışan program kalsın."""
+    while argv and argv[0] in ("{", "(", "!"):
         argv = argv[1:]
-    while argv and argv[0] in ON_EK:
+    while argv and _ORTAM_ATAMA.match(argv[0]):
         argv = argv[1:]
-        while argv and (argv[0].startswith("-") or re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", argv[0])):
-            argv = argv[1:]  # env -i, nice -n 5, VAR=x …
-            if argv and argv[0].isdigit():
+    while argv and os.path.basename(argv[0]) in ON_EK:
+        ad = os.path.basename(argv[0])
+        argv = argv[1:]
+        while argv and (argv[0].startswith("-") or _ORTAM_ATAMA.match(argv[0])):
+            a = argv[0]
+            if ad == "env" and (
+                a in ("-S", "--split-string") or a.startswith("--split-string=")
+                or (not a.startswith("--") and "S" in a[1:])
+            ):
+                return argv  # -S/--split-string yükünü yutma
+            argv = argv[1:]  # env -i, nice -n 5, exec -a ls, VAR=x …
+            if argv and (
+                (ad == "env" and a in ("-u", "-C", "-P", "--unset", "--chdir"))
+                or (ad == "exec" and a == "-a")
+                or (ad == "nice" and a == "-n")
+                or argv[0].isdigit()
+            ):
                 argv = argv[1:]
     return argv
 
 
 GIT_DEGERLI = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--config-env", "--super-prefix"}
+
+
+def _git_hedef(args, dizin):
+    """git'in alt komuttan önceki -C ve --git-dir seçeneklerini sırayla çözümle."""
+    hedef, git_dir, i = Path(dizin), None, 0
+    while i < len(args) and args[i].startswith("-"):
+        a = args[i]
+        if a == "-C" and i + 1 < len(args):
+            hedef = _yol(args[i + 1], str(hedef))
+            i += 2
+        elif a.startswith("-C") and len(a) > 2:
+            hedef = _yol(a[2:], str(hedef))
+            i += 1
+        elif a == "--git-dir" and i + 1 < len(args):
+            git_dir = _yol(args[i + 1], str(hedef))
+            i += 2
+        elif a.startswith("--git-dir="):
+            git_dir = _yol(a.split("=", 1)[1], str(hedef))
+            i += 1
+        elif a in GIT_DEGERLI:
+            i += 2
+        else:
+            i += 1
+    if git_dir is not None:
+        return git_dir.parent if git_dir.name == ".git" and _var_mi(git_dir) else git_dir
+    return hedef
 
 
 def _git_alt(args):
@@ -163,37 +421,40 @@ TEHLIKELI_GIT_AYAR = re.compile(r"(?i)^(alias\.|core\.(hookspath|fsmonitor|sshco
                                 r"remote\..*\.(url|pushurl)|protocol\.|http\..*proxy)")
 
 
-def degerlendir(komut: str, dizin: str):
+def degerlendir(komut: str, dizin: str, _derinlik=0):
     """Dönüş: (karar, neden). karar: serbest | sor | red. Etkinin asıl sınırı çekirdek profilidir (profil());
     bu katman onay sorulacak işleri belirler ve kullanıcıya anlamlı bir neden gösterir."""
     sira = {"serbest": 0, "sor": 1, "red": 2}
     en_kotu = ("serbest", "")
+    if _derinlik > 5:
+        return "sor", "iç içe komut derinliği aşıldı"
     if _ses_duzeyi_mi(komut):
         return en_kotu
     if re.search(r"\$\(|`|<\(|>\(", komut):
         ic = re.findall(r"\$\(([^)]*)\)|`([^`]*)`|[<>]\(([^)]*)\)", komut)
         for a, b_, c in ic:
-            k, n = degerlendir(a or b_ or c, dizin)
+            k, n = degerlendir(a or b_ or c, dizin, _derinlik=_derinlik + 1)
             if sira[k] > sira[en_kotu[0]]:
                 en_kotu = (k, n)
     if otomasyon_mu(komut, dizin):
         return "sor", ("arayüz otomasyonu (AppleScript/erişilebilirlik/olay gönderme/ekran yakalama): onay kapısını atlar; "
                        "ekrandaki işler için bilgisayar, ekranı okumak için ekran_oku aracını kullan")
-    p = _parcala(komut.replace("\n", " ; "))
+    p = _parcala(_satir_hazirla(komut))
     if p is None:
         return "sor", "komut çözümlenemedi (kapanmamış tırnak?)"
     komutlar, borular = p
     for argv in komutlar:
-        for a in argv:
-            if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", a):
-                break
-            if re.match(r"(GIT_(CONFIG|SSH|EXEC_PATH|DIR|WORK_TREE|ASKPASS|EDITOR|PAGER|TEMPLATE)|DYLD_|LD_|BASH_ENV|ENV=|ZDOTDIR|PROMPT_COMMAND)", a):
+        for a in _ortam_atamalari(argv):
+            if _TEHLIKELI_ORTAM.match(a):
                 return "sor", f"komutun davranışını değiştiren ortam değişkeni: {a.split('=', 1)[0]}"
+        k, n = _env_ozel_degerlendir(argv, dizin, _derinlik=_derinlik)
+        if sira[k] > sira[en_kotu[0]]:
+            en_kotu = (k, n)
     for i, argv in enumerate(komutlar):
         argv = _sadelestir(argv)
         if not argv:
             continue
-        k, n = _tek(argv, dizin, boruya_giriyor=(i > 0 and i in borular))
+        k, n = _tek(argv, dizin, boruya_giriyor=(i > 0 and i in borular), _derinlik=_derinlik)
         if sira[k] > sira[en_kotu[0]]:
             en_kotu = (k, n)
     # çıktı yönlendirmesiyle mevcut bir dosyanın üzerine yazma (>, 1>, >|, &>; ~ ve $HOME/$PWD açılır)
@@ -207,14 +468,14 @@ def degerlendir(komut: str, dizin: str):
             return "red", f"{hedef} gizli bir konum"
         try:
             dolu = hedef.is_file() and hedef.stat().st_size > 0
-        except OSError:
+        except (OSError, ValueError):
             dolu = False
         if dolu and not _git_kok(hedef.parent) and sira[en_kotu[0]] < 1:
             en_kotu = ("sor", f"mevcut dosyanın üzerine yazılıyor: {hedef}")
     return en_kotu
 
 
-def _tek(argv, dizin, boruya_giriyor):
+def _tek(argv, dizin, boruya_giriyor, _derinlik=0):
     ad = os.path.basename(argv[0])
     args = argv[1:]
     if argv[0].startswith("$") or "$" in ad:
@@ -226,15 +487,15 @@ def _tek(argv, dizin, boruya_giriyor):
     if ad in ("sh", "bash", "zsh", "dash", "fish", "ksh") and "-c" in args:
         j = args.index("-c")
         if j + 1 < len(args):
-            return degerlendir(args[j + 1], dizin)
+            return degerlendir(args[j + 1], dizin, _derinlik=_derinlik + 1)
     if ad == "eval":
-        return degerlendir(" ".join(args), dizin)
+        return degerlendir(" ".join(args), dizin, _derinlik=_derinlik + 1)
     if ad == "xargs":
         j = 0
         while j < len(args) and args[j].startswith("-"):
             j += 2 if args[j] in ("-I", "-n", "-P", "-L", "-s", "-E", "-d", "-J", "-R", "-S") else 1
         if j < len(args):
-            k, n = _tek(_sadelestir(args[j:]) or args[j:], dizin, False)
+            k, n = _tek(_sadelestir(args[j:]) or args[j:], dizin, False, _derinlik=_derinlik)
             if k != "serbest":
                 return k, n + " (xargs ile)"
             if os.path.basename(args[j]) in KABUK | CALISTIRICI:
@@ -254,9 +515,9 @@ def _tek(argv, dizin, boruya_giriyor):
     if ad in ("mv", "cp", "install", "ditto", "ln") and len(args) >= 2 and "-n" not in args:
         kaynak = [a for a in args[:-1] if not a.startswith("-")]
         hedef = _yol(args[-1], dizin)
-        adaylar = [hedef / Path(k).name for k in kaynak] if hedef.is_dir() else [hedef]
-        if any(h.is_file() or h.is_symlink() for h in adaylar):
-            return "sor", f"mevcut dosyanın üzerine yazılır: {next(h for h in adaylar if h.exists() or h.is_symlink())}"
+        adaylar = [hedef / Path(k).name for k in kaynak] if _dizin_mi(hedef) else [hedef]
+        if any(_dosya_mi(h) or _bag_mi(h) for h in adaylar):
+            return "sor", f"mevcut dosyanın üzerine yazılır: {next(h for h in adaylar if _var_mi(h) or _bag_mi(h))}"
     if ad in ("chmod", "chown", "chflags") and any(a.startswith("-") and "R" in a for a in args):
         return "sor", "özyinelemeli izin değişikliği"
     if ad == "truncate":
@@ -336,16 +597,19 @@ def _tek(argv, dizin, boruya_giriyor):
         if alt in ("update-ref", "filter-branch", "filter-repo", "replace") or (alt == "reflog" and "expire" in rest):
             return "sor", "git geçmişi/referansları yeniden yazılıyor"
         if alt == "commit":
-            kok = _git_kok(Path(dizin))
+            hedef = _git_hedef(args, dizin)
+            kok = _git_kok(hedef) if _var_mi(hedef) else None
+            if kok is None and _dosya_mi(hedef / "HEAD"):
+                kok = hedef
             if kok and _dal(kok) in ("main", "master", "trunk", "develop"):
                 return "red", "ana dalda commit yok: önce kod_calisma_alani ile ayrı dal/worktree aç"
         if alt in GIT_YAZAN or (alt in ("branch", "tag") and rest and not all(
                 a.startswith("-") and a in ("-a", "-r", "-v", "-vv", "--list", "-l", "--show-current", "--contains")
                 for a in rest)):
-            hedef = Path(dizin)
-            if "-C" in args[:args.index(alt)]:
-                hedef = _yol(args[args.index("-C") + 1], dizin)
-            kok = _git_kok(hedef) if hedef.exists() else None
+            hedef = _git_hedef(args, dizin)
+            kok = _git_kok(hedef) if _var_mi(hedef) else None
+            if kok is None and _dosya_mi(hedef / "HEAD"):
+                kok = hedef
             if kok and _kullanici_alaninda(kok) and not calisma_izni(str(kok)):
                 return "sor", (f"kullanıcının deposunda git değişikliği ({alt}); kod işleri için önce kod_calisma_alani "
                                "ile ayrı worktree aç")
@@ -378,7 +642,7 @@ YEREL_ARAC = {"ls", "cat", "grep", "egrep", "fgrep", "rg", "head", "tail", "wc",
               "cp", "mv", "ln", "tar", "unzip", "zip", "gzip", "gunzip", "xz", "bzip2", "shasum", "md5", "base64", "xxd",
               "od", "diff", "cmp", "comm", "paste", "join", "split", "tee", "true", "false", "test", "[", "sleep", "seq",
               "expr", "bc", "nl", "rev", "fold", "iconv", "plutil", "mdls", "sips", "textutil", "pdftotext", "pandoc",
-              "exiftool", "open", "say", "export", "set", "ls", "mkdir", "rmdir", "chmod", "unset", "wait", "clear"}
+              "exiftool", "open", "say", "mkdir", "rmdir", "chmod", "wait", "clear"}
 
 
 CURL_DEGERLI = {"-o", "--output", "-C", "--continue-at", "-m", "--max-time", "--connect-timeout", "--retry",
@@ -419,6 +683,8 @@ def _secenekler_izinli(args, bayrak, degerli, kisa_degerli=""):
                     deger = args[j] if j < len(args) else ""
                 if deger.startswith("@") or (ad in ("-X", "--request") and deger.upper() not in ("GET", "HEAD")):
                     return False
+                if ad == "--url" and not _url_mi(deger):
+                    return False
             elif ad not in bayrak:
                 return False
         elif a.startswith("-") and len(a) > 1:
@@ -435,6 +701,8 @@ def _secenekler_izinli(args, bayrak, degerli, kisa_degerli=""):
                     if h in kisa_degerli and k == len(harfler) - 1:
                         j += 1
                         if j < len(args) and args[j].startswith("@"):
+                            return False
+                        if h == "X" and (j >= len(args) or args[j].upper() not in ("GET", "HEAD")):
                             return False
                         continue
                     return False
@@ -522,14 +790,18 @@ def ag_izni(komut):
         return False
     if re.search(r"\$(?!\{?(HOME|PWD|USER)\b)[A-Za-z_{]", komut):
         return False
-    p = _parcala(komut.replace("\n", " ; "))
+    p = _parcala(_satir_hazirla(komut))
     if p is None:
         return False
     komutlar, borular = p
     gerek = False
     for i, argv in enumerate(komutlar):
-        if argv and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", argv[0]):
-            return False  # ortam ataması (GIT_CONFIG_*, CURL_HOME, PIP_CONFIG_FILE…)
+        if _ortam_atamalari(argv):
+            return False  # ortam ataması (GIT_CONFIG_*, CURL_HOME, PIP_CONFIG_FILE, export…)
+        if _env_ozel_degerlendir(argv, ".")[0] != "serbest":
+            return False
+        if any(t in ("-S", "--split-string") or t.startswith("--split-string=") for t in argv):
+            return False
         argv = _sadelestir(argv)
         if not argv:
             continue
@@ -551,8 +823,11 @@ def _git_kok(p: Path):
 
 
 def _dal(kok):
-    r = subprocess.run(["git", "-C", str(kok), "branch", "--show-current"], capture_output=True, text=True, timeout=5)
-    return r.stdout.strip()
+    try:
+        r = subprocess.run(["git", "-C", str(kok), "branch", "--show-current"], capture_output=True, text=True, timeout=5)
+        return r.stdout.strip() if r.returncode == 0 else ""
+    except Exception:
+        return ""
 
 
 def _q(p):
@@ -562,7 +837,7 @@ def _q(p):
 def _r(p):
     try:
         return Path(p).resolve()
-    except OSError:
+    except (OSError, ValueError):
         return Path(p)
 
 
@@ -592,7 +867,7 @@ def calisma_izni(dizin):
 def klon_hedefleri(komut, dizin):
     """Komuttaki `git clone URL [hedef]` adımlarının henüz VAR OLMAYAN hedef klasörleri (komutun kendisi oluşturur;
     içinde kullanıcıya ait bir şey olamaz)."""
-    p = _parcala(komut.replace("\n", " ; "))
+    p = _parcala(_satir_hazirla(komut))
     out = []
     for argv in (p[0] if p else []):
         argv = _sadelestir(argv)
@@ -612,8 +887,13 @@ def klon_hedefleri(komut, dizin):
             continue
         ad = konum[1] if len(konum) > 1 else re.sub(r"\.git$", "", konum[0].rstrip("/").rsplit("/", 1)[-1].rsplit(":", 1)[-1])
         h = _yol(ad, dizin) if ad else None
-        if h and not h.exists() and not os.path.islink(h) and h.parent.is_dir():
-            out.append(_r(h.parent) / h.name)
+        if not h or "\x00" in str(h):
+            continue
+        try:
+            if not h.exists() and not h.is_symlink() and h.parent.is_dir():
+                out.append(_r(h.parent) / h.name)
+        except (OSError, ValueError):
+            continue
     return out
 
 
@@ -630,7 +910,7 @@ def profil(dizin, onayli=False, ag=False, yeni=()):
             S.append(f"(allow file-write-data file-write-unlink (subpath {_q(y)}))")
         for a in calisma_izni(dizin):
             S.append(f"(allow file-write-data file-write-unlink (subpath {_q(a)}))")
-            if (a / "HEAD").exists() and (a / "objects").is_dir():  # deponun ortak .git klasörü: yalnız ajan/ dalları
+            if _var_mi(a / "HEAD") and _dizin_mi(a / "objects"):  # deponun ortak .git klasörü: yalnız ajan/ dalları
                 S.append("(deny file-write* " + " ".join(f"(subpath {_q(a / x)})" for x in (
                     "hooks", "config", "info", "packed-refs", "refs/heads", "refs/tags", "refs/remotes")) + ")")
                 S.append(f"(allow file-write* (subpath {_q(a / 'refs/heads/ajan')}))")
@@ -711,7 +991,7 @@ def calistir_adim_adim(komut, dizin, zaman_asimi=120, iptal=None):
     for a in adimlar:
         if a[0] == "cd" and len(a) <= 2:
             yeni = _yol(a[1] if len(a) > 1 else str(ayar.HOME), d)
-            if not yeni.is_dir():
+            if not _dizin_mi(yeni):
                 return None
             d = str(yeni)
             continue
@@ -778,7 +1058,7 @@ def calistir(komut, dizin, zaman_asimi=120, iptal=None, onayli=False):
     ag = onayli or ag_izni(komut)
     if ag and not onayli:
         env["PIP_CONFIG_FILE"] = os.devnull  # sanal ortama bırakılmış pip.conf (find-links → yerel setup.py) okunmasın
-        if re.search(r"\byt-dlp\b", komut) and (Path(dizin) / "yt-dlp.conf").exists():
+        if re.search(r"\byt-dlp\b", komut) and _var_mi(Path(dizin) / "yt-dlp.conf"):
             ag = False  # klasördeki yt-dlp.conf --exec ile komut çalıştırabilir
     koruma = profil(dizin, onayli=onayli, ag=ag, yeni=() if onayli else klon_hedefleri(komut, dizin))
     if iptal and iptal.is_set():
@@ -790,25 +1070,43 @@ def calistir(komut, dizin, zaman_asimi=120, iptal=None, onayli=False):
     parcalar, boyut = [], [0]
 
     def oku():
-        for parca in iter(lambda: p.stdout.read1(65536), b""):
-            if boyut[0] < 2_000_000:
-                parcalar.append(parca)
-                boyut[0] += len(parca)
+        try:
+            for parca in iter(lambda: p.stdout.read1(65536), b""):
+                if boyut[0] < 2_000_000:
+                    parcalar.append(parca)
+                    boyut[0] += len(parca)
+        except (ValueError, OSError):
+            pass
     okuyucu = threading.Thread(target=oku, daemon=True)
     okuyucu.start()
+    katildi = False
     try:
         while p.poll() is None:
             if (iptal and iptal.is_set()) or time.monotonic() - t0 > zaman_asimi:
-                os.killpg(p.pid, 9)
+                try:
+                    os.killpg(p.pid, 9)
+                except ProcessLookupError:
+                    pass
                 p.wait()
                 okuyucu.join(1)
+                katildi = True
                 neden = "iptal edildi" if iptal and iptal.is_set() else f"{zaman_asimi} sn zaman aşımı"
                 return {"cikis_kodu": None, "cikti": _kes(b"".join(parcalar).decode(errors="replace")), "not": neden}
             time.sleep(0.1)
     except BaseException:
-        os.killpg(p.pid, 9)
+        try:
+            os.killpg(p.pid, 9)
+        except ProcessLookupError:
+            pass
+        p.wait()
         raise
-    okuyucu.join(1)  # arka planda kalan süreç boruyu açık tutabilir; onu beklemeyiz
+    finally:
+        if not katildi:
+            okuyucu.join(1)  # arka planda kalan süreç boruyu açık tutabilir; onu beklemeyiz
+        try:
+            p.stdout.close()
+        except Exception:
+            pass
     metin = b"".join(parcalar).decode(errors="replace")
     sonuc = {"cikis_kodu": p.returncode, "cikti": _kes(metin), "sure_sn": round(time.monotonic() - t0, 1)}
     if okuyucu.is_alive():

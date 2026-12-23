@@ -62,8 +62,10 @@ struct ModelSettingsView: View {
             .frame(maxWidth: .infinity)
             .padding(Spacing.xl)
         }
-        .task {
-            await store.loadModelSettings()
+        .task(id: store.connectionState.isReady) {
+            if store.connectionState.isReady {
+                await store.loadModelSettings()
+            }
         }
         .onChange(of: settings, initial: true) { eski, yeni in
             guard let yeni, provider.isEmpty || eski?.selection != yeni.selection else { return }

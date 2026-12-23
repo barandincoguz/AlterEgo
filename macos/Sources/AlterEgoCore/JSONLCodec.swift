@@ -11,7 +11,7 @@ public struct JSONLLineBuffer: Sendable {
     private var discarding = false
     private var discardedCount = 0
 
-    public init(maxLineBytes: Int = 262_144) {
+    public init(maxLineBytes: Int = 1_048_576) {
         self.maxLineBytes = maxLineBytes
     }
 
@@ -257,6 +257,9 @@ public enum StdioDecoder {
                     link: (object["baglanti"] as? String).flatMap(ModelLink.init) ?? .ready
                 )
             ))
+
+        case "model_baslat":
+            return .event(.modelBaslat(istek: istek))
 
         case "ses_metin":
             return .event(.sesMetin(istek: istek, metin: (object["metin"] as? String) ?? ""))

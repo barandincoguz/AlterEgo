@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import OSLog
 
@@ -27,23 +28,6 @@ public protocol StdioTransportProtocol: Sendable {
     func shutdown() async
 }
 
-private final class LockedLineFramer: @unchecked Sendable {
-    private let lock = NSLock()
-    private var framer = JSONLLineBuffer(maxLineBytes: 262_144)
-
-    func append(_ data: Data) -> [FramedLine] {
-        lock.lock()
-        defer { lock.unlock() }
-        return framer.append(data)
-    }
-
-    func flush() -> [FramedLine] {
-        lock.lock()
-        defer { lock.unlock() }
-        return framer.flushPending()
-    }
-}
-
 /// Backend stderr'in son satırlarını 0600 izinli bir dosyada tutar (OSLog'a ham içerik yazılmaz).
 final class StderrLogTail: @unchecked Sendable {
     static let defaultURL = FileManager.default.homeDirectoryForCurrentUser
@@ -53,7 +37,7 @@ final class StderrLogTail: @unchecked Sendable {
     private let url: URL
     private let maxLines: Int
     private var lines: [String] = []
-    private var partial = ""
+    private var partial = Data()
 
     init(url: URL = StderrLogTail.defaultURL, maxLines: Int = 200) {
         self.url = url
@@ -71,8 +55,8 @@ final class StderrLogTail: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         guard !partial.isEmpty else { return }
-        lines.append(partial)
-        partial = ""
+        lines.append(String(decoding: partial, as: UTF8.self))
+        partial.removeAll()
         if lines.count > maxLines { lines.removeFirst(lines.count - maxLines) }
         write()
     }
@@ -81,11 +65,19 @@ final class StderrLogTail: @unchecked Sendable {
         guard !data.isEmpty else { return }
         lock.lock()
         defer { lock.unlock() }
-        partial += String(decoding: data, as: UTF8.self)
-        var parts = partial.components(separatedBy: "\n")
-        partial = parts.removeLast()
-        guard !parts.isEmpty else { return }
-        lines.append(contentsOf: parts)
+        partial.append(data)
+        var added = false
+        var cursor = partial.startIndex
+        while let nl = partial[cursor...].firstIndex(of: 0x0A) {
+            let lineData = partial[cursor..<nl]
+            lines.append(String(decoding: lineData, as: UTF8.self))
+            cursor = partial.index(after: nl)
+            added = true
+        }
+        if cursor > partial.startIndex {
+            partial = Data(partial[cursor...])
+        }
+        guard added else { return }
         if lines.count > maxLines {
             lines.removeFirst(lines.count - maxLines)
         }
@@ -94,13 +86,272 @@ final class StderrLogTail: @unchecked Sendable {
 
     private func write() {
         let fm = FileManager.default
-        try? fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        if !fm.fileExists(atPath: url.path) {
-            fm.createFile(atPath: url.path, contents: nil, attributes: [.posixPermissions: 0o600])
-        }
+        let dir = url.deletingLastPathComponent()
+        try? fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
         let body = Data((lines.joined(separator: "\n") + "\n").utf8)
-        if (try? body.write(to: url)) != nil {
-            try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        let tempURL = dir.appendingPathComponent(".\(url.lastPathComponent).\(UUID().uuidString).tmp")
+        guard fm.createFile(atPath: tempURL.path, contents: nil, attributes: [.posixPermissions: 0o600]) else {
+            return
+        }
+        do {
+            try body.write(to: tempURL)
+            try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: tempURL.path)
+            if fm.fileExists(atPath: url.path) {
+                _ = try fm.replaceItemAt(url, withItemAt: tempURL)
+            } else {
+                try fm.moveItem(at: tempURL, to: url)
+            }
+            try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        } catch {
+            try? fm.removeItem(at: tempURL)
+        }
+    }
+}
+
+/// Serializes stdout/stderr reads, line framing, FD closing, and stream termination on one serial queue.
+private final class ProcessIOMonitor: @unchecked Sendable {
+    private let queue = DispatchQueue(label: "tr.alterego.stdio.io")
+    private let logger: Logger
+    private var framer = JSONLLineBuffer(maxLineBytes: 1_048_576)
+    private let stderrTail: StderrLogTail
+    private let continuation: AsyncStream<TransportOutput>.Continuation
+    private let emitLine: @Sendable (FramedLine, AsyncStream<TransportOutput>.Continuation) -> Void
+
+    private let inWriteHandle: FileHandle
+    private let inReadHandle: FileHandle
+    private let outReadHandle: FileHandle
+    private let outWriteHandle: FileHandle
+    private let errReadHandle: FileHandle
+    private let errWriteHandle: FileHandle
+
+    private let outFD: Int32
+    private let errFD: Int32
+    private var outSource: DispatchSourceRead?
+    private var errSource: DispatchSourceRead?
+    private var outOpen = true
+    private var errOpen = true
+    private var outCanceling = false
+    private var errCanceling = false
+    private var stdinClosed = false
+    private var exitedStatus: Int32?
+    private var suppressTerminationEvent = false
+    private var finished = false
+    private var shutdownWaiters: [CheckedContinuation<Void, Never>] = []
+    private var onFinished: (@Sendable () -> Void)?
+
+    init(
+        inPipe: Pipe,
+        outPipe: Pipe,
+        errPipe: Pipe,
+        stderrTail: StderrLogTail,
+        continuation: AsyncStream<TransportOutput>.Continuation,
+        logger: Logger,
+        emitLine: @escaping @Sendable (FramedLine, AsyncStream<TransportOutput>.Continuation) -> Void,
+        onFinished: @escaping @Sendable () -> Void
+    ) {
+        self.inWriteHandle = inPipe.fileHandleForWriting
+        self.inReadHandle = inPipe.fileHandleForReading
+        self.outReadHandle = outPipe.fileHandleForReading
+        self.outWriteHandle = outPipe.fileHandleForWriting
+        self.errReadHandle = errPipe.fileHandleForReading
+        self.errWriteHandle = errPipe.fileHandleForWriting
+        self.outFD = outReadHandle.fileDescriptor
+        self.errFD = errReadHandle.fileDescriptor
+        self.stderrTail = stderrTail
+        self.continuation = continuation
+        self.logger = logger
+        self.emitLine = emitLine
+        self.onFinished = onFinished
+    }
+
+    func activate() {
+        Self.setNonBlocking(outFD)
+        Self.setNonBlocking(errFD)
+
+        let outSrc = DispatchSource.makeReadSource(fileDescriptor: outFD, queue: queue)
+        outSrc.setEventHandler { [weak self] in
+            self?.drainStdout()
+        }
+        outSrc.setCancelHandler { [self] in
+            try? self.outReadHandle.close()
+            self.outOpen = false
+            self.outSource = nil
+            self.maybeFinish()
+        }
+        self.outSource = outSrc
+
+        let errSrc = DispatchSource.makeReadSource(fileDescriptor: errFD, queue: queue)
+        errSrc.setEventHandler { [weak self] in
+            self?.drainStderr()
+        }
+        errSrc.setCancelHandler { [self] in
+            try? self.errReadHandle.close()
+            self.errOpen = false
+            self.errSource = nil
+            self.maybeFinish()
+        }
+        self.errSource = errSrc
+
+        outSrc.resume()
+        errSrc.resume()
+    }
+
+    func closeStdin() {
+        queue.sync {
+            closeStdinLocked()
+        }
+    }
+
+    func childExited(status: Int32) {
+        queue.async { [self] in
+            self.exitedStatus = status
+            self.drainStdout()
+            self.drainStderr()
+            self.maybeFinish()
+            if !self.finished && (self.outOpen || self.errOpen) {
+                // If an orphaned grandchild still holds stdout/stderr open, finish after a short grace drain.
+                self.queue.asyncAfter(deadline: .now() + .milliseconds(250)) { [weak self] in
+                    guard let self, !self.finished else { return }
+                    self.drainStdout()
+                    self.drainStderr()
+                    self.requestCancelOpenSources()
+                    self.maybeFinish()
+                }
+            }
+        }
+    }
+
+    func finishForShutdown() async {
+        await withCheckedContinuation { cont in
+            queue.async { [self] in
+                self.suppressTerminationEvent = true
+                self.closeStdinLocked()
+                if self.finished {
+                    cont.resume()
+                    return
+                }
+                self.shutdownWaiters.append(cont)
+                self.drainStdout()
+                self.drainStderr()
+                self.requestCancelOpenSources()
+                self.maybeFinish()
+            }
+        }
+    }
+
+    private func closeStdinLocked() {
+        guard !stdinClosed else { return }
+        stdinClosed = true
+        try? inWriteHandle.close()
+    }
+
+    private func requestCancelOpenSources() {
+        if outOpen && !outCanceling {
+            outCanceling = true
+            flushStdout()
+            outSource?.cancel()
+        }
+        if errOpen && !errCanceling {
+            errCanceling = true
+            stderrTail.close()
+            errSource?.cancel()
+        }
+    }
+
+    private func drainStdout() {
+        guard outOpen, !outCanceling else { return }
+        var buf = [UInt8](repeating: 0, count: 65_536)
+        while true {
+            let n = buf.withUnsafeMutableBytes { ptr in
+                Darwin.read(outFD, ptr.baseAddress, ptr.count)
+            }
+            if n > 0 {
+                let chunk = Data(buf[0..<n])
+                for item in framer.append(chunk) {
+                    emitLine(item, continuation)
+                }
+            } else if n == 0 {
+                outCanceling = true
+                flushStdout()
+                outSource?.cancel()
+                return
+            } else {
+                let err = errno
+                if err == EINTR { continue }
+                if err == EAGAIN || err == EWOULDBLOCK { return }
+                outCanceling = true
+                flushStdout()
+                outSource?.cancel()
+                return
+            }
+        }
+    }
+
+    private func drainStderr() {
+        guard errOpen, !errCanceling else { return }
+        var buf = [UInt8](repeating: 0, count: 65_536)
+        while true {
+            let n = buf.withUnsafeMutableBytes { ptr in
+                Darwin.read(errFD, ptr.baseAddress, ptr.count)
+            }
+            if n > 0 {
+                stderrTail.append(Data(buf[0..<n]))
+            } else if n == 0 {
+                errCanceling = true
+                stderrTail.close()
+                errSource?.cancel()
+                return
+            } else {
+                let err = errno
+                if err == EINTR { continue }
+                if err == EAGAIN || err == EWOULDBLOCK { return }
+                errCanceling = true
+                stderrTail.close()
+                errSource?.cancel()
+                return
+            }
+        }
+    }
+
+    private func flushStdout() {
+        for item in framer.flushPending() {
+            emitLine(item, continuation)
+        }
+    }
+
+    private func maybeFinish() {
+        guard !finished else { return }
+        let readyToFinish = shutdownWaiters.isEmpty
+            ? (exitedStatus != nil && !outOpen && !errOpen)
+            : (!outOpen && !errOpen)
+        guard readyToFinish else { return }
+        finished = true
+        flushStdout()
+        stderrTail.close()
+        closeStdinLocked()
+        try? inReadHandle.close()
+        try? outWriteHandle.close()
+        try? errWriteHandle.close()
+        if !suppressTerminationEvent, let status = exitedStatus {
+            logger.notice("transport_process_terminated status=\(status, privacy: .public)")
+            continuation.yield(.terminated(exitCode: status))
+        }
+        continuation.finish()
+        let waiters = shutdownWaiters
+        shutdownWaiters.removeAll()
+        for waiter in waiters {
+            waiter.resume()
+        }
+        let cb = onFinished
+        onFinished = nil
+        cb?()
+    }
+
+    private static func setNonBlocking(_ fd: Int32) {
+        let flags = fcntl(fd, F_GETFL, 0)
+        if flags >= 0 {
+            _ = fcntl(fd, F_SETFL, flags | O_NONBLOCK)
         }
     }
 }
@@ -114,9 +365,7 @@ public actor SubprocessStdioTransport: StdioTransportProtocol {
 
     private var process: Process?
     private var stdinPipe: Pipe?
-    private var stdoutPipe: Pipe?
-    private var stderrPipe: Pipe?
-    private var continuation: AsyncStream<TransportOutput>.Continuation?
+    private var monitor: ProcessIOMonitor?
     private var isShuttingDown = false
 
     public init(
@@ -166,6 +415,7 @@ public actor SubprocessStdioTransport: StdioTransportProtocol {
         isShuttingDown = false
         let proc = Process()
         let inPipe = Pipe()
+        _ = fcntl(inPipe.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
         let outPipe = Pipe()
         let errPipe = Pipe()
 
@@ -181,78 +431,56 @@ public actor SubprocessStdioTransport: StdioTransportProtocol {
         }
         proc.environment = env
 
-        let framer = LockedLineFramer()
+        var capturedCont: AsyncStream<TransportOutput>.Continuation?
         let stream = AsyncStream<TransportOutput>(bufferingPolicy: .unbounded) { cont in
-            self.continuation = cont
+            capturedCont = cont
         }
-        let cont = self.continuation
-
-        outPipe.fileHandleForReading.readabilityHandler = { handle in
-            let chunk = handle.availableData
-            if chunk.isEmpty {
-                handle.readabilityHandler = nil
-                for item in framer.flush() {
-                    Self.emitFramed(item, to: cont)
-                }
-                return
-            }
-            for item in framer.append(chunk) {
-                Self.emitFramed(item, to: cont)
-            }
+        guard let cont = capturedCont else {
+            throw TransportError.notRunning
         }
 
         // Drain stderr; raw content goes only to the private 0600 log file, never to OSLog.
         let tail = StderrLogTail()
-        errPipe.fileHandleForReading.readabilityHandler = { handle in
-            let chunk = handle.availableData
-            if chunk.isEmpty {
-                handle.readabilityHandler = nil
-                tail.close()
-            } else {
-                tail.append(chunk)
-            }
-        }
-
-        proc.terminationHandler = { [weak self] finished in
-            let status = finished.terminationStatus
-            outPipe.fileHandleForReading.readabilityHandler = nil
-            errPipe.fileHandleForReading.readabilityHandler = nil
-            // Drain any remaining buffered stdout bytes before signaling termination.
-            let tail = (try? outPipe.fileHandleForReading.readToEnd()) ?? Data()
-            if !tail.isEmpty {
-                for item in framer.append(tail) {
-                    Self.emitFramed(item, to: cont)
+        let ioMonitor = ProcessIOMonitor(
+            inPipe: inPipe,
+            outPipe: outPipe,
+            errPipe: errPipe,
+            stderrTail: tail,
+            continuation: cont,
+            logger: Self.logger,
+            emitLine: { item, target in
+                Self.emitFramed(item, to: target)
+            },
+            onFinished: { [weak self] in
+                Task { [weak self] in
+                    await self?.markExited()
                 }
             }
-            for item in framer.flush() {
-                Self.emitFramed(item, to: cont)
-            }
-            Self.logger.notice("transport_process_terminated status=\(status, privacy: .public)")
-            cont?.yield(.terminated(exitCode: status))
-            cont?.finish()
-            Task { [weak self] in
-                await self?.markExited()
-            }
+        )
+
+        proc.terminationHandler = { [weak ioMonitor] finished in
+            ioMonitor?.childExited(status: finished.terminationStatus)
         }
 
         do {
             try proc.run()
         } catch {
-            outPipe.fileHandleForReading.readabilityHandler = nil
-            errPipe.fileHandleForReading.readabilityHandler = nil
+            proc.terminationHandler = nil
             try? inPipe.fileHandleForWriting.close()
+            try? inPipe.fileHandleForReading.close()
             try? outPipe.fileHandleForReading.close()
+            try? outPipe.fileHandleForWriting.close()
             try? errPipe.fileHandleForReading.close()
-            cont?.finish()
-            self.continuation = nil
+            try? errPipe.fileHandleForWriting.close()
+            cont.finish()
             Self.logger.error("transport_launch_error")
             throw error
         }
 
+        ioMonitor.activate()
         self.process = proc
         self.stdinPipe = inPipe
-        self.stdoutPipe = outPipe
-        self.stderrPipe = errPipe
+        self.monitor = ioMonitor
         Self.logger.notice("transport_started pid=\(proc.processIdentifier, privacy: .public)")
         return stream
     }
@@ -274,23 +502,16 @@ public actor SubprocessStdioTransport: StdioTransportProtocol {
     public func shutdown() async {
         isShuttingDown = true
         let proc = process
-        let inPipe = stdinPipe
-        let outPipe = stdoutPipe
-        let errPipe = stderrPipe
-        let cont = continuation
+        let ioMonitor = monitor
 
         process = nil
         stdinPipe = nil
-        stdoutPipe = nil
-        stderrPipe = nil
-        continuation = nil
+        monitor = nil
 
-        outPipe?.fileHandleForReading.readabilityHandler = nil
-        errPipe?.fileHandleForReading.readabilityHandler = nil
         proc?.terminationHandler = nil
 
         // Closing stdin notifies `alterego stdio` to cancel active work and exit cleanly.
-        try? inPipe?.fileHandleForWriting.close()
+        ioMonitor?.closeStdin()
 
         if let proc, proc.isRunning {
             let pid = proc.processIdentifier
@@ -306,12 +527,7 @@ public actor SubprocessStdioTransport: StdioTransportProtocol {
             Self.logger.notice("transport_shutdown_complete pid=\(pid, privacy: .public)")
         }
 
-        try? inPipe?.fileHandleForReading.close()
-        try? outPipe?.fileHandleForReading.close()
-        try? outPipe?.fileHandleForWriting.close()
-        try? errPipe?.fileHandleForReading.close()
-        try? errPipe?.fileHandleForWriting.close()
-        cont?.finish()
+        await ioMonitor?.finishForShutdown()
     }
 
     public func activeProcessID() -> Int32? {
@@ -321,14 +537,9 @@ public actor SubprocessStdioTransport: StdioTransportProtocol {
 
     private func markExited() {
         if !isShuttingDown {
-            try? stdinPipe?.fileHandleForWriting.close()
-            try? stdoutPipe?.fileHandleForReading.close()
-            try? stderrPipe?.fileHandleForReading.close()
             process = nil
             stdinPipe = nil
-            stdoutPipe = nil
-            stderrPipe = nil
-            continuation = nil
+            monitor = nil
         }
     }
 

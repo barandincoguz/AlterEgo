@@ -950,3 +950,70 @@ def test_terminalde_yeni_oturum_yarim_isi_unutur(monkeypatch):
     monkeypatch.setattr("builtins.input", lambda *x: next(satir))
     dongu(*[None] * sum(p.default is p.empty for p in inspect.signature(dongu).parameters.values()))
     assert a.yarim is None and a.gorevler == [] and a.gecmis == []
+
+
+# ---------- eksik teslim: istenen dosya gerçekten yok mu? ----------
+@pytest.mark.parametrize("istek,adimlar", [
+    # Kaynak dosya başka klasörde ve Python'la okundu.
+    ("veri.csv dosyasını özetleyip ozet.md yaz.", lambda d, u: [
+        ("python_calistir", {"kod": f"print(open('{u}/veri.csv').read())"}), yaz(d / "ozet.md", "özet")]),
+    # Dosya başka klasöre kabukla yazıldı.
+    ("a.txt ve b.txt oluştur.", lambda d, u: [yaz(d / "a.txt", "1"), ("terminal", {"komut": f"echo 2 > {u}/b.txt"})]),
+    # Dokunma denen dosya, yazılan dosyanın yanında duruyor.
+    ("rapor.md dosyasını özetleyip ozet.md yaz, taslak.docx dosyasına dokunma.", lambda d, u: [
+        oku(u / "rapor.md"), yaz(u / "ozet.md", "özet")]),
+    # Dokunma denen dosya hiç yok.
+    ("a.md yaz ama gizli.txt oluşturma.", lambda d, u: [yaz(d / "a.md", "1")]),
+    # Yazılan dosya sonra klasörüyle taşındı.
+    ("a.txt ve b.txt yazıp klasörü arsiv yap.", lambda d, u: [
+        yaz(d / "k/a.txt", "1"), yaz(d / "k/b.txt", "2"), ("dosya_tasi", {"kaynak": str(d / "k"), "hedef": str(d / "arsiv")})]),
+    # Alt klasörlü ad, başka kökteki aynı dosyayı gösterir.
+    ("dis/veri.csv dosyasını oku, ozet.md yaz.", lambda d, u: [oku(u / "veri.csv"), yaz(d / "ozet.md", "özet")]),
+])
+def test_yapilan_is_eksik_teslim_sayilmaz(d, istek, adimlar):
+    u = d / "dis"
+    u.mkdir()
+    for ad in ("veri.csv", "rapor.md", "taslak.docx"):
+        (u / ad).write_text("x,1")
+    r = ajan(*[[a] for a in adimlar(d, u)], "Tamam.").calistir(istek)
+    assert r["durum"] == "tamam" and "eksik teslim" not in r["yanit"], r["yanit"]
+
+
+def test_devam_edilen_iste_onceki_dosya_eksik_sayilmaz(d):
+    a = ajan([yaz(d / "a.md", "1")], *[[oku(d / f"yok{i}")] for i in range(5)])
+    a.calistir("a.md ve b.md yaz.")
+    a.llm = Model([yaz(d / "b.md", "2")], "Tamam.")
+    r = a.calistir("devam et")
+    assert r["durum"] == "tamam" and "eksik teslim" not in r["yanit"], r["yanit"]
+
+
+def test_istenip_yazilmayan_dosya_soylenir_ve_iceriginde_gecmesi_yetmez(d):
+    r = ajan([yaz(d / "a.md", "b.md sonra yazılacak")], "İkisi de hazır.").calistir("a.md ve b.md yaz.")
+    assert r["kanit"] == "eksik" and "eksik teslim: b.md" in r["yanit"]
+
+
+def test_disa_yapilan_is_araya_baska_is_girince_yinelenmez(d, monkeypatch):
+    """A-B-A yalnız dosyada yeni iştir; aynı hatırlatıcı iki kez oluşmaz."""
+    from alterego import araclar as A
+    kurulan = []
+    monkeypatch.setattr(A.KAYIT["hatirlatici_ekle"], "fn", lambda b, **k: kurulan.append(k["baslik"]) or {"eklendi": k["baslik"], "dogrulandi": True})
+    h = lambda ad: [("hatirlatici_ekle", {"baslik": ad})]  # noqa: E731
+    ajan(h("Dişçi"), h("Fatura"), h("Dişçi"), "Tamam.").calistir("Dişçi ve fatura için hatırlatıcı kur.")
+    assert kurulan == ["Dişçi", "Fatura"]
+
+
+def test_ayni_konu_buyuk_harfle_ayni_dosyada_kalir_c_ile_cpp_ayrilir(tmp_path):
+    from alterego.hafiza import Hafiza
+    h = Hafiza(None, kasa=tmp_path / "kasa", arkaplan=False)
+    h.e5 = lambda **k: None
+    assert h._dosya("Barış Işık") == h._dosya("barış ışık") == h._dosya("Barış  Işık")
+    assert len({h._dosya(x) for x in ("C", "C++", "C#")}) == 3
+
+
+def test_takvim_bilgisiyle_gelen_bos_gun_hata_sayilmaz(monkeypatch):
+    """Google boş listeyi yanıta koymaz; varsayılan hatırlatıcılar dolu olsa da gün boştur."""
+    from alterego import bugun as G
+    bilgi = {"summary": "ben", "timeZone": "Europe/Istanbul", "accessRole": "owner", "defaultReminders": [{"method": "popup", "minutes": 10}]}
+    assert G._liste(bilgi, "events") == []
+    with pytest.raises(ValueError):
+        G._liste({**bilgi, "entries": []}, "events")

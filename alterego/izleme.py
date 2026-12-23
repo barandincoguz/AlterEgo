@@ -6,7 +6,7 @@ ayıklanabilir. Yığın: izleme/compose.yaml (Grafana + Loki + Tempo + Promethe
 
 Gizlilik: istek/yanıt metni, araç argümanı, ekrana yazılan metin ve ekran görüntüsü hiçbir sinyale girmez. Yalnız adlar,
 süreler, durumlar, token sayıları ve `guvenli()` ile maskelenmiş hata metni kaydedilir."""
-import contextlib, contextvars, datetime as dt, json, logging, os, re, socket, threading, time
+import contextlib, contextvars, datetime as dt, fcntl, inspect, json, logging, os, re, socket, threading, time, urllib.parse
 from opentelemetry import logs, metrics, trace
 from opentelemetry.trace import SpanKind, Status, StatusCode
 from . import ayar
@@ -32,8 +32,10 @@ def guvenli(metin, n=240):
     m = str(metin or "")
     if gizli_mi(m):
         return "[gizlendi]"
-    m = re.sub(r"[\w.+-]+@[\w-]+\.[\w.]+", "<e-posta>", m)
-    m = re.sub(r"(https?://[^/\s\"']+)[^\s\"']*", r"\1/…", m).replace(str(ayar.HOME), "~")
+    m = re.sub(r"(?i)\bBasic\s+[A-Za-z0-9+/=]{8,}", "Basic <gizli>", m)
+    m = re.sub(r"(https?://)[^/@\s\"']+@([^/\s\"']+)[^\s\"']*", r"\1<kimlik>@\2/…", m)
+    m = re.sub(r"(https?://[^/\s\"']+)[^\s\"']*", r"\1/…", m)
+    m = re.sub(r"[\w.+-]+@[\w-]+\.[\w.]+", "<e-posta>", m).replace(str(ayar.HOME), "~")
     return temiz(re.sub(r"\d{6,}", "<sayı>", m), n)
 
 
@@ -68,6 +70,16 @@ def iz_kimligi():
     return format(c.trace_id, "032x") if c.is_valid else None
 
 
+def _kirp(v, n=400):
+    if isinstance(v, str):
+        return v[:n]
+    if isinstance(v, dict):
+        return {k: _kirp(x, n) for k, x in list(v.items())[:50]}
+    if isinstance(v, (list, tuple)):
+        return [_kirp(x, n) for x in v[:50]]
+    return v
+
+
 def olay(ad, seviye="info", /, **alan):
     """Yapılandırılmış olay: yerel JSONL dosyası + (SDK takılıysa) Loki. Etkin ize ve göreve kendiliğinden bağlanır."""
     alan = {k: v for k, v in alan.items() if v is not None}
@@ -75,10 +87,17 @@ def olay(ad, seviye="info", /, **alan):
     try:
         d = ayar.EV / "iz"
         d.mkdir(exist_ok=True, mode=0o700)
-        satir = json.dumps({"t": round(time.time(), 2), "olay": ad, **({"seviye": seviye} if seviye != "info" else {}), **alan},
-                           ensure_ascii=False, default=str)[:4000]
+        kayit = {"t": round(time.time(), 2), "olay": _kirp(str(ad), 120),
+                 **({"seviye": seviye} if seviye != "info" else {}),
+                 **{k: _kirp(v) for k, v in alan.items()}}
+        satir = json.dumps(kayit, ensure_ascii=False, default=str)
         with _dosya_kilidi, open(d / f"{dt.date.today()}.jsonl", "a", encoding="utf-8") as f:
-            f.write(satir + "\n")
+            fcntl.flock(f.fileno(), fcntl.LOCK_EX)
+            try:
+                f.write(satir + "\n")
+                f.flush()
+            finally:
+                fcntl.flock(f.fileno(), fcntl.LOCK_UN)
     except OSError:
         pass
     n = _nitelik(alan)
@@ -94,11 +113,14 @@ def acik_mi():
 
 
 def ulasilabilir(uc=UC):
-    m = re.match(r"https?://([^:/]+):(\d+)", uc)
     try:
-        with socket.create_connection((m[1], int(m[2])), 0.2):
+        u = urllib.parse.urlsplit(uc)
+        if u.scheme not in ("http", "https") or not u.hostname:
+            return False
+        port = u.port or (443 if u.scheme == "https" else 80)
+        with socket.create_connection((u.hostname, port), 0.2):
             return True
-    except (OSError, TypeError):
+    except (OSError, TypeError, ValueError):
         return False
 
 
@@ -145,6 +167,9 @@ def kapat():
         with contextlib.suppress(Exception):
             if canli:
                 p.force_flush(2000)
+            if "timeout_millis" in inspect.signature(p.shutdown).parameters:
+                p.shutdown(timeout_millis=1000 if canli else 0)
+            else:
                 p.shutdown()
 
 
@@ -229,6 +254,8 @@ def chat_alani(profil, secim=None):
 
 def freefall_izle(Beyin, Saglayici):
     """Freefall'ın tur, karar ve model çağrılarını iz adımına çevirir. Komutların yalnız fiili yazılır, metni değil."""
+    if getattr(Saglayici.stream, "_alterego_izli", False):
+        return
     ilk = Saglayici.stream
 
     async def stream(sag, messages, *, images=(), **kw):
@@ -238,16 +265,23 @@ def freefall_izle(Beyin, Saglayici):
             {**chat_alani(profil), "gen_ai.provider.name": "omlx" if saglayici == "yerel" else saglayici, "gen_ai.request.model": model,
              "alterego.kaynak": "freefall", "alterego.goruntu": len(images)}))
         sag.kullanim = None
+        hata_oldu = False
         try:
             async for p in ilk(sag, messages, images=images, **kw):
                 yield p
-        except Exception as e:
-            hata(s, e)
+        except BaseException as e:
+            hata_oldu = True
+            if type(e).__name__ in ("Iptal", "CancelledError", "KeyboardInterrupt"):
+                s.set_attribute("alterego.iptal", True)
+            else:
+                hata(s, e)
             raise
         finally:
             model_niteligi(s, sag.kullanim)
             s.end()
-            model_olayi("freefall", profil, sag.kullanim, saglayici, model, sure=round(time.monotonic() - t0, 2), goruntu=len(images))
+            if not hata_oldu:
+                model_olayi("freefall", profil, sag.kullanim, saglayici, model, sure=round(time.monotonic() - t0, 2), goruntu=len(images))
+    stream._alterego_izli = True
     Saglayici.stream = stream
 
     def sar(yontem, ad, ozellik=lambda *a: {}, sonuc=lambda r: {}):

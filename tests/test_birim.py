@@ -1246,7 +1246,16 @@ def test_freefall_onay_etiketleri_sirali(monkeypatch):
     from freefall.server import dispatch
     from freefall.brain import loop as L
     from alterego.araclar import bilgisayar as B
-    for nesne, ad in ((OpenAICompatibleProvider, "headers"), (dispatch.WireGate, "ask"), (L.Brain, "run")):
+    for nesne, ad in (
+        (OpenAICompatibleProvider, "headers"),
+        (OpenAICompatibleProvider, "stream"),
+        (dispatch.WireGate, "ask"),
+        (L.Brain, "run"),
+        (L.Brain, "_turn"),
+        (L.Brain, "_decide"),
+        (B.Kopru, "_yamalandi"),
+        (B.Kopru, "_etkin_kopru"),
+    ):
         monkeypatch.setattr(nesne, ad, getattr(nesne, ad))
     k = object.__new__(B.Kopru)
     k.onaylar, k.onay_suresi, k.kayit = [], 0.0, "confirm"
@@ -2170,3 +2179,212 @@ def test_xlsx_sifirli_kod(tmp_path, girdi):
     p = tmp_path / "kod.xlsx"
     _xlsx(p, girdi)
     assert list(load_workbook(p).active.values)[-1] == ("00123", 0.25)
+
+
+# ---------- derin denetim (Batch 1) ----------
+def test_d01_a_b_a_yazimi_tekrar_korumasina_takilmaz(tmp_path):
+    d = tmp_path / "aba"
+    d.mkdir()
+    a = _denetim_ajan_sirali(Izin(RetSorucu()), d, [
+        [("dosya_yaz", {"yol": "durum.txt", "icerik": "A"})],
+        [("dosya_yaz", {"yol": "durum.txt", "icerik": "B"})],
+        [("dosya_yaz", {"yol": "durum.txt", "icerik": "A"})],
+        "Tamam.",
+    ])
+    r = a.calistir("durum.txt dosyasına sırayla A, B, A yaz.")
+    assert (d / "durum.txt").read_text() == "A"
+    assert r["durum"] == "tamam" and len(r["eylemler"]) == 3
+
+
+def test_d01_basarisiz_yazma_ve_okuma_tekrar_korumasini_silmez(tmp_path, monkeypatch):
+    d = tmp_path / "d01_koru"
+    d.mkdir()
+    sayac = []
+    gercek_yaz = A.KAYIT["dosya_yaz"].fn
+
+    def kontrollu_yaz(b, **kw):
+        sayac.append(kw["yol"])
+        return gercek_yaz(b, **kw)
+
+    monkeypatch.setattr(A.KAYIT["dosya_yaz"], "fn", kontrollu_yaz)
+    monkeypatch.setattr(A.KAYIT["bilgisayar"], "fn", lambda *a, **k: {"okundu": True, "ekran_sonucu": "done"})
+    a = _denetim_ajan_sirali(Izin(RetSorucu()), d, [
+        [("dosya_yaz", {"yol": "not.txt", "icerik": "bir", "ekle": True})],
+        [("dosya_yaz", {"yol": str(ayar.ROOT / "alterego/yasak.py"), "icerik": "x"})],
+        [("bilgisayar", {"gorev": "oku", "uygulama": "Notes", "sadece_oku": True})],
+        [("dosya_yaz", {"yol": "not.txt", "icerik": "bir", "ekle": True})],
+        "Tamam.",
+    ])
+    a.calistir("not.txt dosyasına bir kez bir yaz.")
+    assert (d / "not.txt").read_text() == "bir"
+    assert sayac.count("not.txt") == 1
+
+
+def test_d13_url_silinen_kopyalanan_ve_alt_dizin_yanlis_pozitif_vermez(tmp_path):
+    # URL içindeki dosya adı teslimat sayılmaz
+    d1 = tmp_path / "d13_url"
+    d1.mkdir()
+    a1 = _denetim_ajan_sirali(Izin(RetSorucu()), d1, [[("dosya_yaz", {"yol": "not.md", "icerik": "özet"})], "Tamam."])
+    r1 = a1.calistir("https://example.com/kaynak.pdf belgesini not.md dosyasına özetle.")
+    assert r1["kanit"] == "dogrulandi"
+
+    # dosya_sil ile kaldırılan dosya eksik teslim sayılmaz
+    d2 = tmp_path / "d13_sil"
+    d2.mkdir()
+    a2 = _denetim_ajan_sirali(Izin(RetSorucu()), d2, [
+        [("dosya_yaz", {"yol": "eski.txt", "icerik": "1"})],
+        [("dosya_sil", {"yol": "eski.txt"})],
+        [("dosya_yaz", {"yol": "yeni.txt", "icerik": "2"})],
+        "Tamam.",
+    ])
+    r2 = a2.calistir("eski.txt ve yeni.txt ile çalış.")
+    assert r2["kanit"] == "dogrulandi"
+
+    # düzenlenip taşınan dosya eksik teslim sayılmaz
+    d3 = tmp_path / "d13_duzen_kopya"
+    d3.mkdir()
+    (d3 / "a.txt").write_text("merhaba")
+    a3 = _denetim_ajan_sirali(Izin(RetSorucu()), d3, [
+        [("dosya_duzenle", {"yol": "a.txt", "eski": "merhaba", "yeni": "selam"})],
+        [("dosya_tasi", {"kaynak": "a.txt", "hedef": "b.txt"})],
+        "Tamam.",
+    ])
+    r3 = a3.calistir("a.txt ve b.txt hazırla.")
+    assert r3["kanit"] == "dogrulandi"
+
+    # Alt dizin verilen yolda başka klasördeki aynı basename yeterli sayılmaz
+    d4 = tmp_path / "d13_alt"
+    (d4 / "diger").mkdir(parents=True)
+    a4 = _denetim_ajan_sirali(Izin(RetSorucu()), d4, [
+        [("dosya_yaz", {"yol": "diger/app.py", "icerik": "x"})],
+        [("dosya_yaz", {"yol": "a.txt", "icerik": "y"})],
+        "Tamam.",
+    ])
+    r4 = a4.calistir("src/app.py ve a.txt oluştur.")
+    assert r4["kanit"] == "eksik" and "src/app.py" in r4["yanit"]
+
+
+def test_d16_ardisik_ayni_ekleme_yinelenmez(tmp_path):
+    d = tmp_path / "dedup"
+    d.mkdir()
+    a = _denetim_ajan_sirali(Izin(RetSorucu()), d, [
+        [("dosya_yaz", {"yol": "not.txt", "icerik": "bir", "ekle": True})],
+        [("dosya_yaz", {"yol": "not.txt", "icerik": "bir", "ekle": True})],
+        "Tamam.",
+    ])
+    a.calistir("not.txt dosyasına bir kez bir yaz.")
+    assert (d / "not.txt").read_text() == "bir"
+
+
+def _denetim_ajan_sirali(izin, dizin, turlar):
+    from alterego.ajan import Ajan
+
+    class Model:
+        iptal = threading.Event()
+        gelen = []
+
+        def sohbet(self, mesajlar, semalar=None, *a, **kw):
+            self.gelen.append([dict(m) for m in mesajlar])
+            t = turlar[min(len(self.gelen), len(turlar)) - 1]
+            c = [] if isinstance(t, str) else [{"id": f"{len(self.gelen)}-{i}", "ad": ad, "arguman": json.dumps(x)} for i, (ad, x) in enumerate(t)]
+            return dict(icerik=t if isinstance(t, str) else "", kullanim={"prompt_tokens": 25}, bitis="stop", cagrilar=c)
+    Model.gelen = []
+    return Ajan(Model(), izin, mod="test", dizin=dizin)
+
+
+def test_d05_baglam_kisaltma_sondaki_kisiti_korur(tmp_path):
+    d = tmp_path / "kis"
+    d.mkdir()
+    marker = "SON-KISIT-73"
+    uzun_istek = "Bu notu işle. " + "Deneme verisi. " * 210 + " Yalnız mavi satırlar. " + marker
+    a = _denetim_ajan_sirali(Izin(RetSorucu()), d, [[("dosya_listele", {"yol": "."})], "Tamam."])
+    a._son_prompt = 22000
+    a.calistir(uzun_istek)
+    assert len(a.llm.gelen) == 2
+    assert any(marker in (m.get("content") or "") for m in a.llm.gelen[1])
+    # zorla=True ve len(mesajlar) == 2 durumunda ilk kullanıcı mesajı da güvenle kısaltılır
+    mesajlar = [{"role": "system", "content": "s"}, {"role": "user", "content": "BAS " + "x" * 3000 + " " + marker}]
+    a._bagami_kis(mesajlar, zorla=True)
+    assert marker in mesajlar[1]["content"] and "…[kısaltıldı]…" in mesajlar[1]["content"] and len(mesajlar[1]["content"]) < 2500
+
+
+def test_d06_cjk_korunan_araliklar_ve_kaynakli_karakter():
+    from alterego.ajan import cjk_temizle, cjk_temizle_istege_gore
+    assert cjk_temizle("Tam ad 東京-07.pdf") == "Tam ad 東京-07.pdf"
+    assert cjk_temizle("Günde约 東京-07.pdf") == "Günde 東京-07.pdf"
+    assert cjk_temizle("Adres https://example.com/東京 ve 约") == "Adres https://example.com/東京 ve "
+    assert cjk_temizle("Kod `東京` ve ```\n東京\n``` ve 约") == "Kod `東京` ve ```\n東京\n``` ve "
+    assert cjk_temizle('Adı "東京" ve 约') == 'Adı "東京" ve '
+    assert cjk_temizle("Ali'nin 约 kitabı'nda") == "Ali'nin  kitabı'nda"
+    assert cjk_temizle_istege_gore("Türkçe istek", "Dosya 東京", izinli="tool: 東京-07.pdf") == "Dosya 東京"
+
+
+def test_d06_akis_parcalari_arac_ciktisindaki_cjk_korunur(tmp_path):
+    from alterego.ajan import Ajan
+    d = tmp_path / "akis_cjk"
+    d.mkdir()
+    (d / "東京-07.pdf").write_bytes(b"%PDF")
+    akislar = []
+
+    class Model:
+        iptal = threading.Event()
+        tur = 0
+
+        def sohbet(self, mesajlar, semalar=None, profil="genel", akis=None, **kw):
+            self.tur += 1
+            if self.tur == 1:
+                return dict(icerik="", kullanim={}, bitis="tool_calls",
+                            cagrilar=[{"id": "c1", "ad": "dosya_listele", "arguman": json.dumps({"yol": "."})}])
+            if akis:
+                akis("東京")
+                akis("-07.pdf")
+            return dict(icerik="東京-07.pdf", kullanim={}, bitis="stop", cagrilar=[])
+
+    class UI:
+        def durum(self, s): pass
+        def dusunuyor(self, p): pass
+        def akis(self, s): pass
+        def arac(self, ad, args): pass
+        def arac_sonuc(self, ad, ok, dog, sure): pass
+        def bitti(self): pass
+        def taslak(self, kimlik, adim, parca):
+            akislar.append(parca)
+
+    r = Ajan(Model(), Izin(RetSorucu()), mod="test", dizin=d, arayuz=UI()).calistir("Dosyaları listele ve adını yaz.")
+    assert "".join(akislar) == "東京-07.pdf" and r["yanit"] == "東京-07.pdf"
+
+
+def test_d13_eksik_teslim_ve_hedef_bazli_acik_hata(tmp_path):
+    d1 = tmp_path / "d13_eksik"
+    d1.mkdir()
+    a1 = _denetim_ajan_sirali(Izin(RetSorucu()), d1, [[("dosya_yaz", {"yol": "a.txt", "icerik": "deneme"})], "İki dosya da hazır."])
+    r1 = a1.calistir("a.txt ve b.txt oluştur, ikisine de deneme yaz.")
+    assert r1["kanit"] == "eksik" and "b.txt" in r1["yanit"]
+
+    d2 = tmp_path / "d13_tam"
+    d2.mkdir()
+    a2 = _denetim_ajan_sirali(Izin(RetSorucu()), d2, [
+        [("dosya_yaz", {"yol": "a.txt", "icerik": "deneme"})],
+        [("dosya_yaz", {"yol": "b.txt", "icerik": "deneme"})],
+        "İki dosya da hazır.",
+    ])
+    r2 = a2.calistir("a.txt ve b.txt oluştur, ikisine de deneme yaz.")
+    assert r2["kanit"] == "dogrulandi"
+
+    # Dosya A'nın başarısı, Dosya B'deki açık hatayı temizlememeli
+    d3 = tmp_path / "d13_hedef"
+    d3.mkdir()
+    a3 = _denetim_ajan_sirali(Izin(RetSorucu()), d3, [
+        [("dosya_yaz", {"yol": str(ayar.ROOT / "alterego/yasak.py"), "icerik": "x"})],
+        [("dosya_yaz", {"yol": "ok.txt", "icerik": "tamam"})],
+        "Tamam.",
+    ])
+    r3 = a3.calistir("Dosyaları yaz.")
+    assert r3["durum"] == "dogrulanamadi"
+
+
+def test_bug10_gecmis_turlari_son_12_tur():
+    a = _denetim_ajan_sirali(Izin(RetSorucu()), IS, ["tamam"])
+    a.gecmis = [{"role": "user" if i % 2 == 0 else "assistant", "content": f"m{i}"} for i in range(30)]
+    son = a._gecmis_turlari(bulut=False)
+    assert len(son) == 24 and son[0]["content"] == "m6" and son[-1]["content"] == "m29"

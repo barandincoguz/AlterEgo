@@ -73,7 +73,7 @@ def hatalar(gun=2, n=30):
                     k = json.loads(x)
                 except ValueError:
                     continue
-                if k.get("seviye") in ("uyari", "hata"):
+                if k.get("seviye") in ("uyari", "hata") and isinstance(k.get("t"), (int, float)) and not isinstance(k.get("t"), bool):
                     satirlar.append(k)
     satirlar = sorted(satirlar, key=lambda k: k["t"])[-n:]
     return "\n".join(

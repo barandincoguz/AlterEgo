@@ -25,7 +25,8 @@ struct MemoryPaneView: View {
                         .toggleStyle(.checkbox)
                         .font(.callout)
                         .onChange(of: includeRetired) { _, newValue in
-                            if !searchInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            if newValue != store.includeRetiredMemories,
+                               !searchInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                                 Task { await store.searchMemory(query: searchInput, includeRetired: newValue) }
                             }
                         }

@@ -40,7 +40,7 @@ KAYDETME = re.compile(
 # "kaydetmeden kapatma", "kaydetmeyi unutma", "don't forget to save": iki olumsuz bir isteği anlatır
 KAYDETMEYI_UNUTMA = re.compile(r"\bkaydetmeden\s+(?:kapat|çık|bırak|geç|bitir|ayrıl)m[ae](?:y[ıi]n)?\b|\b(?:kaydetmeyi|kaydı)\s+unutma\w*|"
                                r"\b(?:do not|don['’]?t)\s+(?:forget\s+to\s+save|(?:close|quit|leave|exit)(?:\s+\w+){0,3}?\s+without\s+saving)\b", re.I)
-_OLUMSUZ = re.compile(r"\b\w{2,}m[ae](?:d[ae]n|y[ıi]n(?:[ıi]z)?|s[ıi]n(?:l[ae]r)?|z\w*|y[ae]ca\w+|m[ae]\w*)?\b(?!\s+önce)|\w{2,}m[ıiuü]yor\w*|"
+OLUMSUZ = re.compile(r"\b\w{2,}m[ae](?:d[ae]n|y[ıi]n(?:[ıi]z)?|s[ıi]n(?:l[ae]r)?|z\w*|y[ae]ca\w+|m[ae]\w*)?\b(?!\s+önce)|\w{2,}m[ıiuü]yor\w*|"
                       r"\b(?:yok|değil\w*|asla|sakın|not|never|without|\w+n['’]t|cannot)\b", re.I)
 
 
@@ -52,7 +52,7 @@ def _kayit_politikasi(istek):
     if KAYDETME.search(istek):
         return "deny"
     m = re.search(rf"\b(?:kaydet|kaydedip|kaydederek|save)\b((?:(?!\b{_BAGLAC})[^.,;!?\n])*)", istek, re.I)
-    return "confirm" if not m or _OLUMSUZ.search(m[1]) else "replace"
+    return "confirm" if not m or OLUMSUZ.search(m[1]) else "replace"
 
 
 def _dokunma_ayari():
@@ -201,11 +201,17 @@ _sinav_adresi = contextvars.ContextVar("sinav_adresi", default=None)  # yalnız 
 
 class Kopru:
     _tek = None
+    _tek_kilit = threading.Lock()
+    _yamalandi = False
+    _etkin_kopru = None
+    onay_basi = None  # kullanıcı şu an bir onayı düşünüyorsa başladığı an
 
     @classmethod
     def al(cls):
         if cls._tek is None:
-            cls._tek = Kopru()
+            with cls._tek_kilit:
+                if cls._tek is None:
+                    cls._tek = Kopru()
         return cls._tek
 
     def __init__(self):
@@ -239,7 +245,8 @@ class Kopru:
         """Dosyaya yalnız yerel yapılandırma yazılır. Bulut adresi ve anahtarı bellekte kalır: ajan dosyaları okuyabiliyor."""
         from freefall.config import load_config
         from .. import saglayici
-        ayar.anahtar()
+        if not s.bulut or os.environ.get("OPENAI_COMPATIBLE_API_KEY") or (ayar.RUNTIME / "private/client").exists():
+            ayar.anahtar()
         d = ayar.EV / "freefall"
         (d / "runs").mkdir(parents=True, exist_ok=True)
         cfgp = d / "config.toml"
@@ -269,55 +276,69 @@ class Kopru:
             raise AracHatasi("Freefall yalnız seçili modelin adresine bağlanabilir.")
 
     def _yamala(self):
-        from freefall.providers.openai_compatible import OpenAICompatibleProvider
-        from freefall.server import dispatch
-        from freefall.brain import loop as L
-        kopru = self
-        ilk_baslik = OpenAICompatibleProvider.headers
+        with Kopru._tek_kilit:
+            Kopru._etkin_kopru = self
+            if Kopru._yamalandi:
+                return
+            from freefall.providers.openai_compatible import OpenAICompatibleProvider
+            from freefall.server import dispatch
+            from freefall.brain import loop as L
+            ilk_baslik = OpenAICompatibleProvider.headers
 
-        def denetli_baslik(saglayici):
-            kopru.adres_denetle(saglayici.base_url)
-            return ilk_baslik(saglayici)  # Önek önbelleği yalnız RAM'de (model.py: hot_cache_only); diske yazılmaz.
+            def denetli_baslik(saglayici):
+                Kopru._etkin_kopru.adres_denetle(saglayici.base_url)
+                return ilk_baslik(saglayici)  # Önek önbelleği yalnız RAM'de (model.py: hot_cache_only); diske yazılmaz.
 
-        OpenAICompatibleProvider.headers = denetli_baslik
+            OpenAICompatibleProvider.headers = denetli_baslik
 
-        async def ask(gate, cmd, verdict):
-            ozet = temiz(f"{cmd.raw}", 300)
-            neden = temiz(getattr(verdict, "reason", "") or "", 300)
-            kayit = {"komut": ozet, "neden": neden, "onay": False}
-            kopru.onaylar.append(kayit)
-            olay = kopru.iptal
-            if kopru.sorucu is None or olay.is_set():
-                return False
-            t = kopru.onay_basi = time.time()
-            oturum = gate.s
-            await oturum.label("Waiting for you")  # İstemci "kullanıcı devraldı" sayıp görevi durdurmasın.
-            try:
-                kayit["onay"] = bool(await asyncio.to_thread(kopru.sorucu, "bilgisayar", f"Ekranda kritik eylem: {ozet}",
-                                                             f"Freefall bu adımı riskli buldu: {neden}"))
-            finally:
-                kopru.onay_suresi, kopru.onay_basi = kopru.onay_suresi + time.time() - t, None  # kullanıcının düşündüğü süre
-                # Hangi kural sordu? Ekrandaki adlar tırnak içinde gelir ve kayda girmez.
-                izleme.olay("ekran_onayi", fiil=cmd.verb, onay=kayit["onay"], neden=re.sub(r'"[^"]*"?', '"…"', neden))
-                await oturum.label("Working")
-            return kayit["onay"] and kopru.iptal is olay and not olay.is_set()
+            async def ask(gate, cmd, verdict):
+                kopru = Kopru._etkin_kopru
+                ozet = temiz(f"{cmd.raw}", 300)
+                neden = temiz(getattr(verdict, "reason", "") or "", 300)
+                kayit = {"komut": ozet, "neden": neden, "onay": None}
+                kopru.onaylar.append(kayit)
+                olay = kopru.iptal
+                if kopru.sorucu is None or olay.is_set():
+                    kayit["onay"] = False
+                    return False
+                t = kopru.onay_basi = time.time()
+                oturum = gate.s
+                try:
+                    await oturum.label("Waiting for you")  # İstemci "kullanıcı devraldı" sayıp görevi durdurmasın.
+                    sonuc = bool(await asyncio.to_thread(kopru.sorucu, "bilgisayar", f"Ekranda kritik eylem: {ozet}",
+                                                         f"Freefall bu adımı riskli buldu: {neden}"))
+                    kayit["onay"] = sonuc and kopru.iptal is olay and not olay.is_set()
+                finally:
+                    if kayit["onay"] is None:
+                        kayit["onay"] = False
+                    kopru.onay_suresi, kopru.onay_basi = kopru.onay_suresi + time.time() - t, None  # kullanıcının düşündüğü süre
+                    # Hangi kural sordu? Ekrandaki adlar tırnak içinde gelir ve kayda girmez.
+                    izleme.olay("ekran_onayi", fiil=cmd.verb, onay=kayit["onay"],
+                                neden=izleme.guvenli(re.sub(r'"[^"]*"?', '"…"', neden)))
+                    try:
+                        await oturum.label("Working")
+                    except Exception:
+                        pass
+                return bool(kayit["onay"])
 
-        dispatch.WireGate.ask = ask
-        orijinal = L.Brain.run
+            dispatch.WireGate.ask = ask
+            orijinal = L.Brain.run
 
-        async def run(brain, task):
-            brain.decision_timeout = 18.0  # Yerel motor tek kuyruk, doğrulamayı kapatma.
-            brain.cfg.max_tokens = 2000  # sınıra görünmeyen düşünme de dahil: 600'de plan boş dönebiliyordu
-            brain.cfg.overlap = brain.cfg.replan_check = False  # aynı kuyruğa üst üste istek yalnız yavaşlatır
-            brain.frame_evidence = _ipucu
-            brain.expected_visible = getattr(brain.executor.s, "expected_visible", None)
-            brain.gate.save_policy = kopru.kayit
-            r = await orijinal(brain, task)
-            kopru.sonuclar[task] = (r, list(brain.said))
-            return r
+            async def run(brain, task):
+                kopru = Kopru._etkin_kopru
+                brain.decision_timeout = 18.0  # Yerel motor tek kuyruk, doğrulamayı kapatma.
+                brain.cfg.max_tokens = 2000  # sınıra görünmeyen düşünme de dahil: 600'de plan boş dönebiliyordu
+                brain.cfg.overlap = brain.cfg.replan_check = False  # aynı kuyruğa üst üste istek yalnız yavaşlatır
+                brain.frame_evidence = _ipucu
+                brain.expected_visible = getattr(brain.executor.s, "expected_visible", None)
+                brain.gate.save_policy = kopru.kayit
+                r = await orijinal(brain, task)
+                kopru.sonuclar[task] = (r, list(brain.said))
+                return r
 
-        L.Brain.run = run
-        izleme.freefall_izle(L.Brain, OpenAICompatibleProvider)
+            L.Brain.run = run
+            izleme.freefall_izle(L.Brain, OpenAICompatibleProvider)
+            Kopru._yamalandi = True
 
     async def _sunucu(self):
         from websockets.asyncio.server import serve
@@ -386,7 +407,7 @@ class Kopru:
                 if t == "computer.commands" and any(not c["line"].startswith("release ") for c in kw["cmds"]):
                     if hedef and not gecis and _asn() != hedef:
                         odak_kaybi = True
-                    if yasak or odak_kaybi or iptal.is_set() or any(not o["onay"] for o in self.onaylar):
+                    if yasak or odak_kaybi or iptal.is_set() or any(o.get("onay") is not True for o in self.onaylar):
                         raise asyncio.CancelledError()
                 if t in ("error", "task.updated", "answer", "say"):
                     olaylar.append((t, json.dumps(kw, ensure_ascii=False, default=str)[:400]))
@@ -405,7 +426,7 @@ class Kopru:
                     if iptal.is_set() or _asn() == hedef:
                         break
                     await asyncio.sleep(.1)
-                if _asn() != hedef or iptal.is_set() or any(not o["onay"] for o in self.onaylar):
+                if _asn() != hedef or iptal.is_set() or any(o.get("onay") is not True for o in self.onaylar):
                     return {"ekran_sonucu": "odak_yok", "not": "Freefall hedef uygulamayı öne alamadı."}
                 await asyncio.sleep(.45)
             if self.sadece_oku:
@@ -466,7 +487,7 @@ class Kopru:
             bu_gorev = oku()
             if yasak:
                 durum = "kisit_engelledi"
-            elif any(not o.get("onay") for o in self.onaylar):
+            elif any(o.get("onay") is not True for o in self.onaylar):
                 durum = "onay_verilmedi"  # reddedilen adım yapılmadı: model "done" dese de iş tamamlanmış sayılmaz
             elif odak_kaybi or "nack user-input" in bu_gorev:
                 durum = "kullanici_devraldi"
@@ -497,18 +518,23 @@ class Kopru:
             if s is not None:
                 try:
                     await s.stop(False)
-                except Exception:
+                except BaseException:
                     pass
             self.istemci = None
             try:
                 if proc.returncode is None:
                     proc.terminate()
                     await asyncio.wait_for(proc.wait(), 3)
-            except asyncio.TimeoutError:
-                proc.kill()
-                await proc.wait()
-            except ProcessLookupError:
-                pass
+            except BaseException:
+                if proc.returncode is None:
+                    try:
+                        proc.kill()
+                    except ProcessLookupError:
+                        pass
+                    try:
+                        await proc.wait()
+                    except BaseException:
+                        pass
             finally:
                 log.close()
 
@@ -781,21 +807,39 @@ def ocr_png(png: bytes):
       "Bilgisayar görevinden sonra sonucu doğrulamak için de kullan.",
       bolge=("string", "isteğe bağlı 'x,y,genişlik,yükseklik' (nokta)", False))
 def ekran_oku(b, bolge=None):
-    import tempfile
+    import io, tempfile
     if b.mod != "etkilesimli" or ekran_kilitli():
         raise AracHatasi("Ekran yalnız etkileşimli oturumda ve kilit açıkken okunur.")
     with tempfile.NamedTemporaryFile(suffix=".png") as f:
         args = ["screencapture", "-x", "-t", "png"]
         if bolge:
             args += ["-R", bolge.replace(" ", "")]
-        subprocess.run(args + [f.name], check=True, timeout=20)
+        try:
+            subprocess.run(args + [f.name], check=True, timeout=20)
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as e:
+            raise AracHatasi(f"Ekran görüntüsü alınamadı: {type(e).__name__}") from e
         from PIL import Image
-        im = Image.open(f.name)
-        w, h = im.size
-        if max(w, h) > 4096:
-            im.thumbnail((4096, 4096))
-            im.save(f.name)
-        satirlar = ocr_png(Path(f.name).read_bytes())
+        with Image.open(f.name) as im:
+            w, h = im.size
+            if max(w, h) > 4096:
+                im.thumbnail((4096, 4096))
+            rgb = im.convert("RGB")
+            buf = io.BytesIO()
+            rgb.save(buf, "PNG")
+            veri = buf.getvalue()
+            if len(veri) > 8 * 1024 * 1024:
+                for kalite in (85, 70, 50):
+                    buf = io.BytesIO()
+                    rgb.save(buf, "JPEG", quality=kalite)
+                    veri = buf.getvalue()
+                    if len(veri) <= 8 * 1024 * 1024:
+                        break
+                if len(veri) > 8 * 1024 * 1024:
+                    rgb.thumbnail((2048, 2048))
+                    buf = io.BytesIO()
+                    rgb.save(buf, "JPEG", quality=70)
+                    veri = buf.getvalue()
+        satirlar = ocr_png(veri)
     metin = "\n".join(f"{r['text']}  @({r['box'][0]:.2f},{r['box'][1]:.2f})" for r in satirlar if r["confidence"] > 0.3)
     return {"boyut": f"{w}x{h}", "metin": harici("ekran", metin, 8000),
             "not": "konumlar 0-1 arası (sol, üst)"}

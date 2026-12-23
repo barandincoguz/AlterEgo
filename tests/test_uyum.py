@@ -560,3 +560,11 @@ def test_ayni_anda_yazilan_ayarlar_kaybolmaz():
     with ThreadPoolExecutor(8) as h:
         list(h.map(lambda i: ayar.ayar_yaz(**{f"a{i}": i}), range(120)))
     assert {k: v for k, v in ayar.ayarlar().items() if k[1:].isdigit()} == {f"a{i}": i for i in range(120)}
+
+
+def test_bug02_baglam_sozu_sinirsizsa_diger_kurallara_gecer():
+    s = _ds(saglayici="ozel", model="m", adres="https://a.com/v1", baglam=131072)
+    ileti = "context error: unsupported parameter stream_options"
+    assert U.uyarla(s, ileti, dict(ISTEK)) == replace(s, uyum=("stream_options",))
+    ileti2 = "context error: max_tokens must be less than or equal to 8192"
+    assert U.uyarla(s, ileti2, dict(ISTEK)) == replace(s, cikti=8192)

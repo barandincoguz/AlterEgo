@@ -49,6 +49,7 @@ public final class SessionStore {
     public private(set) var isChoosingModel = false
     public var modelFeedback: ModelFeedback?
     private var modelListRequest: String?
+    private var modelSettingsRequest: String?
 
     // Protocol diagnostics counters (safe metadata only)
     public var rejectedMalformedCount: Int = 0
@@ -58,6 +59,8 @@ public final class SessionStore {
     private var transportFactory: @Sendable () -> any StdioTransportProtocol
     private var activeTransport: (any StdioTransportProtocol)?
     private var listenerTask: Task<Void, Never>?
+    private var connectionToken: UInt64 = 0
+    private var openConversationToken: UInt64 = 0
 
     private var sessionEpoch: UInt64 = 0
     private var requestEpochs: [String: UInt64] = [:]
@@ -123,10 +126,10 @@ public final class SessionStore {
 
     // MARK: - Lifecycle
     public func connect() async {
-        await stopCurrentTransport(markDisconnected: false)
+        let token = await stopCurrentTransport(markDisconnected: false)
+        guard !Task.isCancelled, self.connectionToken == token else { return }
         connectionState = .connecting
         statusNotice = nil
-        pendingVoiceRequests.removeAll()
         forgetBackendState()
 
         let transport = transportFactory()
@@ -134,9 +137,13 @@ public final class SessionStore {
 
         do {
             let stream = try await transport.start()
+            guard !Task.isCancelled, self.connectionToken == token else {
+                await transport.shutdown()
+                return
+            }
             listenerTask = Task { [weak self] in
-                guard let self else { return }
                 for await output in stream {
+                    guard let self, !Task.isCancelled, self.connectionToken == token else { return }
                     await self.handleTransportOutput(output)
                 }
             }
@@ -146,11 +153,19 @@ public final class SessionStore {
             let statusReq = makeRequestID(prefix: "durum")
             pendingUtilityRequests[historyReq] = "gecmis"
             pendingUtilityRequests[statusReq] = "sistem_durumu"
-            try await transport.send(.gecmis(istek: historyReq))
-            try await transport.send(.sistemDurumu(istek: statusReq))
+            do {
+                try await transport.send(.gecmis(istek: historyReq))
+                try await transport.send(.sistemDurumu(istek: statusReq))
+            } catch {
+                pendingUtilityRequests.removeValue(forKey: historyReq)
+                pendingUtilityRequests.removeValue(forKey: statusReq)
+                throw error
+            }
         } catch TransportError.binaryNotFound {
+            guard self.connectionToken == token else { return }
             connectionState = .disconnected(reason: "alterego yürütülebilir dosyası bulunamadı. bin/alterego yolunu kontrol edin.")
         } catch {
+            guard self.connectionToken == token else { return }
             connectionState = .disconnected(reason: "Arka plan süreci başlatılamadı.")
         }
     }
@@ -165,7 +180,11 @@ public final class SessionStore {
         guard connectionState.isReady, !isBusy, let transport = activeTransport else { return }
         let reqID = makeRequestID(prefix: "durum")
         pendingUtilityRequests[reqID] = "sistem_durumu"
-        try? await transport.send(.sistemDurumu(istek: reqID))
+        do {
+            try await transport.send(.sistemDurumu(istek: reqID))
+        } catch {
+            pendingUtilityRequests.removeValue(forKey: reqID)
+        }
     }
 
     public func startModel() async {
@@ -196,16 +215,39 @@ public final class SessionStore {
 
     // MARK: - Model settings
     public func loadModelSettings() async {
-        await sendModelCommand("model_ayar") { .modelAyar(istek: $0) }
+        guard connectionState.isReady, let transport = activeTransport else { return }
+        let reqID = makeRequestID(prefix: "model")
+        modelSettingsRequest = reqID
+        pendingUtilityRequests[reqID] = "model_ayar"
+        do {
+            try await transport.send(.modelAyar(istek: reqID))
+        } catch {
+            pendingUtilityRequests.removeValue(forKey: reqID)
+            if modelSettingsRequest == reqID {
+                modelSettingsRequest = nil
+                modelFeedback = ModelFeedback(text: "İstek gönderilemedi.", isError: true)
+            }
+        }
     }
 
     /// `key`: henüz kaydedilmemiş anahtar. Model seçilmeden liste alınabilsin diye yalnız bu istekte kullanılır.
     public func loadModels(provider: String, address: String = "", key: String? = nil) async {
         clearModelList()
-        modelListRequest = await sendModelCommand("model_listesi") {
-            .modelListesi(istek: $0, sorgu: ModelChoice(provider: provider, model: "", address: address, noRetention: true, fallback: true, key: key))
+        guard connectionState.isReady, let transport = activeTransport else { return }
+        let reqID = makeRequestID(prefix: "model")
+        modelListRequest = reqID
+        isLoadingModels = true
+        pendingUtilityRequests[reqID] = "model_listesi"
+        do {
+            try await transport.send(.modelListesi(istek: reqID, sorgu: ModelChoice(provider: provider, model: "", address: address, noRetention: true, fallback: true, key: key)))
+        } catch {
+            pendingUtilityRequests.removeValue(forKey: reqID)
+            if modelListRequest == reqID {
+                modelListRequest = nil
+                isLoadingModels = false
+                modelFeedback = ModelFeedback(text: "İstek gönderilemedi.", isError: true)
+            }
         }
-        isLoadingModels = modelListRequest != nil
     }
 
     public func clearModelList() {
@@ -223,7 +265,19 @@ public final class SessionStore {
 
     public func deleteModelKey(provider: String) async {
         modelFeedback = nil
-        await sendModelCommand("model_anahtar_sil") { .modelAnahtarSil(istek: $0, saglayici: provider) }
+        guard connectionState.isReady, let transport = activeTransport else { return }
+        let reqID = makeRequestID(prefix: "model")
+        modelSettingsRequest = reqID
+        pendingUtilityRequests[reqID] = "model_anahtar_sil"
+        do {
+            try await transport.send(.modelAnahtarSil(istek: reqID, saglayici: provider))
+        } catch {
+            pendingUtilityRequests.removeValue(forKey: reqID)
+            if modelSettingsRequest == reqID {
+                modelSettingsRequest = nil
+                modelFeedback = ModelFeedback(text: "İstek gönderilemedi.", isError: true)
+            }
+        }
     }
 
     @discardableResult
@@ -364,6 +418,9 @@ public final class SessionStore {
             statusNotice = "Sohbet açılamadı."
             return
         }
+        openConversationToken &+= 1
+        let opToken = openConversationToken
+        let connToken = connectionToken
         sessionEpoch &+= 1
         statusNotice = nil
         currentConversationID = conv.id
@@ -391,9 +448,17 @@ public final class SessionStore {
         pendingUtilityRequests[yukleID] = "gecmis_yukle"
         do {
             try await transport.send(.yeni(istek: yeniID))
+            guard openConversationToken == opToken, connectionToken == connToken else {
+                pendingUtilityRequests.removeValue(forKey: yukleID)
+                return
+            }
             try await transport.send(.gecmisYukle(istek: yukleID, turlar: resumePayload(from: conv.turns)))
         } catch {
-            statusNotice = "Sohbet arka plana yüklenemedi."
+            pendingUtilityRequests.removeValue(forKey: yeniID)
+            pendingUtilityRequests.removeValue(forKey: yukleID)
+            if openConversationToken == opToken, connectionToken == connToken {
+                statusNotice = "Sohbet arka plana yüklenemedi."
+            }
         }
     }
 
@@ -523,6 +588,12 @@ public final class SessionStore {
         do {
             try await transport.send(.iptal(istek: targetID))
         } catch {
+            if activeRequestID == targetID || pendingSubmissionRequestID == targetID {
+                isCancelingActiveTask = false
+                if let idx = turnIndex(for: targetID), !turns[idx].status.isTerminal {
+                    turns[idx].status = .running
+                }
+            }
             statusNotice = "İptal komutu gönderilemedi."
         }
     }
@@ -547,14 +618,21 @@ public final class SessionStore {
 
         do {
             try await transport.send(.onay(istek: current.istek, soru: soru, kabul: kabul))
-            pendingApproval = nil
-            if let idx = turnIndex(for: current.istek), !isCancelingActiveTask {
+            if pendingApproval?.soru == soru {
+                pendingApproval = nil
+            }
+            if activeRequestID == current.istek,
+               let idx = turnIndex(for: current.istek),
+               !isCancelingActiveTask,
+               !turns[idx].status.isTerminal {
                 turns[idx].status = .running
             }
             Self.logger.notice("session_approval_sent decision=\(kabul, privacy: .public)")
             return true
         } catch {
-            pendingApproval = nil
+            if pendingApproval?.soru == soru {
+                pendingApproval = nil
+            }
             statusNotice = "Onay yanıtı arka plana iletilemedi."
             return false
         }
@@ -563,6 +641,7 @@ public final class SessionStore {
     public func startNewSession() async {
         guard let transport = activeTransport else { return }
         sessionEpoch &+= 1
+        openConversationToken &+= 1
         statusNotice = nil
 
         if isBusy {
@@ -571,13 +650,27 @@ public final class SessionStore {
             return
         }
 
+        resetSessionForNewChat()
         let reqID = makeRequestID(prefix: "yeni")
-        pendingUtilityRequests[reqID] = "yeni"
+        pendingUtilityRequests[reqID] = "yeni_ac"
         do {
             try await transport.send(.yeni(istek: reqID))
         } catch {
+            pendingUtilityRequests.removeValue(forKey: reqID)
             statusNotice = "Yeni sohbet başlatılamadı."
         }
+    }
+
+    private func resetSessionForNewChat() {
+        currentConversationID = UUID()
+        storedTurns = []
+        pendingVoiceRequests.removeAll()
+        voiceDraft = nil
+        turns.removeAll()
+        isPrivateSession = false
+        pendingApproval = nil
+        freefallState = .idle
+        statusNotice = nil
     }
 
     // MARK: - Memory Actions (Read / User-Controlled Retire & Update only)
@@ -604,6 +697,7 @@ public final class SessionStore {
         do {
             try await transport.send(.hafiza(istek: reqID, sorgu: q, gecmis: includeRetiredMemories))
         } catch {
+            pendingUtilityRequests.removeValue(forKey: reqID)
             isSearchingMemory = false
             memoryFeedback = "Hafıza sorgusu gönderilemedi."
         }
@@ -621,6 +715,7 @@ public final class SessionStore {
         do {
             try await transport.send(.hafizaUnut(istek: reqID, konu: record.konu, bilgi: record.bilgi))
         } catch {
+            pendingUtilityRequests.removeValue(forKey: reqID)
             isMutatingMemory = false
             memoryFeedback = "Kayıt geçmişe alınamadı."
         }
@@ -649,6 +744,7 @@ public final class SessionStore {
                 yeniBilgi: cleaned
             ))
         } catch {
+            pendingUtilityRequests.removeValue(forKey: reqID)
             isMutatingMemory = false
             memoryFeedback = "Kayıt güncellenemedi."
         }
@@ -861,7 +957,11 @@ public final class SessionStore {
                 pendingNewSessionAfterCancel = false
                 let reqID = makeRequestID(prefix: "yeni")
                 pendingUtilityRequests[reqID] = "yeni"
-                try? await transport.send(.yeni(istek: reqID))
+                do {
+                    try await transport.send(.yeni(istek: reqID))
+                } catch {
+                    pendingUtilityRequests.removeValue(forKey: reqID)
+                }
             }
 
         case .geriAlindi(let istek, _, let veriler):
@@ -912,25 +1012,22 @@ public final class SessionStore {
             todayFailed = false
 
         case .yeni(let istek):
-            // Sohbet açılırken gönderilen `yeni` durumu zaten yerelde kurulmuştur.
+            // Sohbet açılırken veya yeni sohbet yerelde temizlenirken gönderilen `yeni` durumu zaten kurulmuştur.
             if pendingUtilityRequests.removeValue(forKey: istek) == "yeni_ac" { return }
-            currentConversationID = UUID()
-            storedTurns = []
-            pendingVoiceRequests.removeAll()
-            voiceDraft = nil
-            turns.removeAll()
-            isPrivateSession = false
-            pendingApproval = nil
-            freefallState = .idle
-            statusNotice = nil
+            if isBusy { return }
+            resetSessionForNewChat()
 
         case .sistemDurumu(let istek, let status):
             pendingUtilityRequests.removeValue(forKey: istek)
             systemHealth = status
             applyModelHealth(status)
 
+        case .modelBaslat(let istek):
+            pendingUtilityRequests.removeValue(forKey: istek)
+
         case .modelAyar(let istek, let ayar):
             pendingUtilityRequests.removeValue(forKey: istek)
+            guard istek == modelSettingsRequest else { return }
             modelSettings = ayar
 
         case .modelListesi(let istek, _, let modeller):
@@ -962,6 +1059,7 @@ public final class SessionStore {
             }
             if let utility, ["model_ayar", "model_listesi", "model_sec", "model_anahtar_sil"].contains(utility) {
                 if utility == "model_sec" { isChoosingModel = false }
+                if (utility == "model_ayar" || utility == "model_anahtar_sil"), istek == modelSettingsRequest { modelSettingsRequest = nil }
                 if istek == modelListRequest { isLoadingModels = false }
                 if utility != "model_listesi" || istek == modelListRequest {
                     modelFeedback = ModelFeedback(text: neden ?? Self.humanErrorTR(for: kod), isError: true)
@@ -976,9 +1074,11 @@ public final class SessionStore {
             if pendingSubmissionRequestID == istek {
                 pendingSubmissionRequestID = nil
                 pendingSubmissionPrompt = nil
+                isCancelingActiveTask = false
+                pendingNewSessionAfterCancel = false
             }
-            if isSearchingMemory { isSearchingMemory = false }
-            if isMutatingMemory { isMutatingMemory = false }
+            if utility == "hafiza" { isSearchingMemory = false }
+            if utility == "hafiza_unut" || utility == "hafiza_guncelle" { isMutatingMemory = false }
             statusNotice = Self.humanErrorTR(for: kod)
         }
     }
@@ -1037,13 +1137,19 @@ public final class SessionStore {
         connectionState = .disconnected(reason: "Arka plan süreci kapandı (kod: \(exitCode)). Yeniden bağlanarak devam edebilirsiniz.")
     }
 
-    private func stopCurrentTransport(markDisconnected: Bool) async {
+    @discardableResult
+    private func stopCurrentTransport(markDisconnected: Bool) async -> UInt64 {
+        connectionToken &+= 1
+        let token = connectionToken
+        sessionEpoch &+= 1
+        openConversationToken &+= 1
         modelPollTask?.cancel()
         modelPollTask = nil
         modelWatchTask?.cancel()
         modelWatchTask = nil
         listenerTask?.cancel()
         listenerTask = nil
+        resetInFlightState()
         if let transport = activeTransport {
             activeTransport = nil
             await transport.shutdown()
@@ -1051,6 +1157,37 @@ public final class SessionStore {
         if markDisconnected {
             connectionState = .disconnected(reason: "Bağlantı kapatıldı.")
         }
+        return token
+    }
+
+    private func resetInFlightState() {
+        if let activeID = activeRequestID ?? pendingSubmissionRequestID {
+            closedRequestIDs.insert(activeID)
+        }
+        for idx in turns.indices where !turns[idx].status.isTerminal {
+            turns[idx].draftText = ""
+            turns[idx].draftStep = nil
+            turns[idx].status = .error
+        }
+        if let approval = pendingApproval {
+            consumedApprovalIDs.insert(approval.soru)
+            pendingApproval = nil
+        }
+        activeRequestID = nil
+        pendingSubmissionRequestID = nil
+        pendingSubmissionPrompt = nil
+        isCancelingActiveTask = false
+        pendingNewSessionAfterCancel = false
+        pendingUtilityRequests.removeAll()
+        pendingVoiceRequests.removeAll()
+        isLoadingToday = false
+        isSearchingMemory = false
+        isMutatingMemory = false
+        isLoadingModels = false
+        isChoosingModel = false
+        modelListRequest = nil
+        modelSettingsRequest = nil
+        freefallState = .idle
     }
 
     private func turnIndex(for requestID: String) -> Int? {
@@ -1102,6 +1239,8 @@ public final class SessionStore {
             return "Protokol satırı ayrıştırılamadı."
         case "model_baslatilamadi":
             return "Model başlatılamadı."
+        case "model_seciliyor":
+            return "Model değiştirilirken görev başlatılamaz."
         case "ses_yolu", "ses_hatasi":
             return "Ses yazıya dökülemedi."
         default:

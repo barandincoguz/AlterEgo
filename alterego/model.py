@@ -26,14 +26,27 @@ def _yaz(p, x):
     os.replace(tmp, p)
 
 
+_kilit_durum = threading.local()
+
+
 @contextlib.contextmanager
 def _kilit():
-    ST.mkdir(parents=True, exist_ok=True, mode=0o700)
-    with open(ST / "model.lck", "a+") as f:
-        fcntl.flock(f, fcntl.LOCK_EX)
+    derinlik = getattr(_kilit_durum, "derinlik", 0)
+    if derinlik:
+        _kilit_durum.derinlik = derinlik + 1
         try:
             yield
         finally:
+            _kilit_durum.derinlik = derinlik
+        return
+    ST.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with open(ST / "model.lck", "a+") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        _kilit_durum.derinlik = 1
+        try:
+            yield
+        finally:
+            _kilit_durum.derinlik = 0
             fcntl.flock(f, fcntl.LOCK_UN)
 
 
@@ -147,8 +160,11 @@ def _hazir_mi(h, surec):
     if r.status_code not in (401, 403):
         surec.terminate()
         raise SystemExit("Anahtarsız erişim reddedilmedi; sunucu durduruldu")
-    r = h.get(ayar.OMLX + "/models", headers={"Authorization": "Bearer " + ayar.anahtar()}, timeout=4)
-    r.raise_for_status()
+    try:
+        r = h.get(ayar.OMLX + "/models", headers={"Authorization": "Bearer " + ayar.anahtar()}, timeout=4)
+        r.raise_for_status()
+    except httpx.HTTPError:
+        return False
     kimlikler = [x["id"] for x in r.json()["data"]]
     return ayar.MODEL in kimlikler and all(f"{ayar.MODEL}:{p}" in kimlikler for p in PROFILLER)
 
@@ -176,6 +192,8 @@ def baslat():
                     raise SystemExit("oMLX açılamadı")
                 if _hazir_mi(h, surec):
                     return "Model hazır."
+        surec.terminate()
+        PID.unlink(missing_ok=True)
         raise SystemExit("Model 2 dakikada hazır olmadı")
 
 
@@ -252,18 +270,21 @@ def hazirla(olay=None, bildir=None, sure=130):
 def bosta_kapat(sure=600):
     """Yalnız yedek için açık kalmış modeli kapatır; kullanıcının kendi seçtiği Qwen4'e dokunmaz."""
     from . import saglayici
-    try:
-        son = _yedek().stat().st_mtime
-    except FileNotFoundError:
+    if not _yedek().exists():
         return False
-    if not saglayici.secim().bulut:
+    with _kilit():
+        try:
+            son = _yedek().stat().st_mtime
+        except FileNotFoundError:
+            return False
+        if not saglayici.secim().bulut:
+            _yedek().unlink(missing_ok=True)
+            return False
+        if time.time() - son < sure:
+            return False
+        durdur()
         _yedek().unlink(missing_ok=True)
-        return False
-    if time.time() - son < sure:
-        return False
-    durdur()
-    _yedek().unlink(missing_ok=True)
-    return True
+        return True
 
 
 def acilista():

@@ -35,7 +35,8 @@ class Sahte:
                 self.wfile.write(govde.encode())
 
             def do_GET(self):
-                dis.gelen.append(dict(yol=self.path, basliklar=dict(self.headers), govde=None))
+                with dis.kilit:
+                    dis.gelen.append(dict(yol=self.path, basliklar=dict(self.headers), govde=None))
                 x = dis.get.get(self.path)
                 x = x(dict(self.headers)) if callable(x) else x  # (durum, gövde) ya da gövde; metin gövde HTML sayılır
                 durum, x = x if isinstance(x, tuple) else (404 if x is None else 200, x)
@@ -67,7 +68,8 @@ class Sahte:
 
     @property
     def istekler(self):
-        return [x["govde"] for x in self.gelen if x["govde"] is not None]
+        with self.kilit:
+            return [x["govde"] for x in self.gelen if x["govde"] is not None]
 
     def kapat(self):
         self.srv.shutdown()

@@ -145,7 +145,8 @@ def uyarla(s, metin, veri):
     kucuk, red = metin.lower(), RED.search(metin)
     if _BAGLAM_SOZU.search(metin):
         n = _sinir(_BAGLAM_SINIRI, metin, s.baglam)
-        return replace(s, baglam=n, cikti=min(s.cikti, n)) if n else None  # sınır zaten biliniyorsa konuşmayı ajan kısaltır
+        if n:
+            return replace(s, baglam=n, cikti=min(s.cikti, n))  # sınır zaten biliniyorsa konuşmayı ajan kısaltır
     if _CIKTI_SOZU.search(metin):
         n = _sinir(_EN_COK, metin, veri.get("max_tokens") or veri.get("max_completion_tokens") or 0)
         if n:
