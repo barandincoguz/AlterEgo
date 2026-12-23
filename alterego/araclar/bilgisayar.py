@@ -5,7 +5,7 @@ başlatılır. Freefall'ın güvenlik kapısı (gönder/sil/öde/kimlik bilgisi)
 mekanizmasına bağlanır: onay soruları tek yerden sorulur.
 Kullanıcı fareyi/klavyeyi kullanırsa Freefall durur (kontrol kullanıcıya geçer).
 """
-import asyncio, json, os, re, subprocess, tempfile, threading, time
+import asyncio, contextvars, json, os, re, subprocess, tempfile, threading, time
 from pathlib import Path
 from . import arac
 from .. import ayar, izleme
@@ -159,6 +159,22 @@ def pencere_ac(uygulama, one_al=True):
     return (bool(y.get("ok")), list(y.get("steps") or [])) if isinstance(y, dict) else (True, ["bilinmiyor"])
 
 
+def ekran_secimi(secim, iptal):
+    """Ekranı sürecek model. Görüntü okuyamayan ya da risk sınavını geçemeyen seçimde ekranı Qwen4 sürer."""
+    from .. import model, saglayici
+    secim = secim or saglayici.secim()
+    if not secim.bulut or secim.ekran:
+        return secim
+    try:
+        model.hazirla(iptal)
+    except RuntimeError as e:
+        raise AracHatasi(f"{secim.model} ekranı süremiyor, Qwen4 de açılamadı: {e}") from None
+    return saglayici.yerel_secim()
+
+
+_sinav_adresi = contextvars.ContextVar("sinav_adresi", default=None)  # yalnız risk sınavının kendi istekleri için
+
+
 class Kopru:
     _tek = None
 
@@ -169,14 +185,8 @@ class Kopru:
         return cls._tek
 
     def __init__(self):
-        ayar.anahtar()
-        d = ayar.EV / "freefall"
-        (d / "runs").mkdir(parents=True, exist_ok=True)
-        cfgp = d / "config.toml"
-        cfgp.write_text(CONFIG.format(model=ayar.MODEL, runs=d / "runs", url=ayar.OMLX), encoding="utf-8")
-        from freefall.config import load_config
-        self.cfg = load_config(path=cfgp)
-        self.cfg.max_turns = 15
+        from .. import saglayici
+        self.ayarla(saglayici.yerel_secim())
         self.istemci = None
         self.sorucu = None  # (tur, baslik, ayrinti) -> bool ; görev başında ayarlanır
         self.sonuclar = {}
@@ -187,6 +197,43 @@ class Kopru:
         threading.Thread(target=self.loop.run_forever, daemon=True, name="freefall").start()
         asyncio.run_coroutine_threadsafe(self._sunucu(), self.loop).result(15)
 
+    def ayarla(self, secim):
+        """Sonraki ekran oturumunun modelini belirler. Açık oturum varken çağrılmaz (gorev denetler)."""
+        self.cfg, self.secim = self.yapilandir(secim), secim
+        if getattr(self, "hub", None):
+            self.hub.cfg = self.cfg
+
+    @staticmethod
+    def yapilandir(s, anahtar=None):
+        """Dosyaya yalnız yerel yapılandırma yazılır. Bulut adresi ve anahtarı bellekte kalır: ajan dosyaları okuyabiliyor."""
+        from freefall.config import load_config
+        from .. import saglayici
+        ayar.anahtar()
+        d = ayar.EV / "freefall"
+        (d / "runs").mkdir(parents=True, exist_ok=True)
+        cfgp = d / "config.toml"
+        cfgp.write_text(CONFIG.format(model=ayar.MODEL, runs=d / "runs", url=ayar.OMLX), encoding="utf-8")
+        cfg = load_config(path=cfgp)
+        cfg.max_turns = 15
+        if not s.bulut:
+            return cfg
+        satici = saglayici.HAZIR[s.saglayici].freefall
+        cfg.provider, cfg.decider = f"{satici}:{s.model}", f"structured:{satici}:{s.model}"
+        cfg.base_urls = {**cfg.base_urls, satici: s.adres}
+        cfg.set_key_value(satici, anahtar or saglayici.anahtar_oku(s.anahtar_adi) or "")
+        cfg.provider_extra = saglayici.ek_alanlar(s)
+        duzey = saglayici.dusunme_duzeyi(s, "hizli")
+        if duzey:  # Freefall bu iki sağlayıcıda düşünmeyi kapatır; düşük düzeyde açılır
+            cfg.provider_extra |= ({"reasoning": {"effort": duzey}} if satici == "openrouter" else {"reasoning_effort": duzey})
+            if satici == "deepseek":
+                cfg.provider_extra["thinking"] = {"type": "enabled"}
+            cfg.reasoning_headroom = saglayici.DUSUNME_PAYI["hizli"]
+        return cfg
+
+    def adres_denetle(self, url):
+        if url.rstrip("/") != (_sinav_adresi.get() or self.secim.adres).rstrip("/"):
+            raise AracHatasi("Freefall yalnız seçili modelin adresine bağlanabilir.")
+
     def _yamala(self):
         from freefall.providers.openai_compatible import OpenAICompatibleProvider
         from freefall.server import dispatch
@@ -194,12 +241,11 @@ class Kopru:
         kopru = self
         ilk_baslik = OpenAICompatibleProvider.headers
 
-        def yerel_baslik(saglayici):
-            if saglayici.base_url.rstrip("/") != ayar.OMLX:
-                raise AracHatasi("Freefall yalnız yerel oMLX kullanabilir.")
+        def denetli_baslik(saglayici):
+            kopru.adres_denetle(saglayici.base_url)
             return ilk_baslik(saglayici)  # Önek önbelleği yalnız RAM'de (model.py: hot_cache_only); diske yazılmaz.
 
-        OpenAICompatibleProvider.headers = yerel_baslik
+        OpenAICompatibleProvider.headers = denetli_baslik
 
         async def ask(gate, cmd, verdict):
             ozet = temiz(f"{cmd.raw}", 300)
@@ -432,9 +478,11 @@ class Kopru:
             finally:
                 log.close()
 
-    def gorev(self, metin, sorucu, uygulama=None, zaman_asimi=180, iptal=None, surus=False, beklenen=None, kayit="confirm", sadece_oku=False):
+    def gorev(self, metin, sorucu, uygulama=None, zaman_asimi=180, iptal=None, surus=False, beklenen=None, kayit="confirm", sadece_oku=False, secim=None):
         if self.istemci is not None:
             raise AracHatasi("Önceki ekran oturumu henüz kapanmadı.")
+        if secim:
+            self.ayarla(secim)
         self.kayit = kayit
         self.sadece_oku = sadece_oku
         self.sorucu = sorucu
@@ -580,7 +628,10 @@ def bilgisayar(b, gorev, uygulama=None, zaman_asimi=180, sonuc_ogesi=None, bekle
             if b.iptal.is_set():
                 return {"durum": "durduruldu"}
         b.ek["son_uygulama"] = uygulama
-        r = Kopru.al().gorev(gorev, b.izin.sor, uygulama, sure, b.iptal, surus=surus,
+        surucu = ekran_secimi(getattr(b.llm, "secim", None), b.iptal)
+        if b.iptal.is_set():
+            return {"durum": "durduruldu"}
+        r = Kopru.al().gorev(gorev, b.izin.sor, uygulama, sure, b.iptal, surus=surus, secim=surucu,
                              beklenen=beklenen if not sonuc_ogesi else None,
                              sadece_oku=sadece_oku, kayit=_kayit_politikasi(b.ek.get("istek", "")))
         sonraki = _ax_deger(uygulama, sonuc_ogesi) if not b.iptal.is_set() and r["ekran_sonucu"] == "done" else None

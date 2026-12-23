@@ -320,10 +320,14 @@ def main():
     if a.istek[:1] == ["durum"]:
         return durum()
     if a.istek[:1] == ["model"]:
+        if a.istek[1:2] and a.istek[1] in ("liste", "sec", "dene"):
+            from .deneme import komut
+            komut(a.istek[1:])
+            return 0
         from . import model
         islem = {"baslat": model.baslat, "durdur": model.durdur, "durum": model.durum, "acilis": model.acilista}.get(" ".join(a.istek[1:]))
         if not islem:
-            p.error("kullanım: alterego model baslat | durdur | durum")
+            p.error("kullanım: alterego model baslat | durdur | durum | liste [sağlayıcı] | sec <sağlayıcı> [model] | dene")
         print(islem())
         return 0
     if a.istek[:1] == ["izleme"]:

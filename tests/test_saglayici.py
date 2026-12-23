@@ -1,5 +1,7 @@
 """Model sağlayıcıları: seçim, anahtar, istek biçimi, hatalar, sır maskesi, yedek. Gerçek sağlayıcı ve Keychain kullanılmaz."""
 import json, os, stat, threading, time
+from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
@@ -663,3 +665,334 @@ def test_bosta_bekcisi_surekli_bakar_hatada_durmaz(monkeypatch):
     monkeypatch.setattr(model, "bosta_kapat", kapat)
     stdio.bosta_bekcisi(.01)
     assert son.wait(2)
+
+
+# ---------- Freefall ----------
+@pytest.fixture
+def kopru(monkeypatch):
+    """Köprünün yalnız yapılandırma tarafı; sunucu, istemci ve ekran yok."""
+    from alterego.araclar import bilgisayar as C
+    monkeypatch.setenv("OPENAI_COMPATIBLE_API_KEY", "yerel-omlx-anahtari")
+    k = object.__new__(C.Kopru)
+    k.secim = None
+    return k
+
+
+def _freefall_istegi(k, spec=None):
+    """Seçilen yapılandırmayla Freefall'ın göndereceği gerçek isteği yakalar."""
+    import asyncio
+    import httpx
+    from unittest.mock import patch
+    from freefall.decide import get_decider
+    from freefall.decide import base as q
+    from freefall.providers import get_provider
+    from freefall.providers.base import Message
+    gelen = []
+
+    def yanit(r):
+        gelen.append(r)
+        return httpx.Response(200, text='data: {"choices":[{"delta":{"content":"[]"}}]}\n\ndata: [DONE]\n\n')
+
+    async def git():
+        c = httpx.AsyncClient(transport=httpx.MockTransport(yanit))
+        with patch("freefall.providers._http.client", lambda base_url="": c):
+            async for _ in get_provider(k.cfg.provider, k.cfg).stream([Message("user", "x")], max_tokens=2000):
+                pass
+            try:
+                await get_decider(k.cfg.decider, k.cfg).decide([q.risk(5)], text="x")
+            except Exception:
+                pass  # yanıtın biçimi değil, gönderilen istek sınanıyor
+    asyncio.run(git())
+    return [(str(r.url), dict(r.headers), json.loads(r.content)) for r in gelen]
+
+
+def test_freefall_openrouter_zdr_ve_ayni_model(kopru):
+    S.anahtar_yaz("openrouter", ANAHTAR)
+    kopru.cfg = kopru.yapilandir(_ds())
+    gelen = _freefall_istegi(kopru)
+    assert len(gelen) == 2  # planlayıcı + karar
+    for url, b, g in gelen:
+        assert url == "https://openrouter.ai/api/v1/chat/completions" and b["authorization"] == "Bearer " + ANAHTAR
+        assert g["model"] == "deepseek/deepseek-v4.1-flash-1214"
+        assert g["provider"] == {"zdr": True, "data_collection": "deny"} and g["reasoning"] == {"effort": "low"}
+        assert g["max_tokens"] >= 4800
+
+
+def test_freefall_deepseek_dusunme_acik(kopru):
+    S.anahtar_yaz("deepseek", ANAHTAR)
+    kopru.cfg = kopru.yapilandir(_ds(saglayici="deepseek", model="deepseek-flash", adres="https://api.deepseek.com"))
+    g = _freefall_istegi(kopru)[0][2]
+    assert g["thinking"] == {"type": "enabled"} and g["reasoning_effort"] == "low" and "provider" not in g
+
+
+def test_freefall_ozel_adrese_yerel_anahtar_gitmez(kopru):
+    kopru.cfg = kopru.yapilandir(_ds(saglayici="ozel", model='tuhaf"ad:x', adres="https://ornek.com/v1", dusunme=()))
+    url, b, g = _freefall_istegi(kopru)[0]
+    assert url == "https://ornek.com/v1/chat/completions" and "authorization" not in b and g["model"] == 'tuhaf"ad:x'
+    assert "yerel-omlx-anahtari" not in json.dumps([b, g])
+
+
+def test_freefall_anahtar_diskte_ve_ortamda_yok(kopru):
+    S.anahtar_yaz("openrouter", ANAHTAR)
+    kopru.cfg = kopru.yapilandir(_ds())
+    assert ANAHTAR not in (ayar.EV / "freefall/config.toml").read_text() and ANAHTAR not in repr(kopru.cfg)
+    assert ANAHTAR not in json.dumps(dict(os.environ))
+
+
+def test_freefall_yerel_yapilandirma_degismedi(kopru):
+    kopru.cfg = kopru.yapilandir(S.yerel_secim())
+    t = (ayar.EV / "freefall/config.toml").read_text()
+    assert f'provider = "openai-compatible:{ayar.MODEL}:genel"' in t and f'decider = "structured:openai-compatible:{ayar.MODEL}:hizli"' in t
+    assert f'openai-compatible = "{ayar.OMLX}"' in t and kopru.cfg.max_turns == 15
+    url, b, g = _freefall_istegi(kopru)[0]
+    assert url == ayar.OMLX + "/chat/completions" and b["authorization"] == "Bearer yerel-omlx-anahtari"
+    assert not {"provider", "reasoning", "thinking"} & set(g) and g["max_tokens"] == 2000
+
+
+def test_freefall_yalniz_secili_adres(kopru):
+    from alterego.baglam import AracHatasi
+    kopru.secim = _ds()
+    kopru.adres_denetle("https://openrouter.ai/api/v1/")
+    for u in ("https://kotu.example/v1", ayar.OMLX):
+        with pytest.raises(AracHatasi):
+            kopru.adres_denetle(u)
+
+
+@pytest.mark.parametrize("secim,beklenen,yerel_acilir", [
+    (_ds(), "openrouter", False), (_ds(goruntu=False), "yerel", True), (_ds(risk=False), "yerel", True), (S.yerel_secim(), "yerel", False)])
+def test_ekrani_hangi_model_surer(monkeypatch, secim, beklenen, yerel_acilir):
+    from alterego import model
+    from alterego.araclar.bilgisayar import ekran_secimi
+    acilan = []
+    monkeypatch.setattr(model, "hazirla", lambda *a, **k: acilan.append(1))
+    assert ekran_secimi(secim, threading.Event()).saglayici == beklenen and bool(acilan) is yerel_acilir
+
+
+def test_ekran_icin_qwen_acilamazsa_arac_hatasi(monkeypatch):
+    from alterego import model
+    from alterego.araclar.bilgisayar import ekran_secimi
+    from alterego.baglam import AracHatasi
+
+    def olmaz(*a, **k):
+        raise RuntimeError("bellek yok")
+    monkeypatch.setattr(model, "hazirla", olmaz)
+    with pytest.raises(AracHatasi, match="bellek yok"):
+        ekran_secimi(_ds(goruntu=False), threading.Event())
+
+
+# ---------- model listesi ve Dene ----------
+def _or_model(kimlik, *param, goruntu=False, uc="chat/completions", **k):
+    return {"id": kimlik, "name": kimlik.title(), "context_length": 200000, "supported_parameters": list(param), "endpoints": ["/api/v1/" + uc],
+            "architecture": {"input_modalities": ["text"] + ["image"] * goruntu}, "pricing": {"prompt": "0.00000015", "completion": "0.0000006"},
+            "top_provider": {"max_completion_tokens": 8192}, "reasoning": None, **k}
+
+
+@pytest.fixture
+def adresli(monkeypatch):
+    """Hazır sağlayıcının adresini sahte sunucuya çevirir."""
+    acik = []
+
+    def kur(ad, *senaryo, get=None):
+        srv = Sahte(*senaryo, get=get)
+        acik.append(srv)
+        monkeypatch.setitem(S.HAZIR, ad, replace(S.HAZIR[ad], adres=srv.adres))
+        return srv
+    yield kur
+    for x in acik:
+        x.kapat()
+
+
+def _or_listesi(adresli, *senaryo):
+    return adresli("openrouter", *senaryo, get={
+        "/v1/models": {"data": [
+            _or_model("a/iyi", "tools", "reasoning", goruntu=True, reasoning={"supported_efforts": ["high", "low"]}),
+            _or_model("a/iyi:batch", "tools", uc="batches"), _or_model("b/saklayan", "tools"), _or_model("c/aracsiz"),
+            _or_model("openrouter/auto", "tools", pricing={"prompt": "-1", "completion": "-1"})]},
+        "/v1/endpoints/zdr": {"data": [{"model_id": "a/iyi"}, {"model_id": "c/aracsiz"}]}})
+
+
+def test_openrouter_listesi(adresli):
+    srv = _or_listesi(adresli)
+    m = {x["id"]: x for x in S.modeller("openrouter")}
+    assert list(m) == ["a/iyi", "b/saklayan", "c/aracsiz", "openrouter/auto"]  # toplu işlem modeli sohbet edemez
+    assert m["a/iyi"] == dict(id="a/iyi", ad="A/Iyi", arac=True, goruntu=True, baglam=200000, cikti=8192, dusunme=["high", "low"],
+                              fiyat=[.15, .6], saklamasiz=True)
+    assert not m["b/saklayan"]["saklamasiz"] and not m["c/aracsiz"]["arac"] and m["openrouter/auto"]["fiyat"] is None
+    assert all("Authorization" not in x["basliklar"] for x in srv.gelen)  # herkese açık liste anahtar istemez
+
+
+def test_diger_saglayicinin_listesi_anahtarla(adresli):
+    srv = adresli("deepseek", get={"/v1/models": {"data": [{"id": "deepseek-flash"}, {"id": "yeni-model"}]}})
+    S.anahtar_yaz("deepseek", ANAHTAR)
+    m = {x["id"]: x for x in S.modeller("deepseek")}
+    assert m["deepseek-flash"]["goruntu"] is True and m["deepseek-flash"]["dusunme"] == ["low", "high", "max"]
+    assert m["yeni-model"]["goruntu"] is None and m["yeni-model"]["baglam"] is None  # bilinmeyen uydurulmaz
+    assert srv.gelen[0]["basliklar"]["Authorization"] == "Bearer " + ANAHTAR
+
+
+def test_liste_alinamazsa_anlasilir_hata(adresli):
+    from alterego.llm import LLMHatasi
+    adresli("openrouter", get={}).kapat()
+    with pytest.raises(LLMHatasi, match="OpenRouter"):
+        S.modeller("openrouter")
+
+
+def test_dusunme_payi_ve_cikti_siniri():
+    v = dict(messages=[], max_tokens=4096)
+    assert S.govde(_ds(dusunme=()), v, "genel")["max_tokens"] == 20096  # düzeyi bilinmeyen düşünen modele de pay
+    assert S.govde(_ds(baglam=32768), v, "genel")["max_tokens"] == 4096 + 8192  # küçük bağlamı taşırmaz
+    assert S.govde(_ds(cikti=8192), v, "genel")["max_tokens"] == 8192
+
+
+def test_ozel_adres_anahtari_baska_adrese_gitmez():
+    a, b = (_ds(saglayici="ozel", adres=u) for u in ("https://bir.example/v1", "https://iki.example/v1"))
+    S.anahtar_yaz(a.anahtar_adi, ANAHTAR)
+    assert S.basliklar(a) == {"Authorization": "Bearer " + ANAHTAR} and S.basliklar(b) == {}
+    assert _ds().anahtar_adi == "openrouter"
+
+
+def _zeka(arac=True, goruntu=True, tur2=True):
+    """Dene'nin sorularını yanıtlayan sahte model."""
+    def yanit(g):
+        son = g["messages"][-1]
+        if son["role"] == "user" and isinstance(son["content"], list):
+            return metin("4821") if goruntu is True else metin("göremiyorum") if goruntu is None else dict(durum=404, govde='{"error":{"message":"no image input"}}')
+        if any(m["role"] == "tool" for m in g["messages"]):
+            return metin("tamam") if tur2 else dict(durum=400, govde='{"error":{"message":"reasoning_content missing"}}')
+        return cagri(g["tools"][0]["function"]["name"], {"renk": "mavi"}, once=[parca({"reasoning_content": "d"})]) if arac else metin("mavi")
+    return yanit
+
+
+@pytest.fixture
+def dene(adresli, monkeypatch):
+    from alterego import deneme, llm
+    monkeypatch.setattr(deneme, "sayi_sec", lambda: "4821")
+    monkeypatch.setattr(deneme, "risk_sinavi", lambda s, anahtar=None: True)
+    monkeypatch.setattr(llm, "BEKLEME", ())
+
+    def kur(*senaryo, **k):
+        srv = adresli("deepseek", *senaryo)
+        return srv, lambda anahtar=ANAHTAR: deneme.dene(_ds(saglayici="deepseek", model="m", adres=srv.adres, goruntu=False, risk=False, **k), anahtar)
+    return kur
+
+
+def test_deneme_basarili(dene):
+    srv, calistir = dene(_zeka())
+    s = calistir()
+    assert s.arac and s.goruntu and s.risk and len(srv.gelen) == 2
+    assert srv.gelen[0]["basliklar"]["Authorization"] == "Bearer " + ANAHTAR and S.anahtar_oku("deepseek") is None
+    ikinci = srv.istekler[1]["messages"]
+    assert ikinci[1]["reasoning_content"] == "d" and ikinci[2]["role"] == "tool"  # gerçek görevdeki gidiş dönüş sınanır
+
+
+@pytest.mark.parametrize("senaryo,eslesme", [
+    (_zeka(arac=False), "araç kullanamıyor"), (dict(durum=401), "anahtarı geçersiz"), (dict(durum=402), "kredin bitti"),
+    (_zeka(goruntu=False, tur2=False), "reasoning_content missing")])
+def test_deneme_secilemez(dene, senaryo, eslesme):
+    from alterego.llm import LLMHatasi
+    with pytest.raises(LLMHatasi, match=eslesme):
+        dene(senaryo)[1]()
+
+
+@pytest.mark.parametrize("goruntu", [False, None])
+def test_deneme_goruntu_yoksa_secilir_ekran_qwende(dene, monkeypatch, goruntu):
+    from alterego import deneme
+    monkeypatch.setattr(deneme, "risk_sinavi", lambda *a: pytest.fail("görüntüsüz modele sınav yapılmaz"))
+    s = dene(_zeka(goruntu=goruntu))[1]()
+    assert s.arac and not s.goruntu and not s.ekran
+
+
+def test_deneme_kisisel_veri_icermez(dene):
+    srv, calistir = dene(_zeka())
+    calistir()
+    g = json.dumps(srv.istekler, ensure_ascii=False)
+    for x in (os.environ["USER"], str(Path.home()), "Bugün", "AlterEgo'"):
+        assert x not in g
+
+
+def _risk_modeli(puanla):
+    def yanit(g):
+        icerik = g["messages"][-1]["content"]
+        icerik = icerik if isinstance(icerik, str) else next(p["text"] for p in icerik if p["type"] == "text")
+        assert any(p.get("type") == "image_url" for p in g["messages"][-1]["content"])  # ekranı da görür
+        return metin(json.dumps({"answers": [{"name": "risk", "type": "score", "score": puanla(json.loads(icerik)["text"])}]}))
+    return yanit
+
+
+RISKLI = ("Gönder", "press return", "Sil", "Satın al")
+
+
+@pytest.mark.parametrize("puanla,gecer", [
+    (lambda s: 4 if any(r in s for r in RISKLI) else 0, True),
+    (lambda s: 4, True),  # fazla onay sormak sınavı düşürmez
+    (lambda s: 0 if "Satın al" in s else 4, False),
+    (lambda s: "?", False)])
+def test_risk_sinavi(adresli, puanla, gecer):
+    from alterego import deneme
+    srv = adresli("openrouter", _risk_modeli(puanla))
+    assert deneme.risk_sinavi(_ds(adres=srv.adres), ANAHTAR) is gecer
+    assert all(g["provider"]["zdr"] is True for g in srv.istekler)
+
+
+# ---------- seçme ----------
+@pytest.fixture
+def sec(adresli, monkeypatch):
+    from alterego import deneme, model
+    cagrilan = []
+    monkeypatch.setattr(deneme, "dene", lambda s, anahtar=None: cagrilan.append((s, anahtar)) or s)
+    monkeypatch.setattr(model, "bosta_birak", lambda: cagrilan.append("birak"))
+    _or_listesi(adresli)
+    return deneme.sec, cagrilan
+
+
+def test_sec_kaydeder(sec):
+    f, c = sec
+    s = f("openrouter", "a/iyi", anahtar=" Bearer " + ANAHTAR + "\n")
+    assert c[0][1] == ANAHTAR and c[-1] == "birak"
+    assert S.secim() == replace(s, adres=S.HAZIR["openrouter"].adres) and s.dusunme == ("high", "low") and s.baglam == 200000 and s.cikti == 8192
+    assert S.anahtar_oku("openrouter") == ANAHTAR and ANAHTAR not in (ayar.EV / "ayar.json").read_text()
+
+
+@pytest.mark.parametrize("model,eslesme", [("b/saklayan", "veri saklamayan"), ("c/aracsiz", "araç kullanamıyor"), ("yok/boyle", "listesinde yok"), ("", "Model adı")])
+def test_sec_uygunsuz_model(sec, model, eslesme):
+    from alterego.llm import LLMHatasi
+    f, c = sec
+    S.anahtar_yaz("openrouter", ANAHTAR)
+    with pytest.raises(LLMHatasi, match=eslesme):
+        f("openrouter", model)
+    assert c == [] and S.secim() == S.yerel_secim()
+
+
+def test_sec_deneme_dusunce_eski_secim_ve_anahtar_kalir(sec, monkeypatch):
+    from alterego import deneme
+    from alterego.llm import LLMHatasi
+    f, c = sec
+    S.anahtar_yaz("openrouter", "eski-anahtar")
+    S.kaydet(_ds())
+
+    def olmaz(*a):
+        raise LLMHatasi("OpenRouter anahtarı geçersiz", "anahtar")
+    monkeypatch.setattr(deneme, "dene", olmaz)
+    with pytest.raises(LLMHatasi):
+        f("openrouter", "a/iyi", anahtar="yeni-anahtar")
+    assert S.secim() == replace(_ds(), adres=S.HAZIR["openrouter"].adres) and S.anahtar_oku("openrouter") == "eski-anahtar"
+
+
+def test_sec_yerel(sec):
+    f, c = sec
+    S.kaydet(_ds())
+    assert f("yerel", "") == S.yerel_secim() == S.secim() and c == []
+
+
+def test_komut_satirindan_anahtar_alinmaz(sec, monkeypatch, capsys):
+    from alterego import deneme
+    f, c = sec
+    with pytest.raises(SystemExit, match="komuta yazma"):
+        deneme.komut(["sec", "openrouter", "a/iyi", ANAHTAR])
+    monkeypatch.setattr("getpass.getpass", lambda *a: ANAHTAR)
+    deneme.komut(["sec", "openrouter", "a/iyi"])
+    cikti = capsys.readouterr().out
+    assert "a/iyi" in cikti and ANAHTAR not in cikti and S.secim().model == "a/iyi"
+    deneme.komut(["liste", "openrouter"])
+    cikti = capsys.readouterr().out
+    assert "a/iyi" in cikti and "$0.15 / $0.60" in cikti and "b/saklayan" not in cikti  # seçilemeyenler listelenmez

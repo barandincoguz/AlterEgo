@@ -131,6 +131,7 @@ class LLM:
         self.secim = saglayici.yerel_secim() if base else saglayici.secim()
         self.maske = Maske() if self.secim.disari else None
         self.son_kullanim = {}
+        self.anahtar = None  # Dene, henüz kaydedilmemiş anahtarla çalışır
         self.yedek_nedeni = ""  # doluysa bu görevi Qwen4 sürdürüyor
         self.yedek_olayi = None  # (olay adı, hata kodu): ajan arayüzü ve izi bilgilendirir
 
@@ -303,7 +304,7 @@ class LLM:
         if araclar:
             veri["tools"] = araclar
         veri = saglayici.govde(s, veri, profil)
-        ayarlar = dict(base_url=s.adres, headers=saglayici.basliklar(s), trust_env=False, follow_redirects=False,
+        ayarlar = dict(base_url=s.adres, headers=saglayici.basliklar(s, self.anahtar), trust_env=False, follow_redirects=False,
                        timeout=httpx.Timeout(180, connect=10))
         for bekle in (*BEKLEME, None):
             y = Akis()

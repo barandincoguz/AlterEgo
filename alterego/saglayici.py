@@ -47,6 +47,7 @@ class Secim:
     arac: bool = True
     goruntu: bool = False
     baglam: int = 32768
+    cikti: int = 0           # tek yanıtın üst sınırı; 0 = bilinmiyor
     dusunme: tuple = ()      # desteklenen düzeyler; boşsa düşünme alanı gönderilmez
     risk: bool = False       # ekrandaki riskli adımları tanıma sınavını geçti mi
 
@@ -63,6 +64,11 @@ class Secim:
     @property
     def ekran(self):
         return self.goruntu and self.risk
+
+    @property
+    def anahtar_adi(self):
+        """Özel adresin anahtarı adresine bağlıdır: adres değişince eski anahtar yeni sunucuya gitmez."""
+        return f"ozel:{urlsplit(self.adres).netloc.lower()}" if self.saglayici == "ozel" else self.saglayici
 
     @property
     def baslik(self):
@@ -99,7 +105,7 @@ def secim():
         # Hazır sağlayıcının adresi koddan gelir: ayar bozulsa da anahtar başka adrese gitmez.
         x["adres"] = adres_denetle(HAZIR[x["saglayici"]].adres or x.get("adres"))
         s = Secim(**x)
-        if not (isinstance(s.model, str) and s.model.strip() and type(s.baglam) is int and s.baglam > 0
+        if not (isinstance(s.model, str) and s.model.strip() and type(s.baglam) is int and s.baglam > 0 and type(s.cikti) is int and s.cikti >= 0
                 and all(type(getattr(s, a)) is bool for a in ("saklamasin", "yedek", "arac", "goruntu", "risk"))):
             raise ValueError
         return s
@@ -116,12 +122,16 @@ def yerele_don():
 
 
 # ---------- anahtar ----------
-def anahtar_yaz(ad, deger):
-    import keyring
+def anahtar_temizle(deger):
     d = re.sub(r"(?i)^bearer\s+", "", str(deger or "").strip().strip("\"'").strip())
     if not re.fullmatch(r"[\x21-\x7e]{4,512}", d):
         raise ValueError("Anahtar boş ya da geçersiz karakter içeriyor. Yalnız anahtarın kendisini yapıştır.")
-    keyring.set_password(SERVIS, f"model:{ad}", d)
+    return d
+
+
+def anahtar_yaz(ad, deger):
+    import keyring
+    keyring.set_password(SERVIS, f"model:{ad}", anahtar_temizle(deger))
 
 
 def anahtar_oku(ad):
@@ -153,8 +163,10 @@ def govde(s, veri, profil):
     """Ortak isteği sağlayıcının beklediği biçime getirir (Qwen4 bu yoldan geçmez)."""
     v = dict(veri, model=s.model)
     duzey = dusunme_duzeyi(s, profil)
+    v["max_tokens"] = veri["max_tokens"] + min(DUSUNME_PAYI[profil], s.baglam // 4)
+    if s.cikti:
+        v["max_tokens"] = min(v["max_tokens"], s.cikti)
     if duzey:
-        v["max_tokens"] = veri["max_tokens"] + DUSUNME_PAYI[profil]
         v.update({"reasoning": {"effort": duzey}} if s.saglayici == "openrouter" else {"reasoning_effort": duzey})
     v.update(ek_alanlar(s))
     return v
@@ -167,8 +179,8 @@ def ek_alanlar(s):
     return {"usage": {"include": True}, **({"provider": {"zdr": True, "data_collection": "deny"}} if s.saklamasin else {})}
 
 
-def basliklar(s):
-    anahtar = anahtar_oku(s.saglayici)
+def basliklar(s, anahtar=None):
+    anahtar = anahtar or anahtar_oku(s.anahtar_adi)
     if not anahtar and HAZIR[s.saglayici].anahtar_gerek:
         raise LLMHatasi(f"{s.baslik} anahtarı kayıtlı değil. Model bölümünden anahtarı gir.", "anahtar")
     return {"Authorization": "Bearer " + anahtar} if anahtar else {}
@@ -217,3 +229,55 @@ def hata(s, durum, metin=""):
     from .hafiza import gizli_mi
     ayrinti = "" if gizli_mi(metin) else re.sub(r"\s+", " ", metin)[:160]
     return LLMHatasi(f"{ad} isteği kabul etmedi ({durum}). {ayrinti}".strip(), "istek")
+
+
+# ---------- model listesi ----------
+# Yalnız kimlik döndüren listeler için resmi belgeden doğrulanmış bilgiler (23.12.2026).
+BILINEN = {"deepseek-flash": dict(arac=True, goruntu=True, baglam=1_000_000, dusunme=["low", "high", "max"]),
+           "deepseek-v4-pro": dict(arac=True, goruntu=False, baglam=1_000_000, dusunme=["low", "high", "max"])}
+
+
+def _al(s, yol, basliklar_):
+    import httpx
+    try:
+        r = httpx.get(s.adres + yol, headers=basliklar_, timeout=20, trust_env=False)
+        if r.status_code != 200:
+            raise hata(s, r.status_code)
+        return [x for x in r.json()["data"] if isinstance(x, dict) and isinstance(x.get("id") or x.get("model_id"), str)]
+    except httpx.HTTPError as e:
+        raise ag_hatasi(s) from e
+    except (ValueError, KeyError, TypeError):
+        raise LLMHatasi(f"{s.baslik} model listesini beklenen biçimde vermedi.", "sunucu") from None
+
+
+def _fiyat(p):
+    """Bir milyon token için [giriş, çıkış] dolar; değişken ya da bilinmeyen fiyatta None."""
+    try:
+        f = [round(float(p[k]) * 1e6, 4) for k in ("prompt", "completion")]
+    except (KeyError, TypeError, ValueError):
+        return None
+    return f if min(f) >= 0 else None
+
+
+def _openrouter(s):
+    zdr = {x.get("model_id") for x in _al(s, "/endpoints/zdr", {})}
+    for x in _al(s, "/models", {}):
+        if "/api/v1/chat/completions" not in (x.get("endpoints") or ["/api/v1/chat/completions"]):
+            continue  # toplu işlem modelleri sohbet isteğini kabul etmez
+        yield dict(id=x["id"], ad=x.get("name") or x["id"], arac="tools" in (x.get("supported_parameters") or []),
+                   goruntu="image" in ((x.get("architecture") or {}).get("input_modalities") or []), baglam=x.get("context_length"),
+                   cikti=(x.get("top_provider") or {}).get("max_completion_tokens"),
+                   dusunme=list((x.get("reasoning") or {}).get("supported_efforts") or []),
+                   fiyat=_fiyat(x.get("pricing")), saklamasiz=x["id"] in zdr)
+
+
+def modeller(ad, adres="", anahtar=None):
+    """Sağlayıcının modelleri. Sağlayıcının bildirmediği bilgi None kalır; onu Dene öğrenir."""
+    s = Secim(ad, "", adres_denetle(HAZIR[ad].adres or adres) if ad != "yerel" else ayar.OMLX)
+    if ad == "openrouter":
+        return list(_openrouter(s))
+    bos = dict(arac=None, goruntu=None, baglam=None, cikti=None, dusunme=[], fiyat=None, saklamasiz=None)
+    if ad == "yerel":
+        return [dict(bos, id=ayar.MODEL, ad="Qwen4", arac=True, goruntu=True, baglam=32768)]
+    return [dict(bos, id=k, ad=k, **(BILINEN.get(k, {}) if ad == "deepseek" else {}))
+            for k in (x["id"] for x in _al(s, "/models", basliklar(s, anahtar)))]
