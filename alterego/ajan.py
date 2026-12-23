@@ -416,6 +416,8 @@ class Ajan:
         if bitis == "tamam" and not eylemler:
             bitis = "yanit"
         yanit = cjk_temizle_istege_gore(istek, yanit)
+        sakla = self._maske.gecmise if self._maske else (lambda x: x)
+        sirli = bool(self._maske) and (self._maske.var_mi(yanit) or self._maske.var_mi(self._maske.gizle(istek)))
         if self._maske:
             yanit = self._maske.ac(yanit)
         self.ui.akis(yanit)
@@ -432,10 +434,11 @@ class Ajan:
         sonuclar = [f"{e['ad']} → {e['ozet']}" for e in eylemler if e.get("yazar") and e["ok"] and e.get("ozet")][-6:]
         not_ = (f"\n[kullanılan araçlar: {', '.join(dict.fromkeys(araclar))}]" if araclar else "") + \
                ("\n[sonuçlar: " + " | ".join(sonuclar) + "]" if sonuclar else "")
-        hassas = hassas or gizli_mi(yanit + not_) or any(ad.startswith("g_") or ad in ("bilgisayar", "ekran_oku") for ad in araclar)
+        hassas = hassas or sirli or gizli_mi(yanit + not_) or any(ad.startswith("g_") or ad in ("bilgisayar", "ekran_oku") for ad in araclar)
         self.ozel = self.ozel_gecmis = hassas
         if not (gizli_mi(istek) or gizli_mi(yanit + not_)):
-            self.gecmis += [{"role": "user", "content": istek}, {"role": "assistant", "content": (yanit or "") + not_}]
+            # Yer tutucu tablosu görevle biter: gerçek değer geçmişe yazılırsa sonraki görevde sağlayıcıya açık gider.
+            self.gecmis += [{"role": "user", "content": sakla(istek)}, {"role": "assistant", "content": sakla((yanit or "") + not_)}]
         self.oturum_gruplar |= b.gruplar - {"cekirdek", "google"}
         # “tamam” döngünün bitişidir. Arayüz doğrulama bilgisini ayrıca gösterir.
         yazilar = [e for e in eylemler if e.get("yazar")]
@@ -463,6 +466,10 @@ class Ajan:
         ad = c["ad"]
         kabuk = ad in ("bash", "shell", "sh", "zsh")
         ad = "terminal" if kabuk else ad  # model bazen alıştığı adı uyduruyor; aynı kapılardan geçer
+        if c.get("kesik"):
+            eylemler.append({"ad": ad, "ok": False, "hata": "uzunluk sınırı"})
+            return {"hata": "Yanıtın uzunluk sınırında kesildi; bu çağrı çalıştırılmadı. İşi daha küçük parçalara böl: uzun dosyanın önce "
+                            "ilk bölümünü yaz, kalanını ayrı çağrılarla ekle."}, False
         try:
             args = json.loads(c["arguman"], object_pairs_hook=_nesne, parse_constant=_gecersiz_sayi)
             if not isinstance(args, dict):

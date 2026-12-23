@@ -13,6 +13,7 @@ class Iptal(Exception):
 
 
 BELLEK_REDDI = re.compile(r"memory guard|prefill_memory", re.I)
+KESIK = ("length", "content_filter", "error")  # yanıtın tamamlanmadan bittiğini bildiren işaretler
 BEKLEME = (1, 3)  # bulutta yoğunluk, sunucu ve bağlantı hatasında yeniden deneme araları (sn)
 
 
@@ -82,7 +83,8 @@ class Akis:
 
     def cagrilar(self):
         damga = int(time.time() * 1000)
-        return [{"id": c["id"] or f"cagri_{damga}_{i}", "ad": c["ad"], "arguman": c["arguman"] or "{}", "ek": c["ek"]}
+        kesik = {"kesik": True} if self.bitis in KESIK else {}  # argümanı eksik olabilir: ajan çalıştırmaz, modele söyler
+        return [{"id": c["id"] or f"cagri_{damga}_{i}", "ad": c["ad"], "arguman": c["arguman"] or "{}", "ek": c["ek"], **kesik}
                 for i, c in enumerate(self.ham)]
 
     def olc(self):
@@ -95,12 +97,9 @@ class Akis:
                 self.kullanim["generation_tokens_per_second"] = round(self.kullanim["completion_tokens"] / uretim, 1)
 
     def gecerli(self):
-        """Her çağrının adı, tam JSON argümanı ve tekil kimliği var mı?"""
+        """Çağrılar eksiksiz geldi mi? Bitişi bildirilmiş yanıttaki geçersiz JSON kopma değil model hatasıdır; ajan düzelttirir."""
         kimlikler = [c["id"] for c in self.ham if c["id"]]
-        try:
-            return all(c["ad"] and isinstance(json.loads(c["arguman"] or "{}"), dict) for c in self.ham) and len(set(kimlikler)) == len(kimlikler)
-        except ValueError:
-            return False
+        return all(c["ad"] and (self.bitis or _json_nesnesi(c["arguman"])) for c in self.ham) and len(set(kimlikler)) == len(kimlikler)
 
     def dusunce(self, s):
         """Sonraki istekte yardımcı mesajına aynen eklenecek alanlar."""
@@ -111,10 +110,25 @@ class Akis:
         return {"reasoning_content": ""} if s.saglayici == "deepseek" else {}
 
 
+def _json_nesnesi(x):
+    try:
+        return isinstance(json.loads(x), dict)
+    except (TypeError, ValueError):
+        return False
+
+
+def _gecmis_cagrilari(m):
+    """Geçmişteki geçersiz argüman boş nesne olur: bazı sunucular bozuk JSON içeren geçmişi reddeder."""
+    if not m.get("tool_calls") or all(_json_nesnesi(c["function"]["arguments"]) for c in m["tool_calls"]):
+        return m
+    return dict(m, tool_calls=[c if _json_nesnesi(c["function"]["arguments"]) else dict(c, function=dict(c["function"], arguments="{}"))
+                               for c in m["tool_calls"]])
+
+
 def _yerele_uyarla(mesajlar):
     """Buluta özgü alanları (düşünme, imza) ayıklar; sistem mesajına devri yazar."""
     out = []
-    for m in mesajlar:
+    for m in map(_gecmis_cagrilari, mesajlar):
         m = {k: v for k, v in m.items() if k in ("role", "content", "tool_calls", "tool_call_id")}
         if m.get("tool_calls"):
             m["tool_calls"] = [{k: c[k] for k in ("id", "type", "function")} for c in m["tool_calls"]]
@@ -129,7 +143,7 @@ class LLM:
         self.base = ayar.yerel_url(base or ayar.OMLX)
         self.iptal = threading.Event()
         self.secim = saglayici.yerel_secim() if base else saglayici.secim()
-        self.maske = Maske() if self.secim.disari else None
+        self.maske = Maske() if self.secim.bulut else None  # bu Mac'teki sunucu da isteği başka yere aktarabilir
         self.son_kullanim = {}
         self.anahtar = None  # Dene, henüz kaydedilmemiş anahtarla çalışır
         self.yedek_nedeni = ""  # doluysa bu görevi Qwen4 sürdürüyor
@@ -138,7 +152,7 @@ class LLM:
     def gorev_basla(self):
         """Seçimi görev boyunca sabitler; sır tablosu görevler arasında taşınmaz."""
         self.secim, self.yedek_nedeni = saglayici.secim(), ""
-        self.maske = Maske() if self.secim.disari else None
+        self.maske = Maske() if self.secim.bulut else None
         return self.secim
 
     def sohbet(self, mesajlar, araclar=None, profil="genel", max_tokens=4096, akis=None, sicaklik=None, iptal=None, hassas=False, yedek=True):
@@ -307,6 +321,7 @@ class LLM:
 
     async def _bulut_iste(self, s, olay, mesajlar, araclar, profil, max_tokens, akis, sicaklik, hassas):
         """Seçilen sağlayıcı. Yalnız yanıt başlamadan gelen geçici hatalar aynı modele yeniden sorulur."""
+        mesajlar = [_gecmis_cagrilari(m) for m in mesajlar]
         if self.maske:  # yalnız içerik: düşünme ve imza alanları değiştirilirse sağlayıcı reddeder
             mesajlar = [dict(m, content=self.maske.gizle(m["content"])) if m.get("content") else m for m in mesajlar]
         veri = dict(messages=mesajlar, max_tokens=max_tokens, stream=True, stream_options={"include_usage": True})
@@ -329,6 +344,8 @@ class LLM:
             except (httpx.TransportError, httpx.StreamError) as e:
                 if y.basladi:
                     raise saglayici.akis_hatasi(s) from e
+                if isinstance(e, httpx.ReadTimeout):  # istek işleniyor olabilir: yinelemek hem beklemeyi hem ücreti katlar
+                    raise LLMHatasi(f"{s.baslik} zamanında yanıt vermedi.", "sunucu") from e
                 if bekle is None:
                     raise saglayici.ag_hatasi(s) from e
             await asyncio.sleep(bekle)

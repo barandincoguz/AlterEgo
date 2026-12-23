@@ -31,7 +31,8 @@ HAZIR = {x.ad: x for x in (
               "DeepSeek'in politikasına göre veriler Çin'de saklanır. API verisinin eğitimde kullanılmayacağına dair açık bir güvence bulunamadı."),
     Saglayici("gemini", "Gemini", "https://generativelanguage.googleapis.com/v1beta/openai", True, "openai-compatible", "",
               "Veriler Google'ın kendi politikasına tabidir."),
-    Saglayici("ollama", "Ollama", "http://127.0.0.1:11434/v1", False, "openai-compatible", "", _MACTE),
+    Saglayici("ollama", "Ollama", "http://127.0.0.1:11434/v1", False, "openai-compatible", "",
+              "Bu Mac'teki modellerde yazdıkların dışarı çıkmaz. Adı “cloud” ile biten modeller Ollama'nın sunucularında çalışır."),
     Saglayici("lmstudio", "LM Studio", "http://127.0.0.1:1234/v1", False, "openai-compatible", "", _MACTE),
     Saglayici("ozel", "Özel adres", "", False, "openai-compatible", "", "Veriler bu adresin sahibinin politikasına tabidir."),
 )}
@@ -58,8 +59,8 @@ class Secim:
 
     @property
     def disari(self):
-        """İstekler bu Mac'ten çıkıyor mu?"""
-        return urlsplit(self.adres).hostname not in ("127.0.0.1", "localhost")
+        """İstekler bu Mac'ten çıkıyor mu? Ollama'nın `…-cloud` modelleri yerel adresten Ollama'nın sunucularına gider."""
+        return self.saglayici == "ollama" and self.model.endswith("cloud") or urlsplit(self.adres).hostname not in ("127.0.0.1", "localhost")
 
     @property
     def ekran(self):
@@ -198,6 +199,7 @@ class LLMHatasi(Exception):
 # Bu hatalarda Qwen4 devralır. Anahtar, istek ve model adı hataları kullanıcının düzeltmesi gereken hatalardır.
 YEDEK_NEDENI = {"ag": "sunucusuna ulaşılamadı", "akis": "bağlantısı koptu", "kredi": "kredisi bitti", "sinir": "çok yoğundu", "sunucu": "yanıt vermedi"}
 BAGLAM_ASIMI = re.compile(r"context.{0,40}(length|window|limit|exceed)|too (long|many tokens)|maximum.{0,30}tokens|exceeds?.{0,40}context", re.I)
+GECICI = re.compile(r"retry (in|after)|rate.?limit|per.?(minute|day)", re.I)  # Gemini dakika sınırında da "quota" ve "billing" yazar
 KREDI = re.compile(r"credit|balance|quota|key limit|spend|billing", re.I)
 
 
@@ -213,7 +215,7 @@ def akis_hatasi(s):
 def hata(s, durum, metin=""):
     """HTTP durumunu kullanıcının anlayacağı tek hataya çevirir."""
     metin, ad = str(metin or ""), s.baslik
-    if durum == 402 or (durum in (403, 429) and KREDI.search(metin)):
+    if durum == 402 or (durum in (403, 429) and KREDI.search(metin) and not (durum == 429 and GECICI.search(metin))):
         return LLMHatasi(f"{ad} kredin bitti. Kredi ekle ya da Model bölümünden başka model seç.", "kredi")
     if durum in (401, 403):
         return LLMHatasi(f"{ad} anahtarı geçersiz ya da yetkisiz. Model bölümünden anahtarı yenile.", "anahtar")

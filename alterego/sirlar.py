@@ -1,47 +1,128 @@
 """Buluta giden metinlerde sır maskesi: anahtar, özel anahtar, parola ve kart numarası ⟦SIR-n⟧ olur.
 
 Tablo yalnız görev süresince bellektedir. Model bir dosyayı geri yazarken gerçek değer `ac` ile yerine konur.
+Güçlü biçimli sır (anahtar, kart, harf-rakam karışık parola) geçtiği her yerde gizlenir. `admin` gibi sözcük parolalar yalnız
+parola olarak yazıldıkları yerde gizlenir; yoksa aynı sözcük bütün metinden silinir ve kod işleri yürümez.
 IBAN, TC kimlik ve doğrulama kodu bilerek dışarıdadır (fatura gibi gündelik işler bunlara bağlı).
 Kaçırma mümkündür: bu bir süzgeçtir, sır konumlarını korumanın yerine geçmez (ayar.SIRLAR).
 """
 import re
 from .hafiza import _luhn
 
-_AYRAC = r"[\\\"']*\s*(?::|=)\s*[\\\"']*"           # `KEY=`, `"key": "`
-_DEGER = r"[^\s\\\"',;⟦⟧]"
-_RAKAMLI = rf"(?={_DEGER}*\d)"                       # düz sözcükleri ("token: gerekli") sır sanma
-_PAROLA = r"(?:şifre|sifre|parola|password|passwd|passcode|pin kodu|pin)(?:m|mız|miz|n|si|sı|leri|ları)?"
-KALIPLAR = [re.compile(k) for k in (
+GIZLI_DEGER = "[gizli değer]"  # görev bitince yer tutucunun yerine konuşma geçmişine yazılan metin
+_D = r"(?:(?!</)[^\s\\\"'`,;|⟦⟧])"
+_EK = r"(?:m|mız|miz|n|niz|nız|si|sı|leri|ları)?"
+_PAROLA = rf"(?:şifre|sifre|parola|password|passwd|passcode|passphrase|pin kodu|pin){_EK}"
+_RAKAMLI = rf"(?={_D}{{0,200}}\d)(?={_D}{{0,200}}[a-zçğıöşü])"
+BICIM = [re.compile(k) for k in (  # biçiminden tanınan sırlar
     r"(?s)(-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z))",
     r"\b((?:sk|pk|rk)[-_][A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|"
     r"(?:AKIA|ASIA)[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,}|npm_[A-Za-z0-9]{30,}|glpat-[A-Za-z0-9_-]{20,}|"
-    r"eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]*)",
+    r"eyJ[A-Za-z0-9_-]{10,5000}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]*)",
     r"(?i)\bbearer\s+([A-Za-z0-9._~+/=-]{16,})",
-    rf"(?i)(?:api[_-]?key|secret|token|access[_-]?key|auth){_AYRAC}({_RAKAMLI}{_DEGER}{{8,}})",
-    rf"(?i)(?<![a-zçğıöşü]){_PAROLA}(?:{_AYRAC}|\s+is\s+)({_DEGER}{{4,}})",
-    rf"(?i)(?<![a-zçğıöşü]){_PAROLA}\s+(?=\S*[a-zçğıöşü])({_RAKAMLI}{_DEGER}{{4,}})",
+    r"(?i)\bbasic\s+((?=\S*\d)[A-Za-z0-9+/]{12,}={0,2})",
+)]
+CUMLE = [re.compile(k) for k in (  # cümle içinde ya da adres içinde yazılan parola
+    rf"(?i)(?<![a-zçğıöşü]){_PAROLA}\s+is\s+({_D}{{4,}})",
+    rf"(?i)(?<![a-zçğıöşü]){_PAROLA}\s+(?:[-–]\s+)?({_RAKAMLI}{_D}{{4,}})",
     r"(?i)\b(?:cvv|cvc)\W{0,3}(\d{3,4})\b",
+    r"(?<![\w+.-])[A-Za-z][\w+.-]{0,30}://[^\s:/@\"'⟦⟧]{0,200}:([^\s/@\"'⟦⟧]{3,500})@",
 )]
 KART = re.compile(r"(?<![\dA-Za-z])(?<!\d[ -])\d(?:[ -]?\d){12,18}(?![ -]?\d)")
 YER = re.compile(r"⟦SIR-\d+⟧")
+
+# `AD=değer`, `"ad": "değer"`, `| ad | değer |`, `<ad>değer</ad>`
+ALAN = re.compile(r"(?<![\w.-])((?i:pin kodu)\w{0,6}|[^\W\d][\w.-]{0,80})\??[\\\"'`*]*[ \t]*(=>|:=|={1,3}|[:|>])[*\t ]*(\n[ \t]*)?")
+DEGER = re.compile(rf"\\*([\"'`])((?:(?!\\*\1)[^\n⟦⟧]){{4,5000}})|({_D}{{4,5000}})")
+_KELIME = re.compile(r"[A-ZÇĞİÖŞÜ]+(?![a-zçğıöşü])|[A-ZÇĞİÖŞÜ]?[a-zçğıöşü]+")
+_PAROLA_ADI = re.compile(rf"(?:{_PAROLA}|pass|pwd|secret)")
+_ANAHTAR_ADI = {"key", "apikey", "accesskey", "secretkey", "token", "auth", "credential", "credentials"}
+_ACIK_ANAHTAR = {"public", "primary", "foreign", "cache", "sort", "partition", "group", "row"}  # `primary_key` sır değildir
+_SOZCUK = set("""string str text char varchar number integer int float double bool boolean bytes data object any unknown none null nil undefined
+    true false required optional hidden input field textfield securefield gerekli zorunlu yanlış hatalı değer value example örnek""".split())
+_KOD = re.compile(r"\$[{(]|\$[A-Z_]+$|\{[{%]|<[\w -]+>?$|%\(|[*•xX.…_-]+$|~?/[\w.-]+/")  # değişken, şablon, zaten gizli, dosya yolu
+_IFADE = re.compile(r"[A-Za-z_][\w.]*[(\[]|[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+\W*$")  # `getpass.getpass()`, `form.password`
+
+
+def _kucuk(s):
+    return s.replace("İ", "i").lower()
+
+
+def _guclu(v):
+    """Başka yerde rastlantıyla geçmeyecek kadar özgün mü?"""
+    return bool(re.search(r"\d", v) and re.search(r"[^\W\d_]", v) and (len(v) >= 8 or len(v) >= 6 and re.search(r"[^\w\s.-]", v)))
+
+
+def _sir_adi(ad):
+    """Sır taşıyabilecek alan adının sözcükleri; değilse boş."""
+    kelime = ["pin kodu"] if _kucuk(ad).startswith("pin kodu") else [_kucuk(k) for k in _KELIME.findall(ad)]
+    return kelime if kelime and (_PAROLA_ADI.fullmatch(kelime[-1]) or kelime[-1] in _ANAHTAR_ADI and not _ACIK_ANAHTAR & set(kelime)) else []
+
+
+def _alan_sirri(ad, kelime, ayirac, alt_satir, v, tirnakli):
+    """`ad` alanındaki `v` gerçek bir sır mı, yoksa tür adı, değişken ya da açıklama mı?"""
+    if _KOD.match(v) or _kucuk(v).strip("?!.:()[]{}<>*") in _SOZCUK:
+        return False
+    env = ayirac == "=" and ad.isupper()  # ortam dosyası: değer olduğu gibidir, kod ifadesi olamaz
+    rakam = bool(re.search(r"\d", v))
+    if not (tirnakli or env) and _IFADE.match(v):
+        return False
+    if (alt_satir or ayirac in "|>") and not (rakam or (ad.isupper() and "_" in ad)):
+        return False  # tablo başlığı, etiket metni
+    if _PAROLA_ADI.fullmatch(kelime[-1]):
+        if kelime[-1] in ("pass", "pwd") and len(kelime) == 1:
+            return _guclu(v)
+        # `password = new_password`, `"password": "Parola"`, `"şifre": "Şifreni gir"`
+        return rakam or not (re.fullmatch(rf"\W*{_PAROLA_ADI.pattern}\W*", _kucuk(v)) or (
+            _PAROLA_ADI.search(_kucuk(v)) and not env and (not tirnakli or " " in v)))
+    return len(v) >= 8 and (rakam or env)
 
 
 class Maske:
     def __init__(self):
         self._yer, self._sir = {}, {}  # sır → yer tutucu, yer tutucu → sır
+        self._her_yerde = set()
 
-    def _tut(self, sir):
+    def _tut(self, sir, guclu=True):
         if sir not in self._yer:
             y = f"⟦SIR-{len(self._yer) + 1}⟧"
             self._yer[sir], self._sir[y] = y, sir
+        if guclu:
+            self._her_yerde.add(sir)
         return self._yer[sir]
 
+    def _alanlar(self, m):
+        out, son = [], 0
+        for a in ALAN.finditer(m):
+            kelime = _sir_adi(a[1]) if a.end() >= son else None
+            d = DEGER.match(m, a.end()) if kelime else None  # değer yalnız sır adından sonra aranır: uzun metinde süre doğrusal kalır
+            if not d:
+                continue
+            i = 2 if d.group(2) else 3
+            v = d.group(i) if i == 2 else d.group(3).rstrip(".)]}>")
+            if len(v) >= 4 and _alan_sirri(a[1], kelime, a[2], a[3], v, i == 2):
+                out += [m[son:d.start(i)], self._tut(v, _guclu(v))]
+                son = d.start(i) + len(v)
+        return "".join(out) + m[son:]
+
     def _metin(self, m):
-        for sir in sorted((s for s in self._yer if len(s) >= 6), key=len, reverse=True):
-            m = m.replace(sir, self._yer[sir])  # bir kez görülen sır, etiketsiz geçtiği yerde de gizlenir
-        for k in KALIPLAR:
-            m = k.sub(lambda e: e.group().replace(e.group(1), self._tut(e.group(1))) if not YER.search(e.group(1)) else e.group(), m)
-        return KART.sub(lambda e: self._tut(e.group()) if e.group()[0] in "3456" and _luhn(re.sub(r"\D", "", e.group())) else e.group(), m)
+        def grup(guclu):
+            def f(e):
+                v = e.group(1)
+                if YER.search(v) or (guclu is None and (_KOD.match(v) or _kucuk(v).strip("?!.") in _SOZCUK or _PAROLA_ADI.fullmatch(_kucuk(v)))):
+                    return e.group()
+                a, b = e.start(1) - e.start(), e.end(1) - e.start()
+                return e.group()[:a] + self._tut(v, _guclu(v) if guclu is None else guclu) + e.group()[b:]
+            return f
+        for k in BICIM:
+            m = k.sub(grup(True), m)
+        for k in CUMLE:
+            m = k.sub(grup(None), m)
+        m = self._alanlar(m)
+        m = KART.sub(lambda e: self._tut(e.group()) if e.group()[0] in "3456" and _luhn(re.sub(r"\D", "", e.group())) else e.group(), m)
+        for sir in sorted(self._her_yerde, key=len, reverse=True):
+            m = m.replace(sir, self._yer[sir])  # bir kez görülen güçlü sır, etiketsiz geçtiği yerde de gizlenir
+        return m
 
     def _gez(self, x, f):
         if isinstance(x, str):
@@ -60,3 +141,7 @@ class Maske:
         bulundu = []
         self._gez(x, lambda m: bulundu.append(m) if YER.search(m) else None)
         return bool(bulundu)
+
+    def gecmise(self, x):
+        """Görev bitince saklanacak metin: yer tutucular bir sonraki görevde anlamsızdır, gerçek değer de yazılmaz."""
+        return YER.sub(GIZLI_DEGER, self.gizle(x))

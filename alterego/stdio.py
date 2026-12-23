@@ -230,11 +230,11 @@ class Kopru(Sessiz):
         from . import deneme, saglayici
         from .llm import LLMHatasi
         ad, adres = (g[a] if isinstance(g.get(a), str) else "" for a in ("saglayici", "adres"))
+        anahtar = g["anahtar"] if isinstance(g.get("anahtar"), str) and g["anahtar"].strip() else None  # henüz kaydedilmemiş olabilir
         try:
             if g["tur"] == "model_listesi":
-                y = dict(tur="model_listesi", saglayici=ad, modeller=saglayici.modeller(ad, adres))
+                y = dict(tur="model_listesi", saglayici=ad, modeller=saglayici.modeller(ad, adres, anahtar and saglayici.anahtar_temizle(anahtar)))
             elif secme:
-                anahtar = g["anahtar"] if isinstance(g.get("anahtar"), str) and g["anahtar"].strip() else None
                 s = deneme.sec(ad, g.get("model"), adres, g.get("saklamasin") is not False, g.get("yedek") is not False, anahtar)
                 if not s.bulut:
                     _model_baslat()  # açıksa hemen döner

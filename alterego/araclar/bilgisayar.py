@@ -159,14 +159,14 @@ def pencere_ac(uygulama, one_al=True):
     return (bool(y.get("ok")), list(y.get("steps") or [])) if isinstance(y, dict) else (True, ["bilinmiyor"])
 
 
-def ekran_secimi(secim, iptal):
+def ekran_secimi(secim, iptal, iz=None):
     """Ekranı sürecek model. Görüntü okuyamayan ya da risk sınavını geçemeyen seçimde ekranı Qwen4 sürer."""
     from .. import model, saglayici
     secim = secim or saglayici.secim()
     if not secim.bulut or secim.ekran:
         return secim
     try:
-        model.hazirla(iptal)
+        model.hazirla(iptal, lambda: iz and iz("yedek_aciliyor", "uyari", kod="ekran"))
     except RuntimeError as e:
         raise AracHatasi(f"{secim.model} ekranı süremiyor, Qwen4 de açılamadı: {e}") from None
     return saglayici.yerel_secim()
@@ -628,7 +628,7 @@ def bilgisayar(b, gorev, uygulama=None, zaman_asimi=180, sonuc_ogesi=None, bekle
             if b.iptal.is_set():
                 return {"durum": "durduruldu"}
         b.ek["son_uygulama"] = uygulama
-        surucu = ekran_secimi(getattr(b.llm, "secim", None), b.iptal)
+        surucu = ekran_secimi(getattr(b.llm, "secim", None), b.iptal, b.iz)
         if b.iptal.is_set():
             return {"durum": "durduruldu"}
         r = Kopru.al().gorev(gorev, b.izin.sor, uygulama, sure, b.iptal, surus=surus, secim=surucu,

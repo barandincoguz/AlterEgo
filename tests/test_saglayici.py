@@ -122,6 +122,7 @@ def test_okunamayan_ayarin_ustune_yazilmaz():
 def test_mac_disina_cikan_secim():
     assert _ds().disari and not S.secim().disari
     assert not _ds(saglayici="ollama", adres="http://127.0.0.1:11434/v1").disari
+    assert all(_ds(saglayici="ollama", model=m, adres="http://127.0.0.1:11434/v1").disari for m in ("gpt-oss:120b-cloud", "kimi-k2:cloud"))
 
 
 # ---------- bulut isteği ----------
@@ -471,11 +472,12 @@ def test_yanitta_yer_tutucu_gercek_degere_doner(ajan):
     assert "abcd1234efgh5678ijkl" in r["yanit"] and "abcd1234efgh5678ijkl" not in json.dumps(srv.istekler)
 
 
-def test_mac_icindeki_sunucuda_maske_yok(ajan, monkeypatch):
+def test_mac_icindeki_sunucuda_da_maske_var(ajan, monkeypatch):
+    """127.0.0.1'deki sunucu isteği başka yere aktarabilir (Ollama bulut modeli, ara sunucu); AlterEgo bunu göremez."""
     srv, a = ajan(metin("tamam"), saglayici="ollama")
     monkeypatch.setattr(S.Secim, "disari", property(lambda s: False))
     a.calistir("api_key: abcd1234efgh5678ijkl neydi")
-    assert "abcd1234efgh5678ijkl" in json.dumps(srv.istekler)
+    assert "abcd1234efgh5678ijkl" not in json.dumps(srv.istekler)
 
 
 def test_baglam_hatasinda_kisaltip_bir_kez_dener(ajan):
@@ -1202,3 +1204,148 @@ def test_durum_komutu_bulutta_kapali_qwen_hata_degil(monkeypatch, capsys):
     S.yerele_don()
     M.durum()
     assert "✗" in capsys.readouterr().out.splitlines()[0]  # Qwen4 seçiliyken kapalıysa hatadır
+
+
+# ---------- son inceleme: maske ----------
+@pytest.mark.parametrize("metin,sir", [
+    ("SECRET_KEY=django-insecure-9x7k2m4p8q1w", "9x7k2m4p8q1w"), ("DJANGO_SECRET_KEY='a8f3k2l9x7m1'", "a8f3k2l9x7m1"), ("DB_PASS=Kedi1234Mavi", "Kedi1234Mavi"),
+    ("MYSQL_PWD=Kedi1234Mavi", "Kedi1234Mavi"), ("DATABASE_URL=postgres://ali:Kedi1234Mavi@db.local/x", "Kedi1234Mavi"),
+    ("PRIVATE_KEY=0x4c0883a69102937d6231471b5dbb6204fe512961708279", "0x4c0883a69102937d6231471b5dbb6204fe512961708279"),
+    ("ENCRYPTION_KEY=9f8a7b6c5d4e3f2a1b0c", "9f8a7b6c5d4e3f2a1b0c"), ("OPENAI_KEY=abc123def456ghi789", "abc123def456ghi789"),
+    ("AccountKey=Zm9vYmFyMTIzNDU2Nzg5MA==", "Zm9vYmFyMTIzNDU2Nzg5MA"), ("DB_PASSWORD=kedimavi", "kedimavi"), ("export APP_SECRET=mavidenizkedi", "mavidenizkedi"),
+    ('dbPassword: "Kedi1234Mavi"', "Kedi1234Mavi"), ('password = "mavi deniz kedi"', "mavi deniz kedi"), ("| DB_PASSWORD | Kedi1234Mavi |", "Kedi1234Mavi"),
+    ("Şifre - Kedi1234", "Kedi1234"), ("password: kedimavi", "kedimavi"), ('{"password": "kedimavi"}', "kedimavi"), ("Şifre: Kedi1234", "Kedi1234")])
+def test_env_ve_ayar_sirlari_gizlenir(metin, sir):
+    m = _maske()
+    g = m.gizle(metin)
+    assert sir not in g and m.ac(g) == metin
+    assert m.gizle(g) == g  # ikinci geçiş yer tutucuyu bozmaz
+
+
+@pytest.mark.parametrize("metin", [
+    "export interface User {\n  id: string;\n  password: string;\n  email: string;\n}", "    self.password = password\n    return check(password)",
+    "struct U { let password: String; let ad: String }", "password = getpass.getpass()", "token = request.headers['x']", "pin: number", "password?: string | null",
+    "PasswordField(password=form.password)", "password: str = Field(...)", "primary_key=True", "PWD=/Users/ali/proje1", "SSL_KEY=/etc/ssl/ozel1/key.pem",
+    '"password": "Parola"', "DB_PASSWORD=${DB_PASSWORD}", 'api_key=os.environ["X1234567"]', "max_tokens=4096", "public_key=abcd1234efgh", "compass: kuzey1234",
+    'secret = config.get("secret1234")', "password: hashed_password", "http://localhost:8080/a@b", "postgres://localhost:5432/db"])
+def test_kod_sozcukleri_degismez(metin):
+    assert _maske().gizle(metin) == metin
+
+
+def test_sozluk_sozcugu_yalniz_yerinde_gizlenir():
+    """`admin` gibi bir parola yalnız parola olarak geçtiği yerde gizlenir; aynı sözcük metnin kalanını bozmaz."""
+    m = _maske()
+    g = m.gizle("DB_USER=admin\nDB_PASSWORD=admin\nadmin sayfası")
+    assert g.startswith("DB_USER=admin\n") and g.endswith("\nadmin sayfası") and "DB_PASSWORD=admin" not in g
+    g = m.gizle("DATABASE_URL=postgres://postgres:postgres@localhost/db")
+    assert g.startswith("DATABASE_URL=postgres://postgres:⟦") and g.endswith("@localhost/db")
+
+
+def test_gizlenen_deger_sonraki_gorevde_gitmez(ajan):
+    p = IS / "tablo.env"
+    p.write_text("DB_HOST=db.local\nDB_PASSWORD=kedimavi\nAPI_KEY=abcd1234efgh5678\n")
+    srv, a = ajan(cagri("dosya_oku", {"yol": str(p)}), metin("| DB_PASSWORD | ⟦SIR-1⟧ |\n| İkincisi | ⟦SIR-2⟧ |"), metin("tamam"))
+    r = a.calistir("tablo.env dosyasını özetle")
+    assert "kedimavi" in r["yanit"] and "abcd1234efgh5678" in r["yanit"]  # kullanıcı gerçek değeri görür
+    assert a.ozel  # uygulama hassas turu modele geri yüklemez
+    a.calistir("teşekkürler")
+    giden = json.dumps(srv.istekler, ensure_ascii=False)
+    assert "kedimavi" not in giden and "abcd1234efgh5678" not in giden and "[gizli değer]" in json.dumps(srv.istekler[-1], ensure_ascii=False)
+
+
+def test_kod_projesinde_adimlar_engellenmez(ajan, monkeypatch):
+    p = IS / "user.ts"
+    p.write_text("export interface User {\n  id: string;\n  password: string;\n}\n")
+    calisan = []
+    monkeypatch.setattr(A.KAYIT["terminal"], "fn", lambda b, **k: calisan.append(k) or {"cikis_kodu": 0, "cikti": "2"})
+    srv, a = ajan(cagri("dosya_oku", {"yol": str(p)}), cagri("terminal", {"komut": "grep -c string user.ts"}, "c2"), metin("2 alan var."))
+    a.calistir("user.ts dosyasındaki string alanları say")
+    assert len(calisan) == 1 and "SIR-" not in json.dumps(srv.istekler[1:], ensure_ascii=False).replace("⟦SIR-n⟧", "")
+
+
+# ---------- son inceleme: bozuk ve kesilen araç çağrısı ----------
+def _ham_cagri(ad, arguman, bitis, kimlik="c1"):
+    return dict(olaylar=[parca({"tool_calls": [{"index": 0, "id": kimlik, "type": "function", "function": {"name": ad, "arguments": arguman}}]}), parca(bitis=bitis), "[DONE]"])
+
+
+def test_gecersiz_arguman_modele_duzelttirilir(ajan):
+    p = IS / "duzelen.txt"
+    srv, a = ajan(_ham_cagri("dosya_yaz", '{"yol": "x', "tool_calls"), cagri("dosya_yaz", {"yol": str(p), "icerik": "oldu"}, "c2"), metin("Yazdım."))
+    r = a.calistir("duzelen.txt dosyasına oldu yaz")
+    assert p.read_text() == "oldu" and "Qwen4" not in r["yanit"] and len(srv.istekler) == 3
+    gecmis = srv.istekler[1]["messages"]
+    assert "JSON" in gecmis[-1]["content"]
+    assert json.loads(gecmis[-2]["tool_calls"][0]["function"]["arguments"]) == {}  # bazı sağlayıcılar geçmişteki bozuk JSON'u reddeder
+
+
+@pytest.mark.parametrize("arguman", ['{"yol": "x', "", '{"yol": "/tmp/x", "icerik": "yarım"}'])
+def test_uzunluk_sinirinda_kesilen_cagri_calismaz(ajan, monkeypatch, arguman):
+    calisan = []
+    monkeypatch.setattr(A.KAYIT["dosya_yaz"], "fn", lambda b, **k: calisan.append(k) or {"yol": "x"})
+    srv, a = ajan(_ham_cagri("dosya_yaz", arguman, "length"), metin("Bölerek yazacağım."))
+    r = a.calistir("uzun bir dosya yaz")
+    assert calisan == [] and "Qwen4" not in r["yanit"]
+    assert "parça" in srv.istekler[1]["messages"][-1]["content"]
+
+
+def test_gemini_dakika_siniri_kredi_sayilmaz():
+    s = _ds(saglayici="gemini", model="gemini-x")
+    dakika = "You exceeded your current quota, please check your plan and billing details. Please retry in 32.5s."
+    assert S.hata(s, 429, dakika).kod == "sinir"
+    assert S.hata(s, 429, "Rate limit exceeded: free-models-per-day. Add 10 credits to unlock 1000 free model requests").kod == "sinir"
+    assert S.hata(s, 429, "You exceeded your current quota, please check your plan and billing details.").kod == "kredi"
+
+
+def test_okuma_zaman_asiminda_ayni_istek_yinelenmez(sahte, monkeypatch):
+    import httpx
+    from alterego import llm as L
+    srv, m = sahte(metin("x"))
+    sayi = []
+
+    async def bekle(self, *a, **k):
+        sayi.append(1)
+        raise httpx.ReadTimeout("uzun sürdü")
+    monkeypatch.setattr(L.LLM, "_bulut_akisi", bekle)
+    assert _hata(m).kod == "sunucu" and len(sayi) == 1
+
+
+# ---------- son inceleme: seçim ----------
+def test_risk_sinavi_gecici_hatada_kaldi_sayilmaz(adresli):
+    from alterego import deneme
+    from alterego.llm import LLMHatasi
+    srv = adresli("openrouter", dict(durum=429, govde='{"error": {"message": "slow down"}}'))
+    with pytest.raises(LLMHatasi) as e:
+        deneme.risk_sinavi(_ds(adres=srv.adres), ANAHTAR)
+    assert e.value.kod == "sinir" and "yeniden dene" in str(e.value)
+
+
+def test_model_listesi_henuz_kaydedilmemis_anahtarla(uygulama, monkeypatch):
+    gelen = []
+    monkeypatch.setattr(S, "modeller", lambda ad, adres="", anahtar=None: gelen.append((ad, anahtar)) or [])
+    _, sor = uygulama
+    assert sor("model_listesi", saglayici="gemini", anahtar="  Bearer AIzaDeneme123  ")["tur"] == "model_listesi"
+    assert sor("model_listesi", saglayici="gemini")["tur"] == "model_listesi"
+    assert gelen == [("gemini", "AIzaDeneme123"), ("gemini", None)] and not S.anahtar_oku("gemini")
+
+
+def test_terminalde_liste_anahtari_gizli_sorar(monkeypatch, capsys):
+    from alterego import deneme
+    gelen = []
+    monkeypatch.setattr("getpass.getpass", lambda *a: "AIzaDeneme123")
+    monkeypatch.setattr(S, "modeller", lambda ad, adres="", anahtar=None: gelen.append(anahtar) or [])
+    deneme.komut(["liste", "gemini"])
+    deneme.komut(["liste", "openrouter"])  # liste herkese açık: anahtar sorulmaz
+    assert gelen == ["AIzaDeneme123", None] and "AIzaDeneme123" not in capsys.readouterr().out
+
+
+def test_ekran_icin_qwen_acilirken_haber_verilir(monkeypatch):
+    from alterego.araclar.bilgisayar import ekran_secimi
+    from alterego import model
+    olaylar = []
+    monkeypatch.setattr(model, "hazirla", lambda olay=None, bildir=None, sure=130: bildir())
+    ekran_secimi(_ds(goruntu=False), threading.Event(), lambda ad, *a, **k: olaylar.append(ad))
+    assert olaylar == ["yedek_aciliyor"]
+
+
+def test_ollama_notu_bulut_modelini_soyler():
+    assert "cloud" in S.HAZIR["ollama"].not_ and "dışarı çıkmaz" in S.HAZIR["lmstudio"].not_
