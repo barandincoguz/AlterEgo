@@ -996,3 +996,119 @@ def test_komut_satirindan_anahtar_alinmaz(sec, monkeypatch, capsys):
     deneme.komut(["liste", "openrouter"])
     cikti = capsys.readouterr().out
     assert "a/iyi" in cikti and "$0.15 / $0.60" in cikti and "b/saklayan" not in cikti  # seçilemeyenler listelenmez
+
+
+# ---------- uygulama köprüsü ----------
+@pytest.fixture
+def uygulama(monkeypatch):
+    import io
+    from types import SimpleNamespace
+    from alterego import stdio
+    monkeypatch.setattr(stdio, "kur_ajan", lambda *a: SimpleNamespace(gecmis=[], bekle=lambda: None))
+    monkeypatch.setattr(stdio, "_model_baslat", lambda: None)
+    k = stdio.Kopru(io.StringIO())
+
+    def sor(tur, bekle=3.0, **alan):
+        kimlik = f"r{time.monotonic_ns()}"
+        k.al({"tur": tur, "istek": kimlik, **alan})
+        son = time.time() + bekle
+        while time.time() < son:
+            with k.kilit:
+                y = [o for o in map(json.loads, k.cikis.getvalue().splitlines()) if o["istek"] == kimlik]
+            if y:
+                return y[0]
+            time.sleep(.01)
+        raise AssertionError(f"{tur} yanıtsız")
+    return k, sor
+
+
+def test_model_ayar_anahtari_degil_varligini_bildirir(uygulama):
+    k, sor = uygulama
+    S.anahtar_yaz("openrouter", ANAHTAR)
+    S.kaydet(_ds())
+    y = sor("model_ayar")
+    s = {x["ad"]: x for x in y["saglayicilar"]}
+    assert list(s) == list(S.HAZIR) and s["openrouter"]["anahtar_var"] is True and s["deepseek"]["anahtar_var"] is False
+    assert s["ozel"]["adres_gerek"] is True and s["openrouter"]["oneri"] == "deepseek/deepseek-v4.1-flash-1214" and s["deepseek"]["not"]
+    assert y["secim"]["model"] == _ds().model and y["secim"]["ekran"] is True and y["secim"]["bulut"] is True
+    assert ANAHTAR not in k.cikis.getvalue()
+
+
+def test_model_sec_ve_anahtar_sil(uygulama, sec):
+    k, sor = uygulama
+    y = sor("model_sec", saglayici="openrouter", model="a/iyi", anahtar=ANAHTAR, saklamasin=True, yedek=False)
+    assert y["tur"] == "model_secildi" and y["secim"]["model"] == "a/iyi" and y["secim"]["yedek"] is False
+    assert ANAHTAR not in k.cikis.getvalue() and S.anahtar_oku("openrouter") == ANAHTAR
+    y = sor("model_anahtar_sil", saglayici="openrouter")
+    assert y["tur"] == "model_ayar" and S.anahtar_oku("openrouter") is None
+    assert next(x for x in y["saglayicilar"] if x["ad"] == "openrouter")["anahtar_var"] is False
+
+
+def test_model_secilemezse_neden(uygulama, sec):
+    k, sor = uygulama
+    y = sor("model_sec", saglayici="openrouter", model="c/aracsiz", anahtar=ANAHTAR)
+    assert y["tur"] == "hata" and y["kod"] == "model_secilemedi" and "araç kullanamıyor" in y["neden"]
+    assert sor("model_sec", saglayici=5, model=None)["kod"] == "model_secilemedi"
+
+
+def test_gorev_surerken_model_degismez(uygulama, sec):
+    k, sor = uygulama
+    k.istek = "gorev1"
+    y = sor("model_sec", saglayici="openrouter", model="a/iyi", anahtar=ANAHTAR)
+    assert y["kod"] == "model_secilemedi" and "Görev sürerken" in y["neden"] and S.secim() == S.yerel_secim()
+
+
+def test_ayni_anda_iki_secim_olmaz(uygulama, sec, monkeypatch):
+    from alterego import deneme
+    k, sor = uygulama
+    dur = threading.Event()
+    monkeypatch.setattr(deneme, "dene", lambda s, anahtar=None: dur.wait(3) and s)
+    k.al({"tur": "model_sec", "istek": "ilk", "saglayici": "openrouter", "model": "a/iyi", "anahtar": ANAHTAR})
+    y = sor("model_sec", saglayici="openrouter", model="a/iyi")
+    assert "Başka bir model deneniyor" in y["neden"]
+    dur.set()
+
+
+def test_liste_beklerken_iptal_ve_onay_calisir(uygulama, monkeypatch):
+    k, sor = uygulama
+    dur = threading.Event()
+    monkeypatch.setattr(S, "modeller", lambda *a, **kk: dur.wait(5) and [])
+    k.istek = "gorev1"
+    k.al({"tur": "model_listesi", "istek": "l1", "saglayici": "openrouter"})
+    t = time.monotonic()
+    k.al({"tur": "iptal", "istek": "gorev1"})
+    assert k.iptal.is_set() and time.monotonic() - t < .5
+    dur.set()
+
+
+def test_model_listesi(uygulama, adresli):
+    _or_listesi(adresli)
+    k, sor = uygulama
+    y = sor("model_listesi", saglayici="openrouter")
+    assert y["saglayici"] == "openrouter" and [m["id"] for m in y["modeller"]][0] == "a/iyi"
+
+
+def test_baglanti_durumu(sahte, monkeypatch):
+    """Durum satırı yeni istek göndermez; son gerçek isteğin sonucunu gösterir."""
+    from alterego import stdio
+    from alterego.llm import LLMHatasi
+    monkeypatch.setattr(S, "_son", {"ad": "", "kod": "", "an": 0})
+    assert stdio._model_durumu(S.yerel_secim()) == {"bulut": False, "saglayici": "yerel", "baglanti": "hazir"}
+    assert stdio._model_durumu(_ds())["baglanti"] == "anahtar"  # anahtar kayıtlı değil
+    S.anahtar_yaz("openrouter", ANAHTAR)
+    assert stdio._model_durumu(_ds()) == {"bulut": True, "saglayici": "OpenRouter", "baglanti": "hazir", "model": "deepseek/deepseek-v4.1-flash-1214"}
+    srv, m = sahte(KREDISIZ, dict(durum=401), metin("tamam"))
+    for beklenen in ("kredi", "anahtar"):
+        with pytest.raises(LLMHatasi):
+            m.sohbet(SORU, yedek=False)
+        assert stdio._model_durumu(_ds())["baglanti"] == beklenen
+    m.sohbet(SORU)
+    assert stdio._model_durumu(_ds())["baglanti"] == "hazir"
+    o = _ds(saglayici="ollama", adres="http://127.0.0.1:11434/v1")
+    S.baglanti_yaz(o, "ag")
+    monkeypatch.setattr(S.Secim, "disari", property(lambda s: s.saglayici != "ollama"))
+    assert stdio._model_durumu(o)["baglanti"] == "kapali" and stdio._model_durumu(_ds())["baglanti"] == "hazir"
+    S.baglanti_yaz(_ds(), "ag")
+    assert stdio._model_durumu(_ds())["baglanti"] == "internet"
+    S._son["an"] -= 200
+    assert stdio._model_durumu(_ds())["baglanti"] == "hazir"  # eski kopma bilgisi sonsuza dek kalmaz

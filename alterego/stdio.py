@@ -35,8 +35,31 @@ def _model_baslat():
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
 
 
+def _model_durumu(s):
+    from . import saglayici
+    return {"bulut": s.bulut, "saglayici": s.baslik if s.bulut else "yerel", "baglanti": saglayici.baglanti(s),
+            **({"model": s.model} if s.bulut else {})}
+
+
+def _secim_verisi(s):
+    from .deneme import ozet
+    return {**{a: getattr(s, a) for a in ("saglayici", "model", "saklamasin", "yedek", "goruntu", "baglam", "bulut", "ekran", "baslik")},
+            "adres": s.adres if s.saglayici == "ozel" else "", "ozet": ozet(s)}
+
+
+def _model_ayari():
+    """Anahtarın kendisi hiçbir zaman gönderilmez, yalnız kayıtlı olup olmadığı."""
+    from . import saglayici
+    s = saglayici.secim()
+    return {"secim": _secim_verisi(s), "saglayicilar": [
+        {"ad": h.ad, "baslik": h.baslik, "anahtar_gerek": h.anahtar_gerek, "adres_gerek": h.ad == "ozel", "oneri": h.oneri, "not": h.not_,
+         "anahtar_var": h.ad != "yerel" and bool(saglayici.anahtar_oku(s.anahtar_adi if h.ad == s.saglayici else h.ad))}
+        for h in saglayici.HAZIR.values()]}
+
+
 def _sistem_durumu():
     import httpx
+    from . import saglayici
     from .araclar import bilgisayar, google
     omlx = False
     try:
@@ -55,6 +78,7 @@ def _sistem_durumu():
         "omlx": omlx,
         "omlx_surec": omlx or _omlx_surec(),
         "model": ayar.MODEL,
+        **_model_durumu(saglayici.secim()),
         "freefall": ayar.FREEFALL_CLIENT.exists(),
         "ocr": (ayar.ROOT / "bin/ocr").exists(),
         "whisper": ayar.WHISPER.exists() and ayar.WHISPER_MODEL.exists(),
@@ -84,6 +108,7 @@ class Kopru(Sessiz):
         self.ajan = kur_ajan("etkilesimli", self, self.sor)
         self.isci = self.istek = self.soru = self.karar = None
         self.iptal = threading.Event()
+        self.seciliyor = False
 
     def yayin(self, tur, istek=None, **veri):
         with self.kilit:
@@ -190,7 +215,46 @@ class Kopru(Sessiz):
             izleme.olay("bugun_hatasi", "hata", tip=type(e).__name__, yer=_hata_yeri(e))
             self.yayin("hata", istek=k_istek, kod="bugun_hatasi")
 
-    _YAN_KANAL = {"ses": _ses, "bugun": _bugun}
+    # Model işleri ağa ve Anahtar Zinciri'ne çıkar: ayrı iş parçacığında çalışır, onay ve iptal beklemez.
+    def _model(self, g, k_istek):
+        if k_istek is None:
+            return self.yayin("hata", istek=uuid.uuid4().hex, kod="gecersiz")
+        secme = g["tur"] == "model_sec"
+        if secme and (self.istek or self.seciliyor):
+            return self.yayin("hata", istek=k_istek, kod="model_secilemedi", neden="Görev sürerken model değiştirilemez." if self.istek
+                              else "Başka bir model deneniyor.")
+        self.seciliyor = self.seciliyor or secme
+        threading.Thread(target=self._model_yaz, args=(g, k_istek, secme), daemon=True).start()
+
+    def _model_yaz(self, g, k_istek, secme):
+        from . import deneme, saglayici
+        from .llm import LLMHatasi
+        ad, adres = (g[a] if isinstance(g.get(a), str) else "" for a in ("saglayici", "adres"))
+        try:
+            if g["tur"] == "model_listesi":
+                y = dict(tur="model_listesi", saglayici=ad, modeller=saglayici.modeller(ad, adres))
+            elif secme:
+                anahtar = g["anahtar"] if isinstance(g.get("anahtar"), str) and g["anahtar"].strip() else None
+                s = deneme.sec(ad, g.get("model"), adres, g.get("saklamasin") is not False, g.get("yedek") is not False, anahtar)
+                if not s.bulut:
+                    _model_baslat()  # açıksa hemen döner
+                y = dict(tur="model_secildi", secim=_secim_verisi(s))
+            else:
+                if g["tur"] == "model_anahtar_sil" and ad in saglayici.HAZIR:
+                    s = saglayici.secim()
+                    saglayici.anahtar_sil(s.anahtar_adi if ad == s.saglayici else ad)
+                y = dict(tur="model_ayar", **_model_ayari())
+        except (Exception, SystemExit) as e:
+            bilinen = isinstance(e, (LLMHatasi, ValueError)) and str(e)
+            if not bilinen:
+                izleme.olay("model_ayar_hatasi", "hata", tip=type(e).__name__, yer=_hata_yeri(e))
+            y = dict(tur="hata", kod="model_secilemedi" if secme else "model_hatasi", neden=bilinen or "Beklenmeyen bir hata oldu.")
+        finally:
+            if secme:
+                self.seciliyor = False
+        self.yayin(istek=k_istek, **y)
+
+    _YAN_KANAL = {"ses": _ses, "bugun": _bugun, "model_ayar": _model, "model_listesi": _model, "model_sec": _model, "model_anahtar_sil": _model}
 
     def al(self, g):
         with self.bekle:

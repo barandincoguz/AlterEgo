@@ -132,6 +132,7 @@ def sec(ad, model, adres="", saklamasin=True, yedek=True, anahtar=None):
     if anahtar:
         saglayici.anahtar_yaz(s.anahtar_adi, anahtar)
     saglayici.kaydet(s)
+    saglayici.baglanti_yaz(s)
     yerel.bosta_birak()
     return s
 

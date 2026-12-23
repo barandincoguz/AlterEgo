@@ -5,7 +5,7 @@ Hepsi OpenAI `chat/completions` biçimini konuşur. Yeni bir hazır sağlayıcı
 """
 from dataclasses import asdict, dataclass, fields
 from urllib.parse import urlsplit
-import re
+import re, time
 from . import ayar
 
 SERVIS = "AlterEgo"
@@ -229,6 +229,28 @@ def hata(s, durum, metin=""):
     from .hafiza import gizli_mi
     ayrinti = "" if gizli_mi(metin) else re.sub(r"\s+", " ", metin)[:160]
     return LLMHatasi(f"{ad} isteği kabul etmedi ({durum}). {ayrinti}".strip(), "istek")
+
+
+# ---------- bağlantı durumu ----------
+_son = {"ad": "", "kod": "", "an": 0.0}  # son gerçek isteğin sonucu; durum göstermek için ayrıca istek gönderilmez
+
+
+def baglanti_yaz(s, kod=""):
+    _son.update(ad=s.anahtar_adi, kod=kod, an=time.time())
+
+
+def baglanti(s):
+    """hazir | anahtar | kredi | internet | kapali"""
+    if not s.bulut:
+        return "hazir"
+    kod = _son["kod"] if _son["ad"] == s.anahtar_adi else ""
+    if kod == "anahtar" or (HAZIR[s.saglayici].anahtar_gerek and not anahtar_oku(s.anahtar_adi)):
+        return "anahtar"
+    if kod == "kredi":
+        return "kredi"
+    if kod in ("ag", "akis") and time.time() - _son["an"] < 120:
+        return "internet" if s.disari else "kapali"
+    return "hazir"
 
 
 # ---------- model listesi ----------

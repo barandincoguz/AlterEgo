@@ -294,7 +294,18 @@ class LLM:
             liste.append({"id": c["id"] or f"cagri_{int(time.time()*1000)}_{i}", "ad": c["ad"], "arguman": c["arguman"]})
         return {"icerik": "".join(icerik).strip(), "cagrilar": liste, "kullanim": self.son_kullanim, "bitis": bitis, "dusunce": {}}
 
-    async def _bulut(self, s, olay, mesajlar, araclar, profil, max_tokens, akis, sicaklik, hassas):
+    async def _bulut(self, s, *args):
+        kod = ""
+        try:
+            return await self._bulut_iste(s, *args)
+        except LLMHatasi as e:
+            kod = e.kod
+            raise
+        finally:
+            if not self.anahtar:  # denenen yeni anahtar, kayıtlı bağlantının durumunu değiştirmez
+                saglayici.baglanti_yaz(s, kod)
+
+    async def _bulut_iste(self, s, olay, mesajlar, araclar, profil, max_tokens, akis, sicaklik, hassas):
         """Seçilen sağlayıcı. Yalnız yanıt başlamadan gelen geçici hatalar aynı modele yeniden sorulur."""
         if self.maske:  # yalnız içerik: düşünme ve imza alanları değiştirilirse sağlayıcı reddeder
             mesajlar = [dict(m, content=self.maske.gizle(m["content"])) if m.get("content") else m for m in mesajlar]
