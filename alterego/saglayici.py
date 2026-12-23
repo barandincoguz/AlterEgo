@@ -1,0 +1,135 @@
+"""Model sağlayıcıları: kayıtlar, seçim, anahtar ve sağlayıcıya özgü istek farkları.
+
+Seçim `ayar.json` → "model" altında durur (ajan bu dosyaya erişemez); anahtar yalnız macOS Anahtar Zinciri'ndedir.
+Hepsi OpenAI `chat/completions` biçimini konuşur. Yeni bir hazır sağlayıcı eklemek HAZIR'a tek kayıt eklemektir.
+"""
+from dataclasses import asdict, dataclass, fields
+from urllib.parse import urlsplit
+import re
+from . import ayar
+
+SERVIS = "AlterEgo"
+
+
+@dataclass(frozen=True)
+class Saglayici:
+    ad: str
+    baslik: str
+    adres: str
+    anahtar_gerek: bool
+    freefall: str  # Freefall'daki sağlayıcı adı
+    oneri: str = ""
+    not_: str = ""  # seçim ekranında görünen veri notu
+
+
+_MACTE = "Bu Mac'te çalışır; yazdıkların dışarı çıkmaz."
+HAZIR = {x.ad: x for x in (
+    Saglayici("yerel", "Bu Mac (Qwen4)", "", False, "openai-compatible", ayar.MODEL, _MACTE),
+    Saglayici("openrouter", "OpenRouter", "https://openrouter.ai/api/v1", True, "openrouter", "deepseek/deepseek-v4.1-flash-1214",
+              "Veri saklamayan şirketler şartı açıkken istekler yalnız onlara gider."),
+    Saglayici("deepseek", "DeepSeek", "https://api.deepseek.com", True, "deepseek", "deepseek-flash",
+              "DeepSeek'in politikasına göre veriler Çin'de saklanır. API verisinin eğitimde kullanılmayacağına dair açık bir güvence bulunamadı."),
+    Saglayici("gemini", "Gemini", "https://generativelanguage.googleapis.com/v1beta/openai", True, "openai-compatible", "",
+              "Veriler Google'ın kendi politikasına tabidir."),
+    Saglayici("ollama", "Ollama", "http://127.0.0.1:11434/v1", False, "openai-compatible", "", _MACTE),
+    Saglayici("lmstudio", "LM Studio", "http://127.0.0.1:1234/v1", False, "openai-compatible", "", _MACTE),
+    Saglayici("ozel", "Özel adres", "", False, "openai-compatible", "", "Veriler bu adresin sahibinin politikasına tabidir."),
+)}
+
+
+@dataclass(frozen=True)
+class Secim:
+    saglayici: str
+    model: str
+    adres: str
+    saklamasin: bool = True  # OpenRouter: yalnız veri saklamayan uçlar
+    yedek: bool = True       # bulut olmazsa Qwen4
+    arac: bool = True
+    goruntu: bool = False
+    baglam: int = 32768
+    dusunme: tuple = ()      # desteklenen düzeyler; boşsa düşünme alanı gönderilmez
+    risk: bool = False       # ekrandaki riskli adımları tanıma sınavını geçti mi
+
+    @property
+    def bulut(self):
+        """Qwen4 dışındaki her seçim (Ollama gibi bu Mac'teki sunucular da AlterEgo'nun kendi modeli değildir)."""
+        return self.saglayici != "yerel"
+
+    @property
+    def disari(self):
+        """İstekler bu Mac'ten çıkıyor mu?"""
+        return urlsplit(self.adres).hostname not in ("127.0.0.1", "localhost")
+
+    @property
+    def ekran(self):
+        return self.goruntu and self.risk
+
+    @property
+    def baslik(self):
+        return HAZIR[self.saglayici].baslik
+
+
+def adres_denetle(url):
+    """https, ya da yalnız bu Mac'e http. Kullanıcı adı, sorgu ve parça kabul edilmez."""
+    url = str(url or "").strip()
+    try:
+        u = urlsplit(url)
+        yerel, _ = u.hostname in ("127.0.0.1", "localhost"), u.port
+    except ValueError:
+        raise ValueError("Adres geçersiz.") from None
+    if not u.hostname or u.username is not None or u.password is not None or u.query or u.fragment or re.search(r"[\s\\]", url):
+        raise ValueError("Adres geçersiz.")
+    if u.scheme != "https" and not (u.scheme == "http" and yerel):
+        raise ValueError("Adres https:// ile başlamalı (http yalnız bu Mac için).")
+    return url.rstrip("/")
+
+
+def yerel_secim():
+    return Secim("yerel", ayar.MODEL, ayar.OMLX, arac=True, goruntu=True, risk=True)
+
+
+def secim():
+    """Kayıtlı seçim. Bozuk ya da eksik kayıt hata vermez, Qwen4'e düşer."""
+    x = ayar.ayarlar().get("model")
+    if not isinstance(x, dict) or x.get("saglayici") not in HAZIR or x["saglayici"] == "yerel":
+        return yerel_secim()
+    try:
+        x = {f.name: x[f.name] for f in fields(Secim) if f.name in x}
+        x["dusunme"] = tuple(map(str, x.get("dusunme") or ()))
+        # Hazır sağlayıcının adresi koddan gelir: ayar bozulsa da anahtar başka adrese gitmez.
+        x["adres"] = adres_denetle(HAZIR[x["saglayici"]].adres or x.get("adres"))
+        s = Secim(**x)
+        if not (isinstance(s.model, str) and s.model.strip() and type(s.baglam) is int and s.baglam > 0
+                and all(type(getattr(s, a)) is bool for a in ("saklamasin", "yedek", "arac", "goruntu", "risk"))):
+            raise ValueError
+        return s
+    except (KeyError, TypeError, ValueError):
+        return yerel_secim()
+
+
+def kaydet(s):
+    ayar.ayar_yaz(model=dict(asdict(s), dusunme=list(s.dusunme)) if s.bulut else None)
+
+
+def yerele_don():
+    ayar.ayar_yaz(model=None)
+
+
+# ---------- anahtar ----------
+def anahtar_yaz(ad, deger):
+    import keyring
+    d = re.sub(r"(?i)^bearer\s+", "", str(deger or "").strip().strip("\"'").strip())
+    if not re.fullmatch(r"[\x21-\x7e]{4,512}", d):
+        raise ValueError("Anahtar boş ya da geçersiz karakter içeriyor. Yalnız anahtarın kendisini yapıştır.")
+    keyring.set_password(SERVIS, f"model:{ad}", d)
+
+
+def anahtar_oku(ad):
+    import keyring
+    return keyring.get_password(SERVIS, f"model:{ad}") or None
+
+
+def anahtar_sil(ad):
+    import keyring
+    if keyring.get_password(SERVIS, f"model:{ad}") is not None:
+        keyring.delete_password(SERVIS, f"model:{ad}")

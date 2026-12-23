@@ -75,6 +75,20 @@ def ayarlar() -> dict:
         return {}
 
 
+def ayar_yaz(**alanlar) -> None:
+    """ayar.json'daki yalnız bu alanları değiştirir (None siler). Okunamayan dosyanın üstüne yazmaz: içinde başka ayarlar var."""
+    p = EV / "ayar.json"
+    x = json.loads(p.read_text()) if p.exists() else {}
+    if not isinstance(x, dict):
+        raise ValueError("ayar.json bozuk")
+    x = {k: v for k, v in {**x, **alanlar}.items() if v is not None}
+    p.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    tmp = p.with_suffix(".yeni")
+    with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
+        json.dump(x, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, p)
+
+
 def sir_mi(p) -> bool:
     """Sır/kimlik bilgisi konumu mu? APFS büyük/küçük harf duyarsız: ~/.SSH de ~/.ssh'tir."""
     try:
