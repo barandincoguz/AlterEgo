@@ -1,5 +1,5 @@
 """Çekirdek araçlar: dosyalar, terminal, uygulama/URL açma, hafıza, araç yükleme."""
-import fnmatch, hashlib, os, re, shutil, subprocess, time
+import json, fnmatch, hashlib, os, re, shutil, subprocess, time
 from pathlib import Path
 from . import arac, GRUPLAR, KAYIT
 from .. import ayar, terminal as T
@@ -101,9 +101,10 @@ def dosya_listele(b, yol, desen="*", derinlik=1):
 
 
 @arac("cekirdek", "Dosya okur. Metin/kod doğrudan; PDF, Word, Excel, PowerPoint, HTML Markdown'a çevrilir; görsellerde "
-      "yazılar OCR ile okunur. Uzun dosyalarda baslangic (satır) ile devam et.",
-      yol=("string", "dosya yolu"), baslangic=("integer", "başlangıç satırı (0)", False))
-def dosya_oku(b, yol, baslangic=0):
+      "yazılar OCR ile okunur. Yanıtta `devam` varsa dosya bitmemiştir: içindeki değerlerle yeniden çağır.",
+      yol=("string", "dosya yolu"), baslangic=("integer", "başlangıç satırı (0)", False),
+      karakter=("integer", "o satırda başlanacak karakter (0); yalnız `devam` verirse", False))
+def dosya_oku(b, yol, baslangic=0, karakter=0):
     p = globals()["yol"](b, yol, var=True)
     if p.is_dir():
         raise AracHatasi("Bu bir klasör; dosya_listele kullan.")
@@ -122,18 +123,29 @@ def dosya_oku(b, yol, baslangic=0):
             raise AracHatasi(f"İkili dosya ({uz or 'uzantısız'}, {len(ham)} B); metin değil.")
         metin = ham.decode("utf-8", errors="replace")
     satirlar = metin.splitlines()
-    bas = max(0, int(baslangic or 0))
-    parca, toplam = [], 0
-    for i in range(bas, len(satirlar)):
-        toplam += len(satirlar[i]) + 1
-        if toplam > 12000:
+    bas, kar = max(0, int(baslangic or 0)), max(0, int(karakter or 0))
+    parca, kalan, i = [], 12000, bas
+    while i < len(satirlar) and kalan > 0:
+        satir = satirlar[i][kar:]
+        # Bütçe JSON'a çevrilmiş uzunlukla ölçülür: tırnak ve sekme kaçışla büyür, ajan sonucu 14.000'de keser.
+        boy = len(json.dumps(satir, ensure_ascii=False))
+        if boy > kalan:
+            if not parca:  # tek satır sığmıyor: satırın içinden devam edilir
+                n = len(satir)
+                while len(json.dumps(satir[:n], ensure_ascii=False)) > kalan:
+                    n = n * 9 // 10
+                parca.append(satir[:n])
+                kar += n
+            else:
+                kar = 0
             break
-        parca.append(satirlar[i])
-    son = bas + len(parca)
+        parca.append(satir)
+        kalan, i, kar = kalan - boy, i + 1, 0
     from ..izin import harici
-    r = {"dosya": str(p), "satirlar": f"{bas}-{son}/{len(satirlar)}", "icerik": harici(f"dosya:{p.name}", "\n".join(parca))}
-    if son < len(satirlar):
-        r["devam"] = f"dosya_oku(baslangic={son})"
+    r = {"dosya": str(p), "satirlar": f"{bas}-{i}/{len(satirlar)}"}
+    if i < len(satirlar):  # içerikten önce: sonuç kesilse bile kaybolmaz
+        r["devam"] = {"baslangic": i, **({"karakter": kar} if kar else {})}
+    r["icerik"] = harici(f"dosya:{p.name}", "\n".join(parca))
     return r
 
 
