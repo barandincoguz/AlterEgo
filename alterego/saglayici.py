@@ -133,3 +133,85 @@ def anahtar_sil(ad):
     import keyring
     if keyring.get_password(SERVIS, f"model:{ad}") is not None:
         keyring.delete_password(SERVIS, f"model:{ad}")
+
+
+# ---------- istek ----------
+SIRA = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
+PROFIL_DUZEYI = {"hizli": "low", "genel": "high", "derin": "max"}
+# Sınıra görünmeyen düşünme de dahildir: pay eklenmezse kısa yan sorularda yanıt boş döner. Yalnız kullanılırsa ücretlenir.
+DUSUNME_PAYI = {"hizli": 4000, "genel": 16000, "derin": 32000}
+
+
+def dusunme_duzeyi(s, profil):
+    """Profilin istediğine en yakın desteklenen düzey; desteklenmiyorsa None."""
+    aday = [d for d in SIRA[1:] if d in s.dusunme]
+    istenen = SIRA.index(PROFIL_DUZEYI[profil])
+    return min(aday, key=lambda d: (abs(SIRA.index(d) - istenen), SIRA.index(d))) if aday else None
+
+
+def govde(s, veri, profil):
+    """Ortak isteği sağlayıcının beklediği biçime getirir (Qwen4 bu yoldan geçmez)."""
+    v = dict(veri, model=s.model)
+    duzey = dusunme_duzeyi(s, profil)
+    if duzey:
+        v["max_tokens"] = veri["max_tokens"] + DUSUNME_PAYI[profil]
+        v.update({"reasoning": {"effort": duzey}} if s.saglayici == "openrouter" else {"reasoning_effort": duzey})
+    v.update(ek_alanlar(s))
+    return v
+
+
+def ek_alanlar(s):
+    """Freefall dahil her isteğe eklenen, sağlayıcıya özgü alanlar."""
+    if s.saglayici != "openrouter":
+        return {}
+    return {"usage": {"include": True}, **({"provider": {"zdr": True, "data_collection": "deny"}} if s.saklamasin else {})}
+
+
+def basliklar(s):
+    anahtar = anahtar_oku(s.saglayici)
+    if not anahtar and HAZIR[s.saglayici].anahtar_gerek:
+        raise LLMHatasi(f"{s.baslik} anahtarı kayıtlı değil. Model bölümünden anahtarı gir.", "anahtar")
+    return {"Authorization": "Bearer " + anahtar} if anahtar else {}
+
+
+# ---------- hatalar ----------
+class LLMHatasi(Exception):
+    """kod: ag akis kredi sinir sunucu anahtar istek baglam yok bellek ('' = sınıflanmamış)"""
+
+    def __init__(self, mesaj="", kod=""):
+        super().__init__(mesaj)
+        self.kod = kod
+
+
+BAGLAM_ASIMI = re.compile(r"context.{0,40}(length|window|limit|exceed)|too (long|many tokens)|maximum.{0,30}tokens|exceeds?.{0,40}context", re.I)
+KREDI = re.compile(r"credit|balance|quota|key limit|spend|billing", re.I)
+
+
+def ag_hatasi(s):
+    ek = "İnternet bağlantını kontrol et." if s.disari else "Uygulamasının açık olduğundan emin ol."
+    return LLMHatasi(f"{s.baslik} sunucusuna ulaşılamadı. {ek}", "ag")
+
+
+def akis_hatasi(s):
+    return LLMHatasi(f"{s.baslik} bağlantısı yanıtın ortasında koptu.", "akis")
+
+
+def hata(s, durum, metin=""):
+    """HTTP durumunu kullanıcının anlayacağı tek hataya çevirir."""
+    metin, ad = str(metin or ""), s.baslik
+    if durum == 402 or (durum in (403, 429) and KREDI.search(metin)):
+        return LLMHatasi(f"{ad} kredin bitti. Kredi ekle ya da Model bölümünden başka model seç.", "kredi")
+    if durum in (401, 403):
+        return LLMHatasi(f"{ad} anahtarı geçersiz ya da yetkisiz. Model bölümünden anahtarı yenile.", "anahtar")
+    if durum == 404:
+        return LLMHatasi(f"{s.model} şu an {ad} üzerinde yok ya da veri saklama ayarına uyan bir şirket sunmuyor. "
+                         "Model bölümünden başka model seç.", "yok")
+    if durum == 413 or (durum in (400, 422) and BAGLAM_ASIMI.search(metin)):
+        return LLMHatasi("Konuşma bu modelin bağlamına sığmadı.", "baglam")
+    if durum == 429:
+        return LLMHatasi(f"{ad} şu an çok yoğun. Biraz sonra yeniden dene.", "sinir")
+    if durum == 408 or durum >= 500:
+        return LLMHatasi(f"{ad} şu an yanıt vermiyor ({durum}).", "sunucu")
+    from .hafiza import gizli_mi
+    ayrinti = "" if gizli_mi(metin) else re.sub(r"\s+", " ", metin)[:160]
+    return LLMHatasi(f"{ad} isteği kabul etmedi ({durum}). {ayrinti}".strip(), "istek")

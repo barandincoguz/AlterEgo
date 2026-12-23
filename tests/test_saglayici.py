@@ -116,3 +116,190 @@ def test_okunamayan_ayarin_ustune_yazilmaz():
 def test_mac_disina_cikan_secim():
     assert _ds().disari and not S.secim().disari
     assert not _ds(saglayici="ollama", adres="http://127.0.0.1:11434/v1").disari
+
+
+# ---------- bulut isteği ----------
+from sahte_saglayici import Sahte, cagri, metin, parca  # noqa: E402
+
+ANAHTAR = "sk-or-v1-0123456789abcdef0123"
+SORU = [{"role": "user", "content": "merhaba"}]
+ARAC = [{"type": "function", "function": {"name": "not_al", "parameters": {"type": "object"}}}]
+
+
+@pytest.fixture
+def sahte(monkeypatch):
+    """sahte(senaryo…, saglayici=…, **seçim) → (sunucu, LLM). Beklemeler testte kısaltılır."""
+    from alterego import llm as L
+    acik = []
+    monkeypatch.setattr(L, "BEKLEME", (0.01, 0.01))
+    monkeypatch.setattr(ayar, "OMLX", "http://127.0.0.1:9/v1")  # yerel modele yanlışlıkla gidilmesin
+
+    def kur(*senaryolar, **k):
+        srv = Sahte(*senaryolar)
+        acik.append(srv)
+        s = _ds(**{**dict(adres=srv.adres), **k})
+        S.anahtar_yaz(s.saglayici, ANAHTAR)
+        m = L.LLM(srv.adres)
+        m.secim = s
+        return srv, m
+    yield kur
+    for x in acik:
+        x.kapat()
+
+
+def _hata(m, **k):
+    from alterego.llm import LLMHatasi
+    with pytest.raises(LLMHatasi) as e:
+        m.sohbet(SORU, **k)
+    assert ANAHTAR not in str(e.value)
+    return e.value
+
+
+def test_yerel_istek_degismedi():
+    from alterego.llm import LLM
+    srv = Sahte(metin("selam"))
+    LLM(srv.adres).sohbet(SORU, ARAC, "genel")
+    g = srv.gelen[0]
+    assert g["govde"] == {"model": f"{ayar.MODEL}:genel", "messages": SORU, "max_tokens": 4096, "stream": True,
+                          "stream_options": {"include_usage": True}, "tools": ARAC}
+    assert g["yol"] == "/v1/chat/completions"
+    srv.kapat()
+
+
+def test_openrouter_govdesi(sahte):
+    srv, m = sahte(metin("selam"))
+    y = m.sohbet(SORU, ARAC, "genel")
+    g = srv.istekler[0]
+    assert y["icerik"] == "selam" and g["model"] == "deepseek/deepseek-v4.1-flash-1214"
+    assert g["provider"] == {"zdr": True, "data_collection": "deny"} and g["reasoning"] == {"effort": "high"}
+    assert g["max_tokens"] > 4096  # görünmeyen düşünme yanıt payını yemesin
+    assert srv.gelen[0]["basliklar"]["Authorization"] == "Bearer " + ANAHTAR
+    assert "alterego" not in json.dumps({k: v for k, v in srv.gelen[0]["basliklar"].items()}).lower()
+
+
+def test_openrouter_saklama_sarti_kapatilabilir(sahte):
+    srv, m = sahte(metin("selam"), saklamasin=False)
+    m.sohbet(SORU)
+    assert "provider" not in srv.istekler[0]
+
+
+@pytest.mark.parametrize("duzeyler,profil,beklenen", [
+    (("none", "low", "high", "max"), "hizli", "low"), (("none", "low", "high", "max"), "derin", "max"),
+    (("minimal", "low", "medium"), "genel", "medium"), (("medium", "high"), "hizli", "medium"), (("none",), "genel", None), ((), "derin", None)])
+def test_dusunme_duzeyi(sahte, duzeyler, profil, beklenen):
+    srv, m = sahte(metin("x"), saglayici="deepseek", dusunme=duzeyler)
+    m.sohbet(SORU, profil=profil)
+    assert srv.istekler[0].get("reasoning_effort") == beklenen
+    assert "reasoning" not in srv.istekler[0] and "provider" not in srv.istekler[0]
+
+
+def test_deepseek_dusunce_geri_doner(sahte):
+    srv, m = sahte(dict(olaylar=[parca({"reasoning_content": "önce "}), parca({"reasoning_content": "düşün"}), parca({"content": "yanıt"}),
+                                 parca(bitis="stop"), "[DONE]"]), saglayici="deepseek")
+    akan = []
+    y = m.sohbet(SORU, akis=akan.append)
+    assert y["dusunce"] == {"reasoning_content": "önce düşün"} and y["icerik"] == "yanıt" and akan == ["yanıt"]
+
+
+def test_openrouter_dusunce_ayrintisi_birlesir(sahte):
+    d = lambda i, **k: parca({"reasoning": "gizli", "reasoning_details": [dict(type="reasoning.text", index=i, **k)]})  # noqa: E731
+    srv, m = sahte(dict(olaylar=[d(0, text="bir "), d(0, text="iki", signature="imza"), d(1, text="üç"), parca({"content": "tamam"}),
+                                 parca(bitis="stop"), "[DONE]"]))
+    y = m.sohbet(SORU)
+    assert y["dusunce"] == {"reasoning_details": [dict(type="reasoning.text", index=0, text="bir iki", signature="imza"),
+                                                  dict(type="reasoning.text", index=1, text="üç")]}
+    assert y["icerik"] == "tamam"
+
+
+def test_gemini_imzasi_korunur(sahte):
+    imza = {"google": {"thought_signature": "abc"}}
+    srv, m = sahte(cagri("not_al", {"a": 1}, extra_content=imza), saglayici="gemini")
+    c = m.sohbet(SORU, ARAC)["cagrilar"][0]
+    assert c["ek"] == {"extra_content": imza} and json.loads(c["arguman"]) == {"a": 1}
+
+
+def test_indissiz_ve_kimliksiz_cagrilar_karismaz(sahte):
+    """Bazı sunucular paralel çağrıları index ya da id olmadan tek parçada yollar; argümansız araçta metin boş gelir."""
+    f = lambda ad, a, **k: {"type": "function", "function": {"name": ad, "arguments": a}, **k}  # noqa: E731
+    srv, m = sahte(dict(olaylar=[parca({"tool_calls": [f("a", "{}"), f("b", "")]}, bitis="tool_calls"), "[DONE]"]), saglayici="ollama")
+    c = m.sohbet(SORU, ARAC)["cagrilar"]
+    assert [x["ad"] for x in c] == ["a", "b"] and len({x["id"] for x in c}) == 2 and c[1]["arguman"] == "{}"
+
+
+def test_yorum_ve_bos_choices_bozuk_sayilmaz(sahte):
+    srv, m = sahte(dict(olaylar=[": OPENROUTER PROCESSING"] * 8 + [{"choices": []}, {"id": "x"}, parca({"content": "geldi"}), parca({"role": "assistant", "content": None}),
+                                                                   parca(bitis="stop"), "[DONE]"]))
+    assert m.sohbet(SORU)["icerik"] == "geldi"
+
+
+def test_kullanim_ve_maliyet(sahte):
+    srv, m = sahte(metin("a", "b", kullanim={"prompt_tokens": 50, "completion_tokens": 5, "cost": 0.0012}))
+    k = m.sohbet(SORU)["kullanim"]
+    assert k["cost"] == 0.0012 and k["time_to_first_token"] >= 0 and k["sure"] >= 0
+
+
+# ---------- hatalar ----------
+@pytest.mark.parametrize("durum,govde,kod,metinde", [
+    (401, "Incorrect API key provided: " + ANAHTAR, "anahtar", "Model bölümünden"), (403, "forbidden", "anahtar", "anahtar"),
+    (403, "Key limit exceeded (total limit)", "kredi", "kredi"), (402, "Insufficient credits", "kredi", "OpenRouter kredin bitti"),
+    (404, "No endpoints found", "yok", "başka model seç"), (413, "", "baglam", "sığmadı"),
+    (400, "This model's maximum context length is 1000 tokens", "baglam", "sığmadı"), (400, "bad param " + ANAHTAR, "istek", "kabul etmedi"),
+    (422, "x", "istek", "kabul etmedi"), (429, "slow down", "sinir", "yoğun"), (503, "overloaded", "sunucu", "yanıt vermiyor"),
+    (408, "", "sunucu", "yanıt vermiyor")])
+def test_hata_kodlari(sahte, durum, govde, kod, metinde):
+    srv, m = sahte(dict(durum=durum, govde=json.dumps({"error": {"message": govde, "code": durum}})))
+    e = _hata(m)
+    assert e.kod == kod and metinde in str(e)
+    assert len(srv.istekler) == (3 if kod in ("sinir", "sunucu") else 1)
+
+
+def test_429_sonrasi_duzelir(sahte):
+    srv, m = sahte(dict(durum=429), metin("oldu"))
+    assert m.sohbet(SORU)["icerik"] == "oldu" and len(srv.istekler) == 2
+
+
+def test_akis_icinde_hata(sahte):
+    """OpenRouter bazı hataları 200 yanıtın içinde yollar."""
+    srv, m = sahte(dict(olaylar=[{"error": {"code": 402, "message": "Insufficient credits"}}]))
+    assert _hata(m).kod == "kredi"
+    srv, m = sahte(dict(olaylar=[parca({"content": "yarım"}), {"error": {"code": 502, "message": "upstream"}}]))
+    assert _hata(m).kod == "akis" and len(srv.istekler) == 1  # başlamış yanıt aynı modele yeniden sorulmaz
+
+
+def test_kopan_akis(sahte):
+    srv, m = sahte(dict(olaylar=[parca({"content": "yarım"})]))
+    assert _hata(m).kod == "akis"
+
+
+def test_yarim_arac_cagrisi_calismaz(sahte):
+    srv, m = sahte(dict(olaylar=[parca({"tool_calls": [{"index": 0, "id": "c", "function": {"name": "not_al", "arguments": '{"a":'}}]})]))
+    assert _hata(m, araclar=ARAC).kod == "akis"
+
+
+def test_internet_yok(monkeypatch, sahte):
+    srv, m = sahte(metin("x"), adres="http://127.0.0.1:9/v1")
+    assert _hata(m).kod == "ag"
+
+
+def test_yonlendirme_izlenmez(sahte):
+    hedef = Sahte(metin("çalındı"))
+    srv, m = sahte(dict(durum=307, basliklar={"location": hedef.adres + "/chat/completions"}))
+    assert _hata(m).kod == "istek" and hedef.gelen == []
+    hedef.kapat()
+
+
+def test_anahtar_yoksa_istek_gitmez(sahte):
+    srv, m = sahte(metin("x"))
+    S.anahtar_sil("openrouter")
+    assert _hata(m).kod == "anahtar" and srv.gelen == []
+
+
+def test_bulut_iptali_hemen_keser(sahte):
+    from alterego.llm import Iptal
+    srv, m = sahte(lambda g: time.sleep(5) or metin("geç"))
+    olay = threading.Event()
+    threading.Timer(.15, olay.set).start()
+    t = time.time()
+    with pytest.raises(Iptal):
+        m.sohbet(SORU, iptal=olay)
+    assert time.time() - t < 2

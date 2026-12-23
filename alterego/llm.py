@@ -1,7 +1,8 @@
-"""oMLX (OpenAI uyumlu) istemcisi: akış, araç çağrıları, profil (hızlı/genel/derin), iptal."""
+"""Model istemcisi (yerel oMLX ya da seçilen sağlayıcı): akış, araç çağrıları, profil (hızlı/genel/derin), iptal."""
 import asyncio, json, re, threading, time
 import httpx
-from . import ayar, izleme
+from . import ayar, izleme, saglayici
+from .saglayici import LLMHatasi
 
 PROFILLER = ("hizli", "genel", "derin")
 
@@ -11,24 +12,114 @@ class Iptal(Exception):
 
 
 BELLEK_REDDI = re.compile(r"memory guard|prefill_memory", re.I)
+BEKLEME = (1, 3)  # bulutta yoğunluk, sunucu ve bağlantı hatasında yeniden deneme araları (sn)
 
 
-class LLMHatasi(Exception):
-    pass
+def _hata_metni(ham):
+    try:
+        x = json.loads(ham)
+        x = (x[0] if isinstance(x, list) else x)["error"]
+        return x.get("message") or "" if isinstance(x, dict) else str(x)
+    except Exception:
+        return ham[:300]
+
+
+class Akis:
+    """Sağlayıcı akışını biriktirir. Sunucular arasındaki küçük farklar burada giderilir."""
+
+    def __init__(self):
+        self.icerik, self.ham, self.dusunce_metni, self.ayrintilar = [], [], [], []
+        self.dusunce_alani, self.kullanim, self.bitis = "", {}, None
+        self.t0, self.ilk = time.monotonic(), None
+
+    @property
+    def basladi(self):
+        return bool(self.icerik or self.ham or self.dusunce_metni or self.ayrintilar)
+
+    def ekle(self, x, akis):
+        if x.get("usage"):
+            self.kullanim = x["usage"]
+        for ch in x.get("choices") or []:
+            d = ch.get("delta") or {}
+            for a in d.get("reasoning_details") or []:
+                son = self.ayrintilar[-1] if self.ayrintilar else None
+                if son and all(son.get(k) == a.get(k) for k in ("type", "index")):
+                    son.update({k: (son.get(k) or "") + v if k in ("text", "summary", "data") and isinstance(v, str) else v
+                                for k, v in a.items() if v is not None})
+                else:
+                    self.ayrintilar.append(dict(a))
+            for alan in ("reasoning_content", "reasoning"):
+                if isinstance(d.get(alan), str) and d[alan]:
+                    self.dusunce_alani = self.dusunce_alani or alan
+                    if alan == self.dusunce_alani:
+                        self.dusunce_metni.append(d[alan])
+            if d.get("content"):
+                self.icerik.append(d["content"])
+                if akis:
+                    akis(d["content"])
+            for it in d.get("tool_calls") or []:
+                self._cagri(it)
+            if self.ilk is None and self.basladi:
+                self.ilk = time.monotonic() - self.t0
+            if ch.get("finish_reason"):
+                self.bitis = ch["finish_reason"]
+
+    def _cagri(self, it):
+        f, kimlik = it.get("function") or {}, it.get("id") or ""
+        rec = None
+        if it.get("index") is not None:
+            rec = next((c for c in self.ham if c["sira"] == it["index"] and not (kimlik and c["id"] and kimlik != c["id"])), None)
+        elif self.ham and not f.get("name"):
+            rec = self.ham[-1]  # indissiz devam parçası
+        if rec is None:
+            rec = {"sira": it.get("index"), "id": "", "ad": "", "arguman": "", "ek": {}}
+            self.ham.append(rec)
+        rec["id"] = rec["id"] or kimlik
+        rec["ad"] = rec["ad"] or f.get("name") or ""
+        rec["arguman"] += f.get("arguments") or ""
+        rec["ek"].update({k: v for k, v in it.items() if k not in ("index", "id", "type", "function") and v is not None})
+
+    def cagrilar(self):
+        damga = int(time.time() * 1000)
+        return [{"id": c["id"] or f"cagri_{damga}_{i}", "ad": c["ad"], "arguman": c["arguman"] or "{}", "ek": c["ek"]}
+                for i, c in enumerate(self.ham)]
+
+    def olc(self):
+        """oMLX'in kendi bildirdiği hız alanlarını bulut için hesaplar (izleme aynı adları okur)."""
+        self.kullanim = dict(self.kullanim, sure=round(time.monotonic() - self.t0, 2))
+        if self.ilk is not None:
+            self.kullanim["time_to_first_token"] = round(self.ilk, 3)
+            uretim = self.kullanim["sure"] - self.ilk
+            if uretim > .05 and self.kullanim.get("completion_tokens"):
+                self.kullanim["generation_tokens_per_second"] = round(self.kullanim["completion_tokens"] / uretim, 1)
+
+    def gecerli(self):
+        """Her çağrının adı, tam JSON argümanı ve tekil kimliği var mı?"""
+        kimlikler = [c["id"] for c in self.ham if c["id"]]
+        try:
+            return all(c["ad"] and isinstance(json.loads(c["arguman"] or "{}"), dict) for c in self.ham) and len(set(kimlikler)) == len(kimlikler)
+        except ValueError:
+            return False
+
+    def dusunce(self, s):
+        """Sonraki istekte yardımcı mesajına aynen eklenecek alanlar."""
+        if self.ayrintilar:
+            return {"reasoning_details": self.ayrintilar}
+        if self.dusunce_metni:
+            return {self.dusunce_alani: "".join(self.dusunce_metni)}
+        return {"reasoning_content": ""} if s.saglayici == "deepseek" else {}
 
 
 class LLM:
     def __init__(self, base=None):
         self.base = ayar.yerel_url(base or ayar.OMLX)
         self.iptal = threading.Event()
-        self._istemci = dict(
-            base_url=self.base, timeout=httpx.Timeout(600, connect=5),
-            headers={"Authorization": "Bearer " + ayar.anahtar()}, trust_env=False,
-        )
+        self.secim = saglayici.yerel_secim() if base else saglayici.secim()
         self.son_kullanim = {}
 
     def sohbet(self, mesajlar, araclar=None, profil="genel", max_tokens=4096, akis=None, sicaklik=None, iptal=None, hassas=False):
-        """Bir model çağrısı. Dönüş: dict(icerik, cagrilar=[{id,ad,arguman(str)}], kullanim, bitis).
+        """Bir model çağrısı. Dönüş: dict(icerik, cagrilar=[{id,ad,arguman(str),ek}], kullanim, bitis, dusunce).
+        `dusunce` ve çağrılardaki `ek` gösterilmez; bazı sağlayıcılar sonraki istekte aynen geri ister.
         `akis(parca)` görünür metin parçalarını alır. `iptal` (threading.Event) kurulunca akış hemen kapatılır;
         sunucu hiç veri göndermiyorken (kuyruk, uzun ön doldurma) bile."""
         olay = iptal or self.iptal
@@ -51,7 +142,10 @@ class LLM:
 
         kontrol = asyncio.create_task(bekci())
         try:
-            async with httpx.AsyncClient(**self._istemci) as istemci:
+            if self.secim.bulut:
+                return await self._bulut(self.secim, olay, *args)
+            async with httpx.AsyncClient(base_url=self.base, timeout=httpx.Timeout(600, connect=5), trust_env=False,
+                                         headers={"Authorization": "Bearer " + ayar.anahtar()}) as istemci:
                 return await self._akis(istemci, olay, *args)
         except asyncio.CancelledError:
             raise Iptal() from None
@@ -143,7 +237,66 @@ class LLM:
         for i in sorted(cagrilar):
             c = cagrilar[i]
             liste.append({"id": c["id"] or f"cagri_{int(time.time()*1000)}_{i}", "ad": c["ad"], "arguman": c["arguman"]})
-        return {"icerik": "".join(icerik).strip(), "cagrilar": liste, "kullanim": self.son_kullanim, "bitis": bitis}
+        return {"icerik": "".join(icerik).strip(), "cagrilar": liste, "kullanim": self.son_kullanim, "bitis": bitis, "dusunce": {}}
+
+    async def _bulut(self, s, olay, mesajlar, araclar, profil, max_tokens, akis, sicaklik, hassas):
+        """Seçilen sağlayıcı. Yalnız yanıt başlamadan gelen geçici hatalar aynı modele yeniden sorulur."""
+        veri = dict(messages=mesajlar, max_tokens=max_tokens, stream=True, stream_options={"include_usage": True})
+        if sicaklik is not None:
+            veri["temperature"] = sicaklik
+        if araclar:
+            veri["tools"] = araclar
+        veri = saglayici.govde(s, veri, profil)
+        ayarlar = dict(base_url=s.adres, headers=saglayici.basliklar(s), trust_env=False, follow_redirects=False,
+                       timeout=httpx.Timeout(180, connect=10))
+        for bekle in (*BEKLEME, None):
+            y = Akis()
+            try:
+                async with httpx.AsyncClient(**ayarlar) as istemci:
+                    await self._bulut_akisi(istemci, s, olay, veri, y, akis)
+                break
+            except LLMHatasi as e:
+                if e.kod not in ("sinir", "sunucu", "ag") or y.basladi or bekle is None:
+                    raise
+            except (httpx.TransportError, httpx.StreamError) as e:
+                if y.basladi:
+                    raise saglayici.akis_hatasi(s) from e
+                if bekle is None:
+                    raise saglayici.ag_hatasi(s) from e
+            await asyncio.sleep(bekle)
+        self.son_kullanim = y.kullanim
+        return {"icerik": "".join(y.icerik).strip(), "cagrilar": y.cagrilar(), "kullanim": y.kullanim, "bitis": y.bitis,
+                "dusunce": y.dusunce(s)}
+
+    async def _bulut_akisi(self, istemci, s, olay, veri, y, akis):
+        tamam, bozuk = False, 0
+        async with istemci.stream("POST", "chat/completions", json=veri) as r:
+            if r.status_code != 200:
+                await r.aread()
+                raise saglayici.hata(s, r.status_code, _hata_metni(r.text))
+            async for satir in r.aiter_lines():
+                if olay.is_set():
+                    raise Iptal()
+                if not satir.startswith("data:"):
+                    continue  # boş satır ve ": bekleyin" yorumları
+                satir = satir[5:].strip()
+                if satir == "[DONE]":
+                    tamam = True
+                    break
+                try:
+                    x = json.loads(satir)
+                except ValueError:
+                    bozuk += 1
+                    continue
+                if x.get("error"):
+                    h = x["error"] if isinstance(x["error"], dict) else {"message": x["error"]}
+                    kod = h.get("code") if type(h.get("code")) is int else 500
+                    raise saglayici.akis_hatasi(s) if y.basladi else saglayici.hata(s, kod, h.get("message"))
+                y.ekle(x, akis)
+        # Yarım kalan ya da bozuk satır içeren yanıttan araç çalıştırılmaz.
+        if not (tamam or y.bitis) or bozuk or not y.gecerli():
+            raise saglayici.akis_hatasi(s)
+        y.olc()
 
     def json_sor(self, sistem, soru, profil="hizli", max_tokens=400):
         """Kısa, yapılandırılmış yan sorular (çelişki kontrolü, iş akışı özeti...)."""
