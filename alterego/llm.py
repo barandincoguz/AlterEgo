@@ -1,7 +1,7 @@
 """Model istemcisi (yerel oMLX ya da seçilen sağlayıcı): akış, araç çağrıları, profil (hızlı/genel/derin), iptal."""
 import asyncio, json, re, threading, time
 import httpx
-from . import ayar, izleme, saglayici
+from . import ayar, izleme, saglayici, uyum
 from .saglayici import LLMHatasi
 from .sirlar import Maske
 
@@ -14,16 +14,8 @@ class Iptal(Exception):
 
 BELLEK_REDDI = re.compile(r"memory guard|prefill_memory", re.I)
 KESIK = ("length", "content_filter", "error")  # yanıtın tamamlanmadan bittiğini bildiren işaretler
+OGRENME = 4  # tek istekte sunucudan öğrenilebilecek fark sayısı
 BEKLEME = (1, 3)  # bulutta yoğunluk, sunucu ve bağlantı hatasında yeniden deneme araları (sn)
-
-
-def _hata_metni(ham):
-    try:
-        x = json.loads(ham)
-        x = (x[0] if isinstance(x, list) else x)["error"]
-        return x.get("message") or "" if isinstance(x, dict) else str(x)
-    except Exception:
-        return ham[:300]
 
 
 class Akis:
@@ -143,16 +135,20 @@ class LLM:
         self.base = ayar.yerel_url(base or ayar.OMLX)
         self.iptal = threading.Event()
         self.secim = saglayici.yerel_secim() if base else saglayici.secim()
-        self.maske = Maske() if self.secim.bulut else None  # bu Mac'teki sunucu da isteği başka yere aktarabilir
+        self.maske = self._maske()
         self.son_kullanim = {}
         self.anahtar = None  # Dene, henüz kaydedilmemiş anahtarla çalışır
         self.yedek_nedeni = ""  # doluysa bu görevi Qwen4 sürdürüyor
         self.yedek_olayi = None  # (olay adı, hata kodu): ajan arayüzü ve izi bilgilendirir
 
+    def _maske(self):
+        """Kullanılan anahtar, biçimi tanınmasa da konuşma içeriğinde gizlenir. Bu Mac'teki sunucu da isteği başka yere aktarabilir."""
+        return Maske([saglayici.anahtar_oku(self.secim.anahtar_adi)]) if self.secim.bulut else None
+
     def gorev_basla(self):
         """Seçimi görev boyunca sabitler; sır tablosu görevler arasında taşınmaz."""
         self.secim, self.yedek_nedeni = saglayici.secim(), ""
-        self.maske = Maske() if self.secim.bulut else None
+        self.maske = self._maske()
         return self.secim
 
     def sohbet(self, mesajlar, araclar=None, profil="genel", max_tokens=4096, akis=None, sicaklik=None, iptal=None, hassas=False, yedek=True):
@@ -329,36 +325,55 @@ class LLM:
             veri["temperature"] = sicaklik
         if araclar:
             veri["tools"] = araclar
-        veri = saglayici.govde(s, veri, profil)
+        govde = saglayici.govde(s, veri, profil)
         ayarlar = dict(base_url=s.adres, headers=saglayici.basliklar(s, self.anahtar), trust_env=False, follow_redirects=False,
                        timeout=httpx.Timeout(180, connect=10))
-        for bekle in (*BEKLEME, None):
+        beklemeler, ogrenilen = list(BEKLEME), 0
+        while True:
             y = Akis()
             try:
                 async with httpx.AsyncClient(**ayarlar) as istemci:
-                    await self._bulut_akisi(istemci, s, olay, veri, y, akis)
+                    await self._bulut_akisi(istemci, s, olay, govde, y, akis)
                 break
             except LLMHatasi as e:
-                if e.kod not in ("sinir", "sunucu", "ag") or y.basladi or bekle is None:
+                yeni = uyum.uyarla(s, e.ham, govde) if e.kod in ("istek", "baglam") and not y.basladi and ogrenilen < OGRENME else None
+                if yeni:  # istek işlenmeden reddedildi: sunucunun söylediği biçimde hemen yeniden sor
+                    s, ogrenilen = self._ogren(s, yeni), ogrenilen + 1
+                    govde = saglayici.govde(s, veri, profil)
+                    continue
+                if e.kod not in ("sinir", "sunucu", "ag") or y.basladi or not beklemeler:
                     raise
             except (httpx.TransportError, httpx.StreamError) as e:
                 if y.basladi:
                     raise saglayici.akis_hatasi(s) from e
                 if isinstance(e, httpx.ReadTimeout):  # istek işleniyor olabilir: yinelemek hem beklemeyi hem ücreti katlar
                     raise LLMHatasi(f"{s.baslik} zamanında yanıt vermedi.", "sunucu") from e
-                if bekle is None:
+                if not beklemeler:
                     raise saglayici.ag_hatasi(s) from e
-            await asyncio.sleep(bekle)
+            await asyncio.sleep(beklemeler.pop(0))
         self.son_kullanim = y.kullanim
         return {"icerik": "".join(y.icerik).strip(), "cagrilar": y.cagrilar(), "kullanim": y.kullanim, "bitis": y.bitis,
                 "dusunce": y.dusunce(s)}
+
+    def _ogren(self, eski, yeni):
+        """Öğrenilen fark bu görevde ve seçim kayıtlıysa sonrakilerde de geçerlidir."""
+        izleme.olay("saglayici_uyum", saglayici=yeni.saglayici, uyum=",".join(yeni.uyum), cikti=yeni.cikti, baglam=yeni.baglam, dusunme=",".join(yeni.dusunme))
+        if not self.anahtar and saglayici.secim() == eski:
+            saglayici.kaydet(yeni)
+        self.secim = yeni
+        return yeni
 
     async def _bulut_akisi(self, istemci, s, olay, veri, y, akis):
         tamam, bozuk = False, 0
         async with istemci.stream("POST", "chat/completions", json=veri) as r:
             if r.status_code != 200:
                 await r.aread()
-                raise saglayici.hata(s, r.status_code, _hata_metni(r.text))
+                raise saglayici.hata(s, r.status_code, saglayici.hata_metni(r.text, saglayici.basliklar(s, self.anahtar)))
+            tur = r.headers.get("content-type", "")
+            if "html" in tur:
+                raise LLMHatasi(f"{s.baslik} adresi OpenAI uyumlu yanıt vermiyor, bir web sayfası açıyor. Adresi denetle.", "yok")
+            if "application/json" in tur:  # akışı desteklemeyen sunucu yanıtı tek parça verir
+                return self._tek_parca(s, await r.aread(), y, akis)
             async for satir in r.aiter_lines():
                 if olay.is_set():
                     raise Iptal()
@@ -373,13 +388,29 @@ class LLM:
                 except ValueError:
                     bozuk += 1
                     continue
-                if x.get("error"):
-                    h = x["error"] if isinstance(x["error"], dict) else {"message": x["error"]}
-                    kod = h.get("code") if type(h.get("code")) is int else 500
-                    raise saglayici.akis_hatasi(s) if y.basladi else saglayici.hata(s, kod, h.get("message"))
+                self._hata_mi(s, x, y)
                 y.ekle(x, akis)
         # Yarım kalan ya da bozuk satır içeren yanıttan araç çalıştırılmaz.
         if not (tamam or y.bitis) or bozuk or not y.gecerli():
+            raise saglayici.akis_hatasi(s)
+        y.olc()
+
+    @staticmethod
+    def _hata_mi(s, x, y):
+        """200 ile gelen yanıtın içindeki hata."""
+        if x.get("error"):
+            h = x["error"] if isinstance(x["error"], dict) else {"message": x["error"]}
+            kod = h.get("code") if type(h.get("code")) is int else 500
+            raise saglayici.akis_hatasi(s) if y.basladi else saglayici.hata(s, kod, h.get("message"))
+
+    def _tek_parca(self, s, ham, y, akis):
+        try:
+            x = json.loads(ham)
+            self._hata_mi(s, x, y)
+            y.ekle({**x, "choices": [{"delta": c["message"], "finish_reason": c.get("finish_reason") or "stop"} for c in x["choices"][:1]]}, akis)
+        except (ValueError, KeyError, TypeError, AttributeError):
+            raise saglayici.akis_hatasi(s) from None
+        if not (y.bitis and y.gecerli()):
             raise saglayici.akis_hatasi(s)
         y.olc()
 

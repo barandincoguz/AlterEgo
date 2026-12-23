@@ -19,6 +19,8 @@ BICIM = [re.compile(k) for k in (  # biçiminden tanınan sırlar
     r"\b((?:sk|pk|rk)[-_][A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|"
     r"(?:AKIA|ASIA)[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,}|npm_[A-Za-z0-9]{30,}|glpat-[A-Za-z0-9_-]{20,}|"
     r"eyJ[A-Za-z0-9_-]{10,5000}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]*)",
+    # Şirketi tanınmayan anahtar: `evren_llm_…`, `nvapi-…`, `acme_live_key_…` + içinde rakam da bulunan en az 16 harf/rakamlık parça
+    r"(?i)\b((?:[a-z0-9]{1,16}[-_]){0,3}[a-z0-9]{0,12}(?:key|api|token|secret|sk|pk|llm|pat)[-_](?=[\w-]{0,40}?(?=[a-z]{0,40}\d)[a-z0-9]{16})[\w-]{16,512})",
     r"(?i)\bbearer\s+([A-Za-z0-9._~+/=-]{16,})",
     r"(?i)\bbasic\s+((?=\S*\d)[A-Za-z0-9+/]{12,}={0,2})",
 )]
@@ -79,9 +81,10 @@ def _alan_sirri(ad, kelime, ayirac, alt_satir, v, tirnakli):
 
 
 class Maske:
-    def __init__(self):
+    def __init__(self, bilinen=()):
         self._yer, self._sir = {}, {}  # sır → yer tutucu, yer tutucu → sır
         self._her_yerde = set()
+        self._bilinen = [s for s in bilinen if s and len(s) >= 8]  # daha kısası gündelik sözcüklerle karışır
 
     def _tut(self, sir, guclu=True):
         if sir not in self._yer:
@@ -114,6 +117,10 @@ class Maske:
                 a, b = e.start(1) - e.start(), e.end(1) - e.start()
                 return e.group()[:a] + self._tut(v, _guclu(v) if guclu is None else guclu) + e.group()[b:]
             return f
+        for sir in self._bilinen:
+            if sir in m:  # yer tutucu ancak içerikte geçince açılır: geçmediği konuşmada modelin uyduracağı bir karşılığı olmaz
+                self._tut(sir)
+                m = m.replace(sir, self._yer[sir])
         for k in BICIM:
             m = k.sub(grup(True), m)
         for k in CUMLE:

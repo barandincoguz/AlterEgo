@@ -104,11 +104,11 @@ def test_anahtar_ret_metinde_anahtar_yok(ham):
 
 
 def test_hazir_saglayicilar():
-    assert list(S.HAZIR) == ["yerel", "openrouter", "deepseek", "gemini", "ollama", "lmstudio", "ozel"]
+    assert list(S.HAZIR) == ["yerel", "openrouter", "evren", "deepseek", "gemini", "ollama", "lmstudio", "ozel"]
     for ad, x in S.HAZIR.items():
         assert x.ad == ad and x.baslik and (ad in ("yerel", "ozel") or S.adres_denetle(x.adres) == x.adres)
     assert S.HAZIR["openrouter"].oneri == "deepseek/deepseek-v4.1-flash-1214" and S.HAZIR["deepseek"].oneri == "deepseek-flash"
-    assert "Çin" in S.HAZIR["deepseek"].not_
+    assert "Çin" in S.HAZIR["deepseek"].not_ and "Türkiye" in S.HAZIR["evren"].not_ and S.HAZIR["evren"].oneri == "deepseek-v4.1-flash"
 
 
 def test_okunamayan_ayarin_ustune_yazilmaz():
@@ -356,7 +356,8 @@ def test_bilinen_sir_baska_baglamda_da_gizlenir():
 @pytest.mark.parametrize("metin,sir", [
     ("wifi şifresi: Mavi-Deniz9", "Mavi-Deniz9"), ("my password is hunter22", "hunter22"), ("kart 4111 1111 1111 1111 ile", "4111 1111 1111 1111"),
     ("Authorization: Bearer abcdefghijklmnop1234", "abcdefghijklmnop1234"), (OZEL, "MIIEowIBAAKCAQEA7"), (OZEL, "qwertyuiop"),
-    ("ghp_abcdefghijklmnopqrstuvwxyz0123456789", "ghp_abcdefghijklmnopqrstuvwxyz0123456789"), ("PIN: 4821", "4821")])
+    ("ghp_abcdefghijklmnopqrstuvwxyz0123456789", "ghp_abcdefghijklmnopqrstuvwxyz0123456789"),
+    ("al: evren_llm_AbCdEf0123456789xyzQ", "evren_llm_AbCdEf0123456789xyzQ"), ("PIN: 4821", "4821")])
 def test_maskelenen(metin, sir):
     m = _maske()
     g = m.gizle(metin)
@@ -1292,7 +1293,7 @@ def test_gemini_dakika_siniri_kredi_sayilmaz():
     s = _ds(saglayici="gemini", model="gemini-x")
     dakika = "You exceeded your current quota, please check your plan and billing details. Please retry in 32.5s."
     assert S.hata(s, 429, dakika).kod == "sinir"
-    assert S.hata(s, 429, "Rate limit exceeded: free-models-per-day. Add 10 credits to unlock 1000 free model requests").kod == "sinir"
+    assert S.hata(s, 429, "Rate limit exceeded: free-models-per-day. Add 10 credits to unlock 1000 free model requests").kod == "kota"  # beklemek açmaz: hemen yedek
     assert S.hata(s, 429, "You exceeded your current quota, please check your plan and billing details.").kod == "kredi"
 
 
@@ -1349,3 +1350,4 @@ def test_ekran_icin_qwen_acilirken_haber_verilir(monkeypatch):
 
 def test_ollama_notu_bulut_modelini_soyler():
     assert "cloud" in S.HAZIR["ollama"].not_ and "dışarı çıkmaz" in S.HAZIR["lmstudio"].not_
+

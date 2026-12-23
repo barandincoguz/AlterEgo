@@ -1,12 +1,14 @@
 """Model sağlayıcıları: kayıtlar, seçim, anahtar ve sağlayıcıya özgü istek farkları.
 
 Seçim `ayar.json` → "model" altında durur (ajan bu dosyaya erişemez); anahtar yalnız macOS Anahtar Zinciri'ndedir.
-Hepsi OpenAI `chat/completions` biçimini konuşur. Yeni bir hazır sağlayıcı eklemek HAZIR'a tek kayıt eklemektir.
+Hepsi OpenAI `chat/completions` biçimini konuşur. Yeni bir hazır sağlayıcı eklemek HAZIR'a tek kayıt eklemektir; listede olmayan her sunucu
+"Özel adres" ile bağlanır. Sunucuya göre değişen her şey (yol, kimlik başlığı, model bilgisi, kabul edilen alanlar) `tani` ve `uyum` ile öğrenilir.
 """
-from dataclasses import asdict, dataclass, fields
+from dataclasses import asdict, dataclass, fields, replace
 from urllib.parse import urlsplit
-import re, time
-from . import ayar
+import json, re, time
+from . import ayar, uyum
+from .uyum import SIRA
 
 SERVIS = "AlterEgo"
 
@@ -27,6 +29,9 @@ HAZIR = {x.ad: x for x in (
     Saglayici("yerel", "Bu Mac (Qwen4)", "", False, "openai-compatible", ayar.MODEL, _MACTE),
     Saglayici("openrouter", "OpenRouter", "https://openrouter.ai/api/v1", True, "openrouter", "deepseek/deepseek-v4.1-flash-1214",
               "Veri saklamayan şirketler şartı açıkken istekler yalnız onlara gider."),
+    Saglayici("evren", "EVREN", "https://evren-llmapi.ssyz.org.tr/v1", True, "openai-compatible", "deepseek-v4.1-flash",
+              "Savunma Sanayii Başkanlığı'nın platformu; istekler Türkiye'de işlenir. Kullanıcı sözleşmesi, içeriğinin yetkili personelce "
+              "işlenmesine ve platformu geliştirmek için kullanılmasına izin verir."),
     Saglayici("deepseek", "DeepSeek", "https://api.deepseek.com", True, "deepseek", "deepseek-flash",
               "DeepSeek'in politikasına göre veriler Çin'de saklanır. API verisinin eğitimde kullanılmayacağına dair açık bir güvence bulunamadı."),
     Saglayici("gemini", "Gemini", "https://generativelanguage.googleapis.com/v1beta/openai", True, "openai-compatible", "",
@@ -51,6 +56,8 @@ class Secim:
     cikti: int = 0           # tek yanıtın üst sınırı; 0 = bilinmiyor
     dusunme: tuple = ()      # desteklenen düzeyler; boşsa düşünme alanı gönderilmez
     risk: bool = False       # ekrandaki riskli adımları tanıma sınavını geçti mi
+    kimlik: str = "bearer"   # anahtarın gittiği başlık (KIMLIK)
+    uyum: tuple = ()         # sunucudan öğrenilen istek farkları (uyum.ALANLAR)
 
     @property
     def bulut(self):
@@ -73,7 +80,7 @@ class Secim:
 
     @property
     def baslik(self):
-        return HAZIR[self.saglayici].baslik
+        return urlsplit(self.adres).netloc if self.saglayici == "ozel" and self.adres else HAZIR[self.saglayici].baslik
 
 
 def adres_denetle(url):
@@ -91,6 +98,19 @@ def adres_denetle(url):
     return url.rstrip("/")
 
 
+_UC = re.compile(r"/(?:chat/completions|completions|responses|messages|embeddings|models)/?$")
+_SURUM = re.compile(r"/v\d+\w*(?:/|$)")
+
+
+def adaylar(url):
+    """Kullanıcının yazdığı adresten denenecek API kökleri. Belgelerden kopyalanan uç adresi ve eksik `/v1` düzeltilir."""
+    url = str(url or "").strip()
+    if url and "://" not in url:
+        url = ("http://" if re.match(r"(?:localhost|127\.0\.0\.1)(?:[:/]|$)", url) else "https://") + url
+    kok = adres_denetle(_UC.sub("", url.rstrip("/")))
+    return [kok] if _SURUM.search(urlsplit(kok).path) else [kok, kok + "/v1"]
+
+
 def yerel_secim():
     return Secim("yerel", ayar.MODEL, ayar.OMLX, arac=True, goruntu=True, risk=True)
 
@@ -103,10 +123,11 @@ def secim():
     try:
         x = {f.name: x[f.name] for f in fields(Secim) if f.name in x}
         x["dusunme"] = tuple(map(str, x.get("dusunme") or ()))
+        x["uyum"] = tuple(a for a in x.get("uyum") or () if a in uyum.ALANLAR)
         # Hazır sağlayıcının adresi koddan gelir: ayar bozulsa da anahtar başka adrese gitmez.
         x["adres"] = adres_denetle(HAZIR[x["saglayici"]].adres or x.get("adres"))
         s = Secim(**x)
-        if not (isinstance(s.model, str) and s.model.strip() and type(s.baglam) is int and s.baglam > 0 and type(s.cikti) is int and s.cikti >= 0
+        if not (isinstance(s.model, str) and s.model.strip() and type(s.baglam) is int and s.baglam > 0 and type(s.cikti) is int and s.cikti >= 0 and s.kimlik in KIMLIK
                 and all(type(getattr(s, a)) is bool for a in ("saklamasin", "yedek", "arac", "goruntu", "risk"))):
             raise ValueError
         return s
@@ -115,7 +136,7 @@ def secim():
 
 
 def kaydet(s):
-    ayar.ayar_yaz(model=dict(asdict(s), dusunme=list(s.dusunme)) if s.bulut else None)
+    ayar.ayar_yaz(model=dict(asdict(s), dusunme=list(s.dusunme), uyum=list(s.uyum)) if s.bulut else None)
 
 
 def yerele_don():
@@ -123,11 +144,30 @@ def yerele_don():
 
 
 # ---------- anahtar ----------
+KIMLIK = {"bearer": lambda k: {"Authorization": "Bearer " + k}, "x-api-key": lambda k: {"x-api-key": k}, "api-key": lambda k: {"api-key": k}}
+_SATIR = re.compile(r"(?:export\s+)?[A-Za-z0-9_-]*(?:key|token|secret)\s*[=:]\s*(?=[^\s=])|authorization\s*:\s*", re.I)
+_ORNEK = re.compile(r"\.{3}|\*{3}|^<.*>$|^\$|\byour[-_]|[-_]here$|^x+$|x{8,}$", re.I)
+# Biçimi yalnız tek şirkete ait anahtarlar. Listede olmayan biçim engellenmez; geçerli olup olmadığını gerçek istek gösterir.
+ONEK = (("sk-or-", "OpenRouter"), ("sk-ant-", "Anthropic"), ("sk-proj-", "OpenAI"), ("AIza", "Gemini"), ("evren_llm_", "EVREN"), ("gsk_", "Groq"), ("xai-", "xAI"),
+        ("nvapi-", "NVIDIA"), ("hf_", "Hugging Face"), ("pplx-", "Perplexity"), ("ghp_", "GitHub"), ("github_pat_", "GitHub"), ("AKIA", "AWS"))
+
+
 def anahtar_temizle(deger):
-    d = re.sub(r"(?i)^bearer\s+", "", str(deger or "").strip().strip("\"'").strip())
-    if not re.fullmatch(r"[\x21-\x7e]{4,512}", d):
+    """Yapıştırılan metinden anahtarın kendisi: `export X_API_KEY="…"`, `x-api-key: …` ve `Bearer …` satırları da kabul edilir."""
+    d = _SATIR.sub("", str(deger or "").strip().strip("\"'"), count=1).strip().strip("\"'")
+    d = re.sub(r"(?i)^bearer\s+", "", d).strip()
+    if _ORNEK.search(d):
+        raise ValueError("Bu, anahtarın kendisi değil; örnek ya da kısaltılmış hâli. Sağlayıcının sitesindeki kopyala düğmesiyle tamamını al.")
+    if not re.fullmatch(r"[\x21-\x7e]{4,4096}", d):
         raise ValueError("Anahtar boş ya da geçersiz karakter içeriyor. Yalnız anahtarın kendisini yapıştır.")
     return d
+
+
+def anahtar_sahibi_denetle(ad, anahtar):
+    """Başka şirketin anahtarı yanlış sunucuya gitmesin. Özel adres bir ara sunucu olabilir; adresi kullanıcı yazdığı için engellenmez."""
+    sahip = next((b for onek, b in ONEK if anahtar.startswith(onek)), None)
+    if sahip and ad != "ozel" and sahip != HAZIR[ad].baslik:
+        raise ValueError(f"Bu anahtar {sahip} anahtarına benziyor ama seçili sağlayıcı {HAZIR[ad].baslik}. Yanlış şirkete gitmesin diye gönderilmedi.")
 
 
 def anahtar_yaz(ad, deger):
@@ -147,7 +187,6 @@ def anahtar_sil(ad):
 
 
 # ---------- istek ----------
-SIRA = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 PROFIL_DUZEYI = {"hizli": "low", "genel": "high", "derin": "max"}
 # Sınıra görünmeyen düşünme de dahildir: pay eklenmezse kısa yan sorularda yanıt boş döner. Yalnız kullanılırsa ücretlenir.
 DUSUNME_PAYI = {"hizli": 4000, "genel": 16000, "derin": 32000}
@@ -165,12 +204,10 @@ def govde(s, veri, profil):
     v = dict(veri, model=s.model)
     duzey = dusunme_duzeyi(s, profil)
     v["max_tokens"] = veri["max_tokens"] + min(DUSUNME_PAYI[profil], s.baglam // 4)
-    if s.cikti:
-        v["max_tokens"] = min(v["max_tokens"], s.cikti)
     if duzey:
         v.update({"reasoning": {"effort": duzey}} if s.saglayici == "openrouter" else {"reasoning_effort": duzey})
     v.update(ek_alanlar(s))
-    return v
+    return uyum.uygula(s, v)
 
 
 def ek_alanlar(s):
@@ -184,23 +221,59 @@ def basliklar(s, anahtar=None):
     anahtar = anahtar or anahtar_oku(s.anahtar_adi)
     if not anahtar and HAZIR[s.saglayici].anahtar_gerek:
         raise LLMHatasi(f"{s.baslik} anahtarı kayıtlı değil. Model bölümünden anahtarı gir.", "anahtar")
-    return {"Authorization": "Bearer " + anahtar} if anahtar else {}
+    return KIMLIK[s.kimlik](anahtar) if anahtar else {}
+
+
+def ekran_istegi(s):
+    """Freefall'ın hazırladığı isteği (başlık, gövde) seçilen sunucuya uyarlar."""
+    def uyarla(b, v):
+        k = next((b[a] for a in b if a.lower() == "authorization"), "")
+        if s.kimlik != "bearer" and k:
+            b = {a: d for a, d in b.items() if a.lower() != "authorization"} | KIMLIK[s.kimlik](k.removeprefix("Bearer "))
+        return b, uyum.uygula(s, dict(v))
+    return uyarla
 
 
 # ---------- hatalar ----------
 class LLMHatasi(Exception):
-    """kod: ag akis kredi sinir sunucu anahtar istek baglam yok bellek ('' = sınıflanmamış)"""
+    """kod: ag akis kredi kota sinir sunucu anahtar izin istek baglam yok bellek ('' = sınıflanmamış). `ham`: sunucunun iletisi, gösterilmez."""
 
-    def __init__(self, mesaj="", kod=""):
+    def __init__(self, mesaj="", kod="", ham=""):
         super().__init__(mesaj)
-        self.kod = kod
+        self.kod, self.ham = kod, ham
 
 
-# Bu hatalarda Qwen4 devralır. Anahtar, istek ve model adı hataları kullanıcının düzeltmesi gereken hatalardır.
-YEDEK_NEDENI = {"ag": "sunucusuna ulaşılamadı", "akis": "bağlantısı koptu", "kredi": "kredisi bitti", "sinir": "çok yoğundu", "sunucu": "yanıt vermedi"}
-BAGLAM_ASIMI = re.compile(r"context.{0,40}(length|window|limit|exceed)|too (long|many tokens)|maximum.{0,30}tokens|exceeds?.{0,40}context", re.I)
-GECICI = re.compile(r"retry (in|after)|rate.?limit|per.?(minute|day)", re.I)  # Gemini dakika sınırında da "quota" ve "billing" yazar
-KREDI = re.compile(r"credit|balance|quota|key limit|spend|billing", re.I)
+# Bu hatalarda Qwen4 devralır. Anahtar, izin, istek ve model adı hataları kullanıcının düzeltmesi gereken hatalardır.
+YEDEK_NEDENI = {"ag": "sunucusuna ulaşılamadı", "akis": "bağlantısı koptu", "kredi": "kredisi bitti", "kota": "günlük sınırı doldu", "sinir": "çok yoğundu", "sunucu": "yanıt vermedi"}
+BAGLAM_ASIMI = re.compile(r"context.{0,40}(length|window|limit|exceed)|too (long|many tokens)|maximum.{0,30}tokens|exceeds?.{0,40}context|bağlam pencere", re.I)
+GUNLUK = re.compile(r"daily|per.?day|\b[TR]PD\b|günlük", re.I)
+GECICI = re.compile(r"retry (in|after)|rate.?limit|per.?minute", re.I)  # Gemini dakika sınırında da "quota" ve "billing" yazar
+ANAHTAR_REDDI = re.compile(r"(?:incorrect|invalid|not valid|expired|missing|geçersiz).{0,20}\b(?:api.?key|credential|anahtar)"
+                           r"|(?:api.?key|credential|anahtarı?)\b.{0,20}(?:invalid|not valid|incorrect|expired|missing|geçersiz)", re.I)  # bazıları 401 yerine 400 döner
+KREDI = re.compile(r"credit|balance|quota|key limit|spend|billing|kredi|bakiye", re.I)
+
+
+def hata_metni(ham, basliklar_=None):
+    """Hata gövdesindeki ileti ve kod. Kod da gerekir: iletinin dili sağlayıcıya göre değişir. Kullanılan anahtar metinden çıkarılır."""
+    try:
+        x = json.loads(ham)
+        x = x[0] if isinstance(x, list) else x
+        x = x.get("error") or x.get("message") or x.get("detail") or ham[:300]
+        if isinstance(x, dict):
+            x = " ".join(k for k in (x.get("message"), x.get("code") or x.get("type")) if k and isinstance(k, str))
+        ham = str(x)
+    except Exception:
+        ham = "" if re.match(r"\s*<", ham) else ham[:300]  # web sayfası açıklama değildir
+    for k in (basliklar_ or {}).values():
+        ham = ham.replace(k.removeprefix("Bearer "), "[anahtar]")
+    return ham
+
+
+def _aciklama(metin):
+    """Sunucunun kendi sözleri; kullanıcıya olduğu gibi gösterilebilecek kadar kısa ve sırsız."""
+    from .hafiza import gizli_mi
+    metin = re.sub(r"\s+", " ", metin).strip()
+    return "" if gizli_mi(metin) else metin[:200]
 
 
 def ag_hatasi(s):
@@ -213,24 +286,30 @@ def akis_hatasi(s):
 
 
 def hata(s, durum, metin=""):
-    """HTTP durumunu kullanıcının anlayacağı tek hataya çevirir."""
+    """HTTP durumunu kullanıcının anlayacağı tek hataya çevirir. `metin`: hata_metni çıktısı."""
     metin, ad = str(metin or ""), s.baslik
+
+    def h(mesaj, kod):
+        return LLMHatasi(mesaj, kod, metin)
+    if durum == 429 and GUNLUK.search(metin):
+        return h(f"{ad} günlük sınırın doldu. Yenilenene kadar Model bölümünden başka model seçebilirsin.", "kota")
     if durum == 402 or (durum in (403, 429) and KREDI.search(metin) and not (durum == 429 and GECICI.search(metin))):
-        return LLMHatasi(f"{ad} kredin bitti. Kredi ekle ya da Model bölümünden başka model seç.", "kredi")
-    if durum in (401, 403):
-        return LLMHatasi(f"{ad} anahtarı geçersiz ya da yetkisiz. Model bölümünden anahtarı yenile.", "anahtar")
+        return h(f"{ad} kredin bitti. Kredi ekle ya da Model bölümünden başka model seç.", "kredi")
+    if durum == 403 and len(metin.split()) > 3 and (neden := _aciklama(metin)):  # anahtar doğru, sunucu başka bir nedenle izin vermiyor
+        return h(f"{ad} bu isteğe izin vermedi: {neden} — Sağlayıcının sitesinde hesabını, kullanım şartlarını ve anahtarın yetkilerini denetle.", "izin")
+    if durum in (401, 403) or durum == 400 and ANAHTAR_REDDI.search(metin):
+        return h(f"{ad} anahtarı geçersiz ya da yetkisiz. Model bölümünden anahtarı yenile.", "anahtar")
+    if durum == 404 and s.saglayici == "openrouter":
+        return h(f"{s.model} şu an {ad} üzerinde yok ya da veri saklama ayarına uyan bir şirket sunmuyor. Model bölümünden başka model seç.", "yok")
     if durum == 404:
-        return LLMHatasi(f"{s.model} şu an {ad} üzerinde yok ya da veri saklama ayarına uyan bir şirket sunmuyor. "
-                         "Model bölümünden başka model seç.", "yok")
+        return h(f"{ad} bu modeli ya da adresi bulamadı. Model adını{' ve adresi' if s.saglayici == 'ozel' else ''} denetle.", "yok")
     if durum == 413 or (durum in (400, 422) and BAGLAM_ASIMI.search(metin)):
-        return LLMHatasi("Konuşma bu modelin bağlamına sığmadı.", "baglam")
+        return h("Konuşma bu modelin bağlamına sığmadı.", "baglam")
     if durum == 429:
-        return LLMHatasi(f"{ad} şu an çok yoğun. Biraz sonra yeniden dene.", "sinir")
+        return h(f"{ad} şu an çok yoğun. Biraz sonra yeniden dene.", "sinir")
     if durum == 408 or durum >= 500:
-        return LLMHatasi(f"{ad} şu an yanıt vermiyor ({durum}).", "sunucu")
-    from .hafiza import gizli_mi
-    ayrinti = "" if gizli_mi(metin) else re.sub(r"\s+", " ", metin)[:160]
-    return LLMHatasi(f"{ad} isteği kabul etmedi ({durum}). {ayrinti}".strip(), "istek")
+        return h(f"{ad} şu an yanıt vermiyor ({durum}).", "sunucu")
+    return h(f"{ad} isteği kabul etmedi ({durum}). {_aciklama(metin)}".strip(), "istek")
 
 
 # ---------- bağlantı durumu ----------
@@ -261,47 +340,83 @@ BILINEN = {"deepseek-flash": dict(arac=True, goruntu=True, baglam=1_000_000, dus
            "deepseek-v4-pro": dict(arac=True, goruntu=False, baglam=1_000_000, dusunme=["low", "high", "max"])}
 
 
-def _al(s, yol, basliklar_):
+def _al(s, yol, basliklar_, tek=False):
     import httpx
     try:
         r = httpx.get(s.adres + yol, headers=basliklar_, timeout=20, trust_env=False)
         if r.status_code != 200:
-            raise hata(s, r.status_code)
-        return [x for x in r.json()["data"] if isinstance(x, dict) and isinstance(x.get("id") or x.get("model_id"), str)]
+            raise hata(s, r.status_code, hata_metni(r.text, basliklar_))
+        x = r.json()
+        if tek:
+            return dict(x)
+        return [x for x in (x["data"] if isinstance(x, dict) else x) if isinstance(x, dict) and isinstance(x.get("id") or x.get("model_id"), str)]
     except httpx.HTTPError as e:
         raise ag_hatasi(s) from e
     except (ValueError, KeyError, TypeError):
         raise LLMHatasi(f"{s.baslik} model listesini beklenen biçimde vermedi.", "sunucu") from None
 
 
-def _fiyat(p):
-    """Bir milyon token için [giriş, çıkış] dolar; değişken ya da bilinmeyen fiyatta None."""
+def tani(s, anahtar=None):
+    """Tanınmayan sunucunun çalışan yolunu ve kimlik başlığını bulur. Dönüş: (seçim, ham liste ya da None, listenin verilmeme nedeni).
+
+    Anahtar yalnız kullanıcının yazdığı sunucuya gider; yönlendirme izlenmez."""
+    yollar, bulunan, neden = adaylar(s.adres), None, None
+    anahtarli = bool(anahtar or anahtar_oku(s.anahtar_adi))
+    for adres in yollar:
+        for kimlik in KIMLIK if anahtarli else ("bearer",):
+            d = replace(s, adres=adres, kimlik=kimlik)
+            try:
+                return d, _al(d, "/models", basliklar(d, anahtar)), None
+            except LLMHatasi as e:
+                if e.kod == "ag":
+                    raise
+                if e.kod in ("anahtar", "izin", "kredi", "kota", "sinir") and not bulunan:  # yol doğru, liste verilmedi: asıl neden budur
+                    bulunan, neden = replace(d, kimlik="bearer"), e
+                neden = neden or e
+                if e.kod != "anahtar":
+                    break
+    return bulunan or replace(s, adres=yollar[-1]), None, neden
+
+
+def liste(s, anahtar=None):
+    """Adresi bilinen sunucunun sohbet modelleri."""
+    if s.saglayici == "openrouter":  # liste herkese açıktır; veri saklamayan şirketler ayrı listededir
+        zdr = {}
+        for x in _al(s, "/endpoints/zdr", {}):
+            zdr.setdefault(x.get("model_id"), []).append(uyum.kart({**x, "id": ""})["cikti"] or 0)
+        kartlar = [uyum.kart(x) for x in _al(s, "/models", {}) if uyum.sohbet_mi(x)]
+        # Listedeki çıktı sınırı en ucuz şirketindir; OpenRouter uzun yanıtı onu karşılayan şirkete yönlendirir.
+        return [dict(k, saklamasiz=k["id"] in zdr, cikti=max(k["cikti"] or 0, *zdr.get(k["id"], [0])) or None) for k in kartlar]
+    return _kartlar(s, _al(s, "/models", basliklar(s, anahtar)))
+
+
+def _kartlar(s, ham):
+    bilinen = BILINEN if s.saglayici == "deepseek" else {}
+    return [{**uyum.kart(x), **bilinen.get(x["id"], {})} for x in ham if x.get("id") and uyum.sohbet_mi(x)]
+
+
+def model_bilgisi(s, anahtar=None):
+    """Listede olmayan ayrıntıyı bazı sunucular tek modelin kartında verir. Hiç bilgi yoksa boş sözlük."""
+    from urllib.parse import quote
+    b = next((m for m in liste(s, anahtar) if m["id"] == s.model), {})
+    if b.get("baglam") and (b["dusunme"] or b["arac"] is not None) or s.saglayici == "openrouter":
+        return b
     try:
-        f = [round(float(p[k]) * 1e6, 4) for k in ("prompt", "completion")]
-    except (KeyError, TypeError, ValueError):
-        return None
-    return f if min(f) >= 0 else None
-
-
-def _openrouter(s):
-    zdr = {x.get("model_id") for x in _al(s, "/endpoints/zdr", {})}
-    for x in _al(s, "/models", {}):
-        if "/api/v1/chat/completions" not in (x.get("endpoints") or ["/api/v1/chat/completions"]):
-            continue  # toplu işlem modelleri sohbet isteğini kabul etmez
-        yield dict(id=x["id"], ad=x.get("name") or x["id"], arac="tools" in (x.get("supported_parameters") or []),
-                   goruntu="image" in ((x.get("architecture") or {}).get("input_modalities") or []), baglam=x.get("context_length"),
-                   cikti=(x.get("top_provider") or {}).get("max_completion_tokens"),
-                   dusunme=list((x.get("reasoning") or {}).get("supported_efforts") or []),
-                   fiyat=_fiyat(x.get("pricing")), saklamasiz=x["id"] in zdr)
+        k = uyum.kart(dict(_al(s, "/models/" + quote(s.model, safe="/"), basliklar(s, anahtar), tek=True), id=s.model))
+    except LLMHatasi:
+        return b
+    return {**k, **{a: v for a, v in b.items() if v not in (None, [])}}
 
 
 def modeller(ad, adres="", anahtar=None):
-    """Sağlayıcının modelleri. Sağlayıcının bildirmediği bilgi None kalır; onu Dene öğrenir."""
-    s = Secim(ad, "", adres_denetle(HAZIR[ad].adres or adres) if ad != "yerel" else ayar.OMLX)
-    if ad == "openrouter":
-        return list(_openrouter(s))
-    bos = dict(arac=None, goruntu=None, baglam=None, cikti=None, dusunme=[], fiyat=None, saklamasiz=None)
+    """Model sayfasının listesi. Sağlayıcının bildirmediği bilgi None kalır; onu Dene öğrenir."""
     if ad == "yerel":
-        return [dict(bos, id=ayar.MODEL, ad="Qwen4", arac=True, goruntu=True, baglam=32768)]
-    return [dict(bos, id=k, ad=k, **(BILINEN.get(k, {}) if ad == "deepseek" else {}))
-            for k in (x["id"] for x in _al(s, "/models", basliklar(s, anahtar)))]
+        return [dict(uyum.kart({"id": ayar.MODEL, "name": "Qwen4", "context_length": 32768}), arac=True, goruntu=True)]
+    if anahtar:
+        anahtar_sahibi_denetle(ad, anahtar)
+    if ad != "ozel":
+        return liste(Secim(ad, "", HAZIR[ad].adres), anahtar)
+    s, ham, neden = tani(Secim(ad, "", adaylar(adres)[0]), anahtar)
+    if ham is None:
+        raise neden
+    return _kartlar(s, ham)

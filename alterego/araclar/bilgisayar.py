@@ -227,7 +227,9 @@ class Kopru:
             cfg.provider_extra |= ({"reasoning": {"effort": duzey}} if satici == "openrouter" else {"reasoning_effort": duzey})
             if satici == "deepseek":
                 cfg.provider_extra["thinking"] = {"type": "enabled"}
-            cfg.reasoning_headroom = saglayici.DUSUNME_PAYI["hizli"]
+        # Düzey bildirmeyen model de düşünüyor olabilir: pay eklenmezse kısa ekran adımları boş döner.
+        cfg.reasoning_headroom = min(saglayici.DUSUNME_PAYI["hizli"], s.baglam // 4)
+        cfg.provider_adapt = saglayici.ekran_istegi(s)
         return cfg
 
     def adres_denetle(self, url):

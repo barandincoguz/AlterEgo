@@ -204,3 +204,13 @@ Kullanıcı bunları söylemedi; belgeyi okurken değiştirebilir.
 5. Bulut hatasında Qwen4'e geçiş varsayılan açık ve yanıtta görünür.
 6. Görüntü okuyamayan ya da risk sınavını geçemeyen modelde ekran işlerini Qwen4 yapar.
 7. Uygulama içi harcama sınırı yok; sınır sağlayıcının anahtarına konur.
+
+## Ek: tanınmayan sağlayıcılar (23 Aralık)
+
+Kullanıcı isteği: "bilmediğimiz providerlar da olabilir ona göre genel bir kod yaz … bilmediğimiz bir key gelince bile validate etmemiz lazım". EVREN ilk örnek; ona özel kod yok, yalnız `HAZIR` kaydı var.
+
+- **`uyum.py`**: `kart` (model bilgisini bilinen bütün alan adlarından okur, anlaşılmayan değer None), `sohbet_mi`, `uyarla` (hata iletisinden düzeltilmiş seçim), `uygula` (öğrenilen farkları gövdeye işler).
+- **`saglayici.tani`**: adres adayları (yazılan kök, `/v1`) × kimlik başlığı (`Bearer`, `x-api-key`, `api-key`). Yalnız Özel adres'te ve yalnız kullanıcının yazdığı sunucuda.
+- **Öğrenme**: `max_completion_tokens`, `stream_options`, `temperature`, düşünme düzeyleri, çıktı ve bağlam sınırı. İstek işlenmeden reddedildiği için yinelemek güvenlidir; istek başına en çok 4. Seçime (`uyum`, `cikti`, `baglam`, `dusunme`, `kimlik`) kaydedilir. Ekran motoru aynı kuralları `provider_adapt` ile uygular.
+- **Hatalar** kod ve iletiden dilden bağımsız sınıflanır. Yeni kodlar: `kota` (günlük sınır; hemen yedek), `izin` (anahtar doğru, sunucu başka nedenle izin vermiyor; sunucunun sözü gösterilir, yedek yok).
+- **Sırlar**: kullanılan anahtar, biçimi ne olursa olsun konuşmadan ve hata metninden çıkarılır.

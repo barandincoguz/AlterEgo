@@ -37,7 +37,9 @@ class Sahte:
             def do_GET(self):
                 dis.gelen.append(dict(yol=self.path, basliklar=dict(self.headers), govde=None))
                 x = dis.get.get(self.path)
-                self._yaz(404 if x is None else 200, json.dumps(x), {"content-type": "application/json"})
+                x = x(dict(self.headers)) if callable(x) else x  # (durum, gövde) ya da gövde; metin gövde HTML sayılır
+                durum, x = x if isinstance(x, tuple) else (404 if x is None else 200, x)
+                self._yaz(durum, x if isinstance(x, str) else json.dumps(x), {"content-type": "text/html" if isinstance(x, str) else "application/json"})
 
             def do_POST(self):
                 g = json.loads(self.rfile.read(int(self.headers.get("content-length", 0))))

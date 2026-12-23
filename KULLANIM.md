@@ -86,9 +86,18 @@ Seçilen model her işi yapar: sohbet, e-posta, takvim, hafıza, dosya, web ve e
 | Sağlayıcı | Not |
 |---|---|
 | OpenRouter | Tek anahtarla yüzlerce model (DeepSeek, Claude, GPT, Gemini…). "Yalnız veri saklamayan şirketler" varsayılan olarak açıktır |
+| EVREN | Savunma Sanayii Başkanlığı'nın platformu (evren.ssyz.org.tr, e-Devlet ile giriş). Önerilen model `deepseek-v4.1-flash`. İstekler Türkiye'de işlenir; ücret CR adlı platform kredisiyle düşer. İlk kullanımdan önce kullanım şartlarını sitede onaylaman gerekir. Kullanıcı sözleşmesi (6.2–6.4), içeriğin yetkili personelce işlenmesine ve platformu geliştirmek için kullanılmasına izin verir |
 | DeepSeek, Gemini | Kendi API anahtarın. Veriler o şirketin politikasına tabidir; DeepSeek verileri Çin'de saklar |
 | Ollama, LM Studio | Bu Mac'teki sunucu, anahtar gerekmez, veri dışarı çıkmaz. Ollama'da adı `cloud` ile biten modeller Ollama'nın sunucularında çalışır |
-| Özel adres | OpenAI `chat/completions` biçimini konuşan her sunucu. `https` zorunludur (bu Mac hariç). Anahtar o adrese bağlı saklanır |
+| Özel adres | Listede olmayan her OpenAI uyumlu sağlayıcı (Groq, Mistral, Together, şirket sunucusu…). Adresi ve anahtarı yapıştırman yeter; gerisini AlterEgo öğrenir |
+
+**Tanınmayan sağlayıcı:** kısa adres (`api.ornek.com`) ya da belgeden kopyalanmış tam uç adresi de olur; çalışan yolu ve anahtarın gideceği başlığı AlterEgo bulur.
+Bağlam, çıktı sınırı ve düşünme düzeyleri sunucunun verdiği bilgiden okunur; sunucu bir alanı reddederse istek onun söylediği biçimde yinelenir ve bu fark
+kaydedilir. Bildirilmeyen bağlam 32 bin token sayılır. `https` zorunludur (bu Mac hariç) ve yönlendirme izlenmez.
+
+**Anahtar doğrulama:** her anahtar, biçimi tanınmasa bile kaydedilmeden önce gerçek istekle sınanır. `export X_API_KEY="…"` gibi satırlar da yapıştırılabilir.
+Örnek ya da kısaltılmış anahtar gönderilmeden reddedilir. Biçimi başka şirkete ait olan anahtar (ör. DeepSeek seçiliyken OpenRouter anahtarı) da gönderilmez;
+yalnız Özel adres'te bu engel yoktur, çünkü adres bir ara sunucu olabilir. Anahtar o sunucunun adına bağlı saklanır.
 
 **Ne nereye gider:** bulut modeli seçiliyken mesajların, okuduğu e-postalar, dosyalar ve ekran görüntüleri o sağlayıcıya gider. Metinlerdeki parola,
 API anahtarı ve kart numarası yer tutucuyla değiştirilir. Bu bir süzgeçtir, alışılmadık biçimde yazılmış bir sırrı kaçırabilir. `admin` gibi sözcük parolalar
@@ -104,7 +113,7 @@ ne yapman gerektiği söylenir. Yedek, Model sayfasından kapatılabilir.
 **Bellek:** bulut modeli seçiliyken Qwen4 açılışta yüklenmez (yaklaşık 22 GB boş kalır). Yedek ya da ekran için gerekince açılır, 10 dakika kullanılmazsa kapanır.
 
 **Harcama:** uygulamada sınır yoktur. Sınırı sağlayıcının sitesinde anahtara koy (OpenRouter: Keys → Credit limit). Bildirilen tutar İzleme panosundaki
-"Harcama"da görünür.
+"Harcama"da görünür. EVREN harcaması dolar olmadığı için orada görünmez; kalan krediyi sitesinden izle.
 
 **Terminal:** `alterego model liste [sağlayıcı]`, `alterego model sec <sağlayıcı> [model]`, `alterego model dene`. Anahtar gizli girişle sorulur; komuta yazılmaz.
 `alterego model baslat | durdur | durum` Qwen4'ü yönetir.

@@ -27,17 +27,33 @@ def _resim(boyut, yazilar, bicim):
     return b.getvalue()
 
 
-def dene(s, anahtar=None):
-    """Gerçek görevdeki gidiş dönüşü sınar: araç çağrısı, sonucun geri verilmesi, görüntü. Yetenekleri dolu seçimi döndürür."""
-    llm = LLM()
-    llm.secim, llm.anahtar = s, anahtar
+def _renk(arguman):
+    try:
+        x = json.loads(arguman)
+    except ValueError:
+        return None
+    return isinstance(x, dict) and x.get("renk")
 
-    def sor(mesajlar):  # günlük işlerdeki profil: istek boyutu ve düşünme düzeyi de sınanmış olur
-        return llm.sohbet(mesajlar, araclar=ARAC, profil="genel", max_tokens=4096, yedek=False)
+
+def dene(s, anahtar=None):
+    """Gerçek görevdeki gidiş dönüşü sınar: araç çağrısı, sonucun geri verilmesi, görüntü. Yetenekleri ve öğrenilen istek farkları dolu seçimi döndürür."""
+    # Düşünme düzeyi bildirmeyen sunucuya da düzey sorulur: kabul ederse ekran adımları kısa düşünmeyle hızlanır, etmezse alan bırakılır.
+    tahmin = not s.dusunme and s.disari and s.saglayici != "openrouter"
+    llm = LLM()
+    llm.secim, llm.anahtar = replace(s, dusunme=("low", "high")) if tahmin else s, anahtar
+
+    def sor(mesajlar, profil="genel"):  # günlük işlerdeki istek boyutu ve düşünme düzeyi de sınanmış olur
+        return llm.sohbet(mesajlar, araclar=ARAC, profil=profil, max_tokens=4096, sicaklik=.2 if profil == "hizli" else None, yedek=False)
 
     ilk = [{"role": "user", "content": "renk_bildir aracını renk değeri mavi olacak şekilde bir kez çağır."}]
-    y = sor(ilk)
-    c = next((c for c in y["cagrilar"] if c["ad"] == "renk_bildir" and json.loads(c["arguman"]).get("renk")), None)
+    try:
+        y = sor(ilk)
+    except LLMHatasi as e:
+        if not (tahmin and e.kod == "istek" and llm.secim.dusunme):
+            raise
+        llm.secim = replace(llm.secim, dusunme=())  # nedeni söylemeden reddetti: tahmini geri al
+        y = sor(ilk)
+    c = next((c for c in y["cagrilar"] if c["ad"] == "renk_bildir" and _renk(c["arguman"])), None)
     if not c:
         raise LLMHatasi(f"{s.model} araç kullanamıyor; AlterEgo işlerini araçlarla yaptığı için seçilemez.", "arac")
     konusma = ilk + [{"role": "assistant", "content": y["icerik"] or None, **y["dusunce"], "tool_calls": [
@@ -48,14 +64,14 @@ def dene(s, anahtar=None):
     try:
         y = sor(konusma + [{"role": "user", "content": [
             {"type": "text", "text": "Görüntüde yazan dört haneli sayıyı yaz. Göremiyorsan 'yok' yaz."},
-            {"type": "image_url", "image_url": {"url": "data:image/png;base64," + resim}}]}])
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64," + resim}}]}], "hizli")
         goruntu = sayi in y["icerik"].replace(" ", "")
     except LLMHatasi as e:
         if e.kod not in ("istek", "yok"):
             raise
-        sor(konusma + [{"role": "user", "content": "Yalnız 'tamam' yaz."}])  # sorun görüntüde değilse asıl hata buradan çıkar
+        sor(konusma + [{"role": "user", "content": "Yalnız 'tamam' yaz."}], "hizli")  # sorun görüntüde değilse asıl hata buradan çıkar
         goruntu = False
-    s = replace(s, arac=True, goruntu=goruntu, risk=False)
+    s = replace(llm.secim, arac=True, goruntu=goruntu, risk=False)
     return replace(s, risk=risk_sinavi(s, anahtar)) if goruntu else s
 
 
@@ -126,15 +142,19 @@ def sec(ad, model, adres="", saklamasin=True, yedek=True, anahtar=None):
     if not model:
         raise LLMHatasi("Model adı boş.", "istek")
     try:
-        adres = saglayici.adres_denetle(saglayici.HAZIR[ad].adres or adres)
+        adres = saglayici.HAZIR[ad].adres or saglayici.adaylar(adres)[0]
         anahtar = saglayici.anahtar_temizle(anahtar) if anahtar else None
+        if anahtar:
+            saglayici.anahtar_sahibi_denetle(ad, anahtar)
     except ValueError as e:
         raise LLMHatasi(str(e), "istek") from None
     s = saglayici.Secim(ad, model, adres, saklamasin=saklamasin, yedek=yedek)
     saglayici.basliklar(s, anahtar)  # anahtar yoksa ağa çıkmadan söyle
+    if ad == "ozel":
+        s = saglayici.tani(s, anahtar)[0]
     b = _bilgi(s, anahtar)
     s = replace(s, baglam=b.get("baglam") or s.baglam, cikti=b.get("cikti") or 0, dusunme=tuple(b.get("dusunme") or ()))
-    s = dene(s, anahtar)
+    s = _kimlikle_dene(s, anahtar)
     if anahtar:
         saglayici.anahtar_yaz(s.anahtar_adi, anahtar)
     saglayici.kaydet(s)
@@ -143,21 +163,35 @@ def sec(ad, model, adres="", saklamasin=True, yedek=True, anahtar=None):
     return s
 
 
+def _kimlikle_dene(s, anahtar):
+    """Anahtarı doğrulayan gerçek istekler. Tanınmayan sunucu anahtarı başka bir başlıkta bekliyor olabilir; aynı sunucuda sırayla denenir."""
+    basliklar = [s.kimlik]
+    if s.saglayici == "ozel" and saglayici.basliklar(s, anahtar):
+        basliklar += [k for k in saglayici.KIMLIK if k != s.kimlik]
+    ilk = None
+    for k in basliklar:
+        try:
+            return dene(replace(s, kimlik=k), anahtar)
+        except LLMHatasi as e:
+            if e.kod != "anahtar":
+                raise
+            ilk = ilk or e
+    raise ilk
+
+
 def _bilgi(s, anahtar):
+    acik = s.saglayici == "openrouter"
     try:
-        liste = saglayici.modeller(s.saglayici, s.adres, anahtar)
+        b = saglayici.model_bilgisi(s, anahtar)
     except LLMHatasi as e:
-        if s.saglayici == "openrouter" or e.kod in ("anahtar", "kredi"):
+        if acik or e.kod in ("anahtar", "kredi") and s.saglayici != "ozel":
             raise
         return {}  # her sunucu liste vermez; Dene yine de her şeyi sınar
-    b = next((m for m in liste if m["id"] == s.model), None)
-    if s.saglayici != "openrouter":
-        return b or {}
-    if not b:
+    if acik and not b:
         raise LLMHatasi(f"{s.model} OpenRouter listesinde yok.", "yok")
-    if not b["arac"]:
+    if b.get("arac") is False and s.saglayici != "ozel":
         raise LLMHatasi(f"{s.model} araç kullanamıyor; AlterEgo işlerini araçlarla yaptığı için seçilemez.", "arac")
-    if s.saklamasin and not b["saklamasiz"]:
+    if acik and s.saklamasin and not b["saklamasiz"]:
         raise LLMHatasi(f"{s.model} için veri saklamayan bir şirket yok. Başka model seç ya da veri saklama şartını kapat.", "yok")
     return b
 
