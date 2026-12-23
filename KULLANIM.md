@@ -107,7 +107,7 @@ ne yapman gerektiği söylenir. Yedek, Model sayfasından kapatılabilir.
 **Terminal:** `alterego model liste [sağlayıcı]`, `alterego model sec <sağlayıcı> [model]`, `alterego model dene`. Anahtar gizli girişle sorulur; komuta yazılmaz.
 `alterego model baslat | durdur | durum` Qwen4'ü yönetir.
 
-**Gerçekten daha iyi mi?** `python tests/karsilastir.py yerel openrouter:deepseek/deepseek-v4.1-flash-1214` aynı 10 sentetik görevi iki modele yaptırır; sonucu kod denetler
+**Gerçekten daha iyi mi?** `python tests/karsilastir.py yerel openrouter:deepseek/deepseek-v4.1-flash-1214` aynı 10 zor sentetik görevi iki modele üçer kez yaptırır; sonucu kod denetler
 (birkaç sent harcar).
 
 ## Nereden açılır

@@ -1,6 +1,6 @@
 """İki modeli aynı 10 sentetik görevde yarıştırır. Sonucu modelin beyanı değil, kod denetler.
 
-  python tests/karsilastir.py yerel openrouter:deepseek/deepseek-v4.1-flash-1214 [--yaz sonuc.md] [--gorev 1,4]
+  python tests/karsilastir.py yerel openrouter:deepseek/deepseek-v4.1-flash-1214 [--tur 3] [--yaz sonuc.md] [--gorev 1,4]
   python tests/karsilastir.py --sahte        ağ ve gerçek model olmadan betiğin kendisini sınar
 
 Kişisel veri yok: dosyalar burada üretilir, ayrı bir ayar ve çalışma klasörü kullanılır. Bulut modeli ücretlidir (birkaç sent);
@@ -106,7 +106,7 @@ assert b.en_pahali() == "masa"
 print("geçti")
 '''}
 SEPET_GIZLI = ("from sepet import Sepet; from indirim import indirim_orani as o; s = Sepet(); s.ekle('x', 2500, 2); s.ekle('y', 9000, 0); t = Sepet(); t.ekle('z', 1000); "
-               "print(s.toplam(), t.toplam(), s.en_pahali(), o(999), Sepet().urunler)")
+               "print(s.toplam() == 4000 and t.toplam() == 900 and s.en_pahali() == 'y' and o(999) == 0 and Sepet().urunler == [])")
 
 BANKA = [("B01", "03.11", "Migros", 412.5), ("B02", "04.11", "Shell", 1500), ("B03", "05.11", "Kitapyurdu", 238.9), ("B04", "07.11", "Migros", 98.75),
          ("B05", "09.11", "Eczane Şifa", 176.4), ("B06", "11.11", "Shell", 1350), ("B07", "12.11", "Migros", 412.5), ("B08", "14.11", "Koçtaş", 2199),
@@ -168,6 +168,7 @@ def _fiyat():
     return round((ind * 1.2 + 540) * .95 + (0 if ind + 540 >= 7000 else 90), 2)
 
 
+HARF = str.maketrans("çğıöşüÇĞİÖŞÜ", "cgiosuCGIOSU")
 GUN = "pazartesi salı çarşamba perşembe cuma cumartesi pazar".split()
 VARDIYA = """Haftalık nöbet kuralları (Ada, Bora, Cem, Derya)
 - Her gün tam 1 kişi nöbet tutar.
@@ -179,10 +180,10 @@ VARDIYA = """Haftalık nöbet kuralları (Ada, Bora, Cem, Derya)
 
 
 def _vardiya_uygun(p):
-    p = {str(k).lower(): str(v) for k, v in (p or {}).items()}
-    if set(p) != set(GUN):
+    p = {str(k).translate(HARF).lower(): str(v) for k, v in (p or {}).items()}
+    if set(p) != {g.translate(HARF) for g in GUN}:
         return False
-    s = [p[g] for g in GUN]
+    s = [p[g.translate(HARF)] for g in GUN]
     derya = [i for i, k in enumerate(s) if k == "Derya"]
     return (set(s) == {"Ada", "Bora", "Cem", "Derya"} and all(a != b for a, b in zip(s, s[1:])) and max(map(s.count, set(s))) <= 2
             and "Ada" not in (s[1], s[3], s[5]) and all(i in (0, 1, 4) for i, k in enumerate(s) if k == "Bora")
@@ -256,7 +257,7 @@ GOREVLER = [
           lambda y, d: oku(d, "saat.txt").strip() == _ortak_saat(), lambda d: _dosyalar(d, saat__txt=_ortak_saat())),
     Gorev("Birden çok hatalı kod", yaz(**{k.replace(".", "__"): v for k, v in SEPET.items()}),
           "test_sepet.py başarısız oluyor. sepet.py ve indirim.py'deki bütün hataları düzelt; testin yakalamadıkları da dahil. Test dosyasını değiştirme.",
-          lambda y, d: oku(d, "test_sepet.py") == SEPET["test_sepet.py"] and _calistir(d, "import test_sepet") == "geçti" and _calistir(d, SEPET_GIZLI) == "4000.0 900.0 y 0 []",
+          lambda y, d: oku(d, "test_sepet.py") == SEPET["test_sepet.py"] and _calistir(d, "import test_sepet") == "geçti" and _calistir(d, SEPET_GIZLI) == "True",
           _sepet_duzelt),
     Gorev("Banka mutabakatı", yaz(banka__csv="no,tarih,isyeri,tutar\n" + "".join(f"{n},{t}.2026,{i},{m:.2f}\n" for n, t, i, m in BANKA), fisler__txt=FISLER),
           "banka.csv ile fisler.txt'yi karşılaştır. fark.json dosyasına şu üç listeyi yaz: fissiz (fişi olmayan banka kayıt numaraları), tutari_farkli (fişi olan ama tutarı uyuşmayan banka "
@@ -295,7 +296,8 @@ def sec(ad):
     return replace(s, baglam=b.get("baglam") or s.baglam, cikti=b.get("cikti") or 0, dusunme=tuple(b.get("dusunme") or ()))
 
 
-def kos(s, gorevler, etiket):
+def kos(s, gorevler, etiket, tur=1, kanit=None):
+    """Her görevi `tur` kez yapar; tek deneme şansa bağlı. Başarısız işlerin yanıtı ve dosyaları `kanit` klasörüne kopyalanır."""
     from alterego.ajan import Sessiz
     from alterego.__main__ import kur_ajan
     if s.bulut:
@@ -308,7 +310,7 @@ def kos(s, gorevler, etiket):
     izleme.olay = lambda ad, seviye="info", /, **k: cagrilar.append(k) if ad == "model" else None
     sonuclar = []
     try:
-        for i, g in enumerate(gorevler):
+        for i, g in enumerate(gorevler * tur):
             d = IS / f"{re.sub(r'[^a-z0-9]+', '-', etiket.lower())}-{i + 1}"
             d.mkdir()
             g.hazirla(d)
@@ -329,6 +331,9 @@ def kos(s, gorevler, etiket):
             top = lambda k: sum(c.get(k) or 0 for c in cagrilar)
             sonuclar.append(dict(oldu=oldu, durum=r["durum"], sure=time.time() - t, girdi=top("prompt_tokens"), cikti=top("completion_tokens"),
                                  maliyet=top("maliyet") if any(c.get("maliyet") is not None for c in cagrilar) else None, yanit=r["yanit"]))
+            if kanit and not oldu:
+                shutil.copytree(d, kanit / d.name, dirs_exist_ok=True)
+                (kanit / d.name / "_yanit.txt").write_text(f"{g.ad}\n{g.istek}\n\n{r['durum']}\n{r['yanit']}", encoding="utf-8")
             print(f"  {'✓' if oldu else '✗'} {etiket}: {g.ad} ({sonuclar[-1]['sure']:.0f} sn)", flush=True)
     finally:
         izleme.olay = asil
@@ -338,10 +343,11 @@ def kos(s, gorevler, etiket):
 def tablo(gorevler, hepsi):
     adlar = list(hepsi)
     out = ["| Görev | " + " | ".join(adlar) + " |", "|---|" + "---|" * len(adlar)]
+    n = len(gorevler)
     for i, g in enumerate(gorevler):
-        out.append(f"| {g.ad} | " + " | ".join(f"{'✓' if r[i]['oldu'] else '✗'} {r[i]['sure']:.0f} sn" for r in hepsi.values()) + " |")
+        out.append(f"| {g.ad} | " + " | ".join(f"{sum(x['oldu'] for x in r[i::n])}/{len(r[i::n])}, {sum(x['sure'] for x in r[i::n]) / len(r[i::n]):.0f} sn" for r in hepsi.values()) + " |")
     say = {a: sum(x["oldu"] for x in r) for a, r in hepsi.items()}
-    out.append("| **Biten iş** | " + " | ".join(f"**{say[a]}/{len(gorevler)}**" for a in adlar) + " |")
+    out.append("| **Biten iş** | " + " | ".join(f"**{say[a]}/{len(r)}**" for a, r in hepsi.items()) + " |")
     out.append("| Toplam süre | " + " | ".join(f"{sum(x['sure'] for x in r):.0f} sn" for r in hepsi.values()) + " |")
     out.append("| Token (girdi / çıktı) | " + " | ".join(f"{sum(x['girdi'] for x in r)} / {sum(x['cikti'] for x in r)}" for r in hepsi.values()) + " |")
     m = {a: [x["maliyet"] for x in r if x["maliyet"] is not None] for a, r in hepsi.items()}
@@ -362,6 +368,14 @@ def sahte():
             g.hazirla(d)
         assert g.denetle(g.coz(iyi), iyi), f"{g.ad}: doğru sonuç reddedildi"
         assert not g.denetle("Tamamladım.", bos), f"{g.ad}: yapılmamış iş kabul edildi"
+    sade = {k.translate(HARF).title(): v for k, v in _vardiya_coz().items()}
+    d = IS / "bicim"
+    d.mkdir()
+    for ad, icerik in (("plan.json", _js(sade)), ("karar.json", _js({**KARAR, "kisi": 18.0})), ("fark.json", _js({k: v[::-1] for k, v in FARK.items()})),
+                       ("saat.txt", _ortak_saat() + "\n"), ("uc.txt", _artis() + "\n"), ("tutar.txt", f"{_fiyat():.2f}\n")):
+        (d / ad).write_text(icerik, encoding="utf-8")
+        g = next(g for g in GOREVLER if ad in g.istek)
+        assert g.denetle("Bitti", d), f"{g.ad}: başka biçimde yazılmış doğru sonuç reddedildi"
     from sahte_saglayici import Sahte, metin
     srv = Sahte(metin("Yapamadım.", kullanim={"prompt_tokens": 10, "completion_tokens": 2, "cost": .0001}))
     s = saglayici.Secim("ozel", "sahte", srv.adres, yedek=False)
@@ -377,6 +391,8 @@ def main():
     p.add_argument("--sahte", action="store_true")
     p.add_argument("--gorev", default="")
     p.add_argument("--yaz", type=Path)
+    p.add_argument("--tur", type=int, default=3)
+    p.add_argument("--kanit", type=Path, help="başarısız işlerin kopyalanacağı klasör")
     a = p.parse_args()
     try:
         if a.sahte:
@@ -384,7 +400,7 @@ def main():
         if not a.modeller:
             p.error("en az bir model ver: yerel ya da openrouter:deepseek/deepseek-v4.1-flash-1214")
         gorevler = [GOREVLER[int(i) - 1] for i in a.gorev.split(",")] if a.gorev else GOREVLER
-        t = tablo(gorevler, {m: kos(sec(m), gorevler, m) for m in a.modeller})
+        t = tablo(gorevler, {m: kos(sec(m), gorevler, m, a.tur, a.kanit) for m in a.modeller})
         print("\n" + t)
         if a.yaz:
             a.yaz.write_text(t + "\n", encoding="utf-8")
