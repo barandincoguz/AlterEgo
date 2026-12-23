@@ -252,6 +252,9 @@ public enum StdioDecoder {
                 )
             ))
 
+        case "model_baslat":
+            return .event(.modelBaslat(istek: istek))
+
         case "ses_metin":
             return .event(.sesMetin(istek: istek, metin: (object["metin"] as? String) ?? ""))
 

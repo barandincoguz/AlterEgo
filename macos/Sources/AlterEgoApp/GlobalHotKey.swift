@@ -10,11 +10,27 @@ final class GlobalHotKey {
     var onPress: (() -> Void)?
     var onRelease: (() -> Void)?
 
-    private var hotKeyRef: EventHotKeyRef?
-    private var handlerRef: EventHandlerRef?
+    nonisolated(unsafe) private var hotKeyRef: EventHotKeyRef?
+    nonisolated(unsafe) private var handlerRef: EventHandlerRef?
+
+    deinit {
+        unregister()
+    }
+
+    nonisolated func unregister() {
+        if let hotKeyRef {
+            UnregisterEventHotKey(hotKeyRef)
+            self.hotKeyRef = nil
+        }
+        if let handlerRef {
+            RemoveEventHandler(handlerRef)
+            self.handlerRef = nil
+        }
+    }
 
     /// Kaydı dener; başka bir uygulama kısayolu almışsa false döner.
     func register(keyCode: UInt32 = UInt32(kVK_Space), modifiers: UInt32 = UInt32(controlKey)) -> Bool {
+        unregister()
         var spec = [
             EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed)),
             EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyReleased)),
@@ -45,6 +61,7 @@ final class GlobalHotKey {
         let status = RegisterEventHotKey(keyCode, modifiers, id, GetApplicationEventTarget(), 0, &hotKeyRef)
         if status != noErr {
             Self.logger.error("⌃Space kaydedilemedi: \(status)")
+            unregister()
             return false
         }
         return true

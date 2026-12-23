@@ -66,7 +66,8 @@ struct ApprovalCard: View {
                         .accessibilityIdentifier("approval-detail-text")
                 }
                 .onScrollGeometryChange(for: Bool.self) { geo in
-                    geo.contentOffset.y + geo.containerSize.height >= geo.contentSize.height - 2
+                    guard geo.contentSize.height > 0 && geo.containerSize.height > 0 else { return false }
+                    return geo.contentOffset.y + geo.containerSize.height >= geo.contentSize.height - 2
                 } action: { _, atEnd in
                     if atEnd { seenEnd = true }
                 }
