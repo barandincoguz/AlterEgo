@@ -421,7 +421,7 @@ class Ajan:
         bitis = "tamam"
         hassas = gizli_mi(istek) or getattr(self, "ozel_gecmis", False)
         # Hesap işi: Google araçları, Google sayfaları ve (hesap verisi okunmadan önce) ekran. Kabuk ve Kestirme yok.
-        hesap = b.mod != "test" and G.hesap_istegi(istek)
+        hesap = G.hesap_istegi(istek)
         b.ek["hesap"] = hesap
         b.ek["ozel_ekran"] = not hesap and bool(SURUS.search(istek))
         ekran = not hesap and (b.ek["ozel_ekran"] or bool(EKRAN_ISI.search(istek)))
@@ -780,11 +780,11 @@ class Ajan:
             eylemler.append({"ad": ad, "ok": False, "izin": "durduruldu"})
             return {"durum": "durduruldu", "mesaj": "Ekran görevinde uygulama dışı araç kullanılamaz."}, False
         if (b.ek.get("hesap") and not G.hesap_araci(ad, args, b.ek.get("hesap_okundu"))) or (
-                b.mod != "test" and ad in ("terminal", "kestirme_calistir")
+                ad in ("terminal", "kestirme_calistir")
                 and G.hesap_istegi(" ".join(map(str, args.values())))):
             eylemler.append({"ad": ad, "ok": False, "izin": "durduruldu"})
             return {"durum": "durduruldu", "mesaj": "Hesap işlemi için yalnız yetkili Google araçları kullanılabilir."}, False
-        if google and b.mod != "test":
+        if google:
             b.ek["hesap"] = b.ek["hesap_okundu"] = True
         if arac is None and not google:
             benzer = [k for k in A.KAYIT if k.startswith(ad[:5])][:5]
