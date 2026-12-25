@@ -2,7 +2,7 @@
 import json, fnmatch, hashlib, os, re, shutil, subprocess, time
 from pathlib import Path
 from . import arac, GRUPLAR, KAYIT
-from .. import ayar, defter, terminal as T
+from .. import acma, ayar, defter, terminal as T
 from ..baglam import AracHatasi
 
 METIN_UZANTI = {".txt", ".md", ".py", ".js", ".ts", ".tsx", ".jsx", ".json", ".yaml", ".yml", ".toml", ".csv", ".tsv",
@@ -68,7 +68,7 @@ def _yer_denetimi(b, p, eylem, fn):
         raise AracHatasi("Ajanın kendi kodu, ayarları, defteri ve yedekleri araçlarla değiştirilemez.")
     if _altinda(p, ayar.kalicilik()):
         r = b.izin.kritik("kalici", f"{eylem}: {p}", "Bu dosya oturum açılışında ya da her komut/git işleminde çalışan bir "
-                          "ayar. Değişiklik kalıcı davranış değişikliği demek.", {"yol": str(p), "eylem": eylem}, fn)
+                          "ayar ya da kurulu bir uygulama. Değişiklik kalıcı davranış değişikliği demek.", {"yol": str(p), "eylem": eylem}, fn)
         return r.get("sonuc") or r
     return fn()
 
@@ -450,11 +450,22 @@ def uygulama_ac(b, hedef, tarayici=None):
     if gizli_mi(h):
         raise AracHatasi("Adres parola/anahtar benzeri bir değer içeriyor; açılmadı.")
     sema = re.match(r"^([A-Za-z][A-Za-z0-9+.-]*):", h)
-    if sema and sema.group(1).lower() not in ("http", "https", "mailto", "file") or \
-            re.search(r"(?i)\.(command|tool|sh|zsh|workflow|terminal|scpt|applescript|pkg|mpkg|action)$", h) or \
-            (h.lower().endswith(".app") and h.startswith(("/", "~", ".")) and not h.startswith(("/Applications", "/System/Applications"))):
-        r = b.izin.kritik("ac", f"Açılsın mı? {h[:200]}", "Bu bir uygulamada eylem tetikleyen adres, betik ya da kurulum "
-                          "paketi; sandbox dışında çalışır.", {"hedef": h}, lambda: _ac(b, h, tarayici))
+    neden = None
+    if sema and sema.group(1).lower() == "file":
+        h, sema = acma.dosya_adresi(h), None
+    if sema:
+        if sema.group(1).lower() not in ("http", "https", "mailto"):
+            neden = "Bu adres bir uygulamada eylem tetikler"
+    elif h.startswith(("/", "~", ".")) or "/" in h and not h.lower().startswith("www."):
+        p = yol(b, h, var=True).resolve()
+        h, neden = str(p), acma.yol_riski(p)
+    elif not h.lower().startswith("www."):
+        neden = acma.uygulama_riski(h)
+    if tarayici:
+        neden = neden or acma.uygulama_riski(tarayici)
+    if neden:
+        r = b.izin.kritik("ac", f"Açılsın mı? {h[:200]}", f"{neden}. Korumalı alanın dışında çalışır.\n\n{h}" +
+                          (f"\nAçan uygulama: {tarayici}" if tarayici else ""), {"hedef": h}, lambda: _ac(b, h, tarayici))
         return r.get("sonuc") or r
     return _ac(b, h, tarayici)
 

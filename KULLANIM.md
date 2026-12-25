@@ -194,12 +194,14 @@ Zamanlı görevlerde Google yazması ve masaüstü denetimi kapalıdır.
 
 Merkezi onay isteyen işlemler
 - kullanıcı dosyalarını Çöp’e taşıma, `git push` ve geçmişi silen Git işlemleri
-- ağ üzerinden veri gönderen komutlar, sistem ayarı/disk/süreç komutları, Kestirme çalıştırma, betik/paket açma;
+- ağ üzerinden veri gönderen komutlar, sistem ayarı/disk/süreç komutları, Kestirme çalıştırma;
+- program çalıştırabilen her şeyi açma: betik, kurulum paketi, uzantısız çalıştırılabilir dosya, Uygulamalar klasörü dışındaki uygulama,
+  tanınmayan dosya türü. Belge, görsel, ses, video, klasör ve kurulu uygulama sorulmadan açılır. Terminaldeki `open` hep sorulur;
 - `brew install/upgrade/…`, docker/tmux/screen gibi komutu korumalı alanın dışında çalıştıran araçlar, Terminal'de
   betik açma;
 - ekranda Gönder/Sil/Öde/Giriş benzeri düğmeler; terminalden ya da Python'dan arayüz otomasyonu (onay kapısını
   atlayabileceği için);
-- kabuk/git ayar dosyalarına ve oturum açılışı (LaunchAgents) klasörüne yazma;
+- kabuk/git ayar dosyalarına, oturum açılışı (LaunchAgents) ve Uygulamalar klasörlerine yazma;
 - dışarıdan okunan bir içerikten (web, e-posta, dosya) sonra, sen "hatırla" demeden kalıcı hafızaya yazma;
 - terminalin `onayli` çalıştırması (aşağıya bak).
 
@@ -220,6 +222,7 @@ Terminal çekirdek (sandbox) kuralları, komut nasıl yazılırsa yazılsın (`b
   Senin mevcut depolarında `git status/log/diff` serbest; depoyu değiştiren git komutları (commit, merge, checkout,
   pull…) sorulur. Kod işleri ayrı `ajan/` worktree'sinde serbest yapılır.
 - Bunlar bir işi engellerse ajan komutu `onayli=true` ile senin onayına sunar; onaylarsan ağ ve mevcut dosyalara yazma yetkileri genişler.
+- Onaysız komut, bir alt süreç üzerinden bile dosya, adres ya da uygulama açamaz: açılan şey korumalı alanın dışında çalışırdı.
 - Her durumda: `~/.ssh`, Anahtar Zinciri, tarayıcı çerez/parola veritabanları, parola yöneticileri, kabuk geçmişi
   okunamaz; ajanın kendi kodu, ayarı, defteri ve yedekleri değiştirilemez; Belgeler/Masaüstü/İndirilenler/iCloud'da
   silme yalnız Çöp'e taşıyarak yapılır. Anahtar/token/parola içeren ortam değişkenleri komutlara aktarılmaz.

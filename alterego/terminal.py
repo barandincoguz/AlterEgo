@@ -532,20 +532,8 @@ def _tek(argv, dizin, boruya_giriyor, _derinlik=0):
             return "sor", "sistem/uygulama tercihi değişikliği"
     if ad == "shortcuts" and args and args[0] in ("run", "sign"):
         return "sor", "Kestirme çalıştırma (her şeyi yapabilir: mesaj, e-posta, dosya…)"
-    if ad == "open":
-        for j, a in enumerate(args[:-1]):
-            if a in ("-a", "-b") and TERMINAL_UYG.search(args[j + 1]):
-                return "sor", f"{args[j + 1]} ile açılıyor (komut korumalı alan dışında çalışabilir)"
-        for a in args:
-            if a.startswith("-"):
-                continue
-            sema = re.match(r"^([A-Za-z][A-Za-z0-9+.-]*):", a)
-            if sema and sema.group(1).lower() not in ("http", "https", "mailto", "file"):
-                return "sor", f"URL şeması bir uygulamada eylem tetikleyebilir: {sema.group(1)}:"
-            if re.search(r"(?i)\.(command|tool|sh|zsh|workflow|terminal|scpt|applescript|pkg|mpkg|action)$", a):
-                return "sor", "betik/kurulum paketi açılıyor (korumasız çalışır)"
-            if a.lower().endswith(".app") and not a.startswith(("/Applications", "/System/Applications")):
-                return "sor", "Uygulamalar klasörü dışındaki bir uygulama çalıştırılıyor"
+    if ad == "open":  # çekirdek de onaysız `open`ı durdurur (profil: lsopen)
+        return "sor", "open, hedefi korumalı alanın dışında açar (dosya, adres ve uygulama için uygulama_ac aracı var)"
     if ad in AG_GONDER or ad == "rclone":
         if ad in ("rsync", "rclone") and not any(":" in a for a in args if not a.startswith("-")):
             if ad == "rsync" and any(a.startswith("--delete") or a.startswith("--remove-source") for a in args):
@@ -920,6 +908,7 @@ def profil(dizin, onayli=False, ag=False, yeni=()):
         S.append('(deny file-write* (regex #"/\\.git/hooks/") (regex #"/\\.husky/"))')
         S.append('(allow file-write* (regex #"/\\.git/hooks/[^/]+\\.sample$"))')
         S.append("(deny file-write* " + " ".join(f"(subpath {_q(p)})" for p in ayar.kalicilik()) + ")")
+        S.append("(deny lsopen)")  # açılan dosya ya da uygulama bu profilin dışında çalışır; alt süreçteki `open` da buraya takılır
         S.append('(deny network-outbound (remote unix-socket (path-regex #"/tmux-[0-9]+/")) '
                  '(remote unix-socket (path-regex #"(docker|orbstack|podman|colima|lima)[^/]*\\.sock$")) '
                  '(remote unix-socket (path-regex #"/\\.orbstack/")))')
@@ -1127,6 +1116,8 @@ def calistir(komut, dizin, zaman_asimi=120, iptal=None, onayli=False):
                         "`git clone`, `curl/wget` GET. Kurulumu tek başına ayrı bir terminal çağrısıyla yap, testi/betiği "
                         "sonra ayrı çağrıyla çalıştır (python, npm install, git pull ağa çıkamaz). Web için web_oku. "
                         "Gerçekten gerekiyorsa onayli=true ile çağır (kullanıcıya sorulur).")
+    if not onayli and "LSOpen" in metin and "error -54" in metin:
+        sonuc["not"] = "Onaysız komut dosya, adres ya da uygulama açamaz. Açmak için uygulama_ac aracını kullan."
     return sonuc
 
 
