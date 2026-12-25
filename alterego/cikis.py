@@ -3,8 +3,11 @@
 Ajan dışarıdan bir metin okuduktan sonra (sayfa, dosya, komut çıktısı, ekran…) o metindeki gizli bir talimat, ajanı bildiklerini bir
 adresin içine yazmaya itebilir. O andan sonra ajanın KENDİ kurduğu adres sorulur. Kullanıcının yazdığı, arama sonucunda ya da okunan
 sayfada aynen geçen adres ve isteği üçüncü kişinin göremeyeceği bilinen siteler serbesttir.
-Bilinen sınır: ajan bir sayfadaki hazır adreslerden birini seçerek çok az bilgi sızdırabilir."""
-import re
+Sohbette posta ya da takvim okunduysa kapı sonraki isteklerde de baştan açıktır: okunanın özeti konuşmada durur. O zaman o özetten gelen
+sözcükleri taşıyan aramalar ve ekranda yazılacak kurulmuş adresler de sorulur.
+Bilinen sınır: ajan bir sayfadaki hazır adreslerden birini seçerek çok az bilgi sızdırabilir. Sözcük karşılaştırması başka sözcüklerle anlatılan
+ya da kodlanan bilgiyi ve ekranda bir forma yazılan metni görmez."""
+import re, unicodedata
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 from . import acma, defter, terminal as T
@@ -15,9 +18,13 @@ ICERIKSIZ = {"araclari_yukle", "hafiza_ara", "hafiza_kaydet", "hafiza_unut", "za
              "uygulama_ac", "dosya_yaz", "dosya_duzenle", "dosya_tasi", "dosya_sil", "belge_olustur", "hatirlatici_ekle", "bildirim_gonder"}
 # Sonucundaki adresleri dışarısı yazar. Dosya ve komut çıktısı burada yok: ajan oraya kendi adresini yazıp "gördüm" diyebilir.
 ADRES_VEREN = {"web_ara", "web_oku", "youtube_ara", "youtube_transkript", "akademik_ara"}
+ARAMA = {"web_ara": "sorgular", "youtube_ara": "sorgu", "akademik_ara": "sorgu"}
 UZUNLUK = 1000  # onay penceresinde tamamı görünsün
+NOKTALAMA = ".,;:!?)]}*_|\\"  # cümlenin noktalaması adrese yapışmış olabilir
 _ADRES = re.compile(r"(?i)\b(?:https?://|www\.)[^\s<>\"'`]+")
 _ALAN = re.compile(r"(?i)(?<![\w@.-])((?:[a-z0-9-]+\.)+[a-z]{2,})(?![\w-])")
+_YALIN = re.compile(r"(?i)(?<![\w@./:-])(?:[a-z0-9-]+\.)+[a-z]{2,}/[^\s<>\"'`]+")  # https:// olmadan yazılmış adres
+_SOZ = re.compile(r"\d[\d.,]*\d|\w{4,}")
 _YOUTUBE = {"", "results", "watch", "shorts", "playlist", "channel", "c", "user", "feed", "live"}
 
 
@@ -37,7 +44,7 @@ def _metindeki(metin):
     for m in _ADRES.finditer(metin):
         a = m.group()
         out.add(_sade(a))
-        while a and a[-1] in ".,;:!?)]}*_|\\":  # cümlenin noktalaması adrese yapışmış olabilir
+        while a and a[-1] in NOKTALAMA:
             a = a[:-1]
             out.add(_sade(a))
     return out
@@ -54,9 +61,27 @@ def _metinler(v):
             yield from _metinler(x)
 
 
-def basla(ek, *kullanici):
-    """Görev başında: kullanıcının yazdığı adresler ve adını andığı sitelerin ana sayfası serbesttir."""
+def _kucuk(metin):
+    return unicodedata.normalize("NFC", str(metin)).replace("İ", "i").lower().replace("ı", "i")
+
+
+def _sozler(metin):
+    """Karşılaştırılacak sözcükler ve sayılar. Kısa sözcük, kısa sayı ve yıl girmez; 14.500 ile 14500 aynıdır."""
+    return {s for x in _SOZ.findall(_kucuk(metin)) if not re.fullmatch(r"\d\d?|(?:19|20)\d\d", s := re.sub(r"[.,]", "", x))}
+
+
+def _ayni_soz(s, kume):
+    """Türkçe ek alır: "Yılmaz" ile "Yılmazlar" birdir. Sayı birebir karşılaştırılır."""
+    return s in kume or not s.isdigit() and any(not k.isdigit() and (s.startswith(k) or k.startswith(s)) for k in kume)
+
+
+def basla(ek, *kullanici, hesap=()):
+    """Görev başında: kullanıcının yazdığı adresler ve adını andığı sitelerin ana sayfası serbesttir.
+    hesap: sohbette posta ya da takvim okunduysa asistanın önceki yanıtları."""
     metin = "\n".join(kullanici)
+    if hesap:
+        ek["dis_okundu"], ek["kullanici_metni"], ek["serbest_sozler"] = True, _kucuk(metin), _sozler(metin)
+        ek["hesap_sozleri"] = _sozler(re.sub(r"\n\[kullanılan araçlar: [^\]]*\]", "", "\n".join(hesap)))
     ek["adres_gorulen"] = _metindeki(metin) | {f"{s}://{w}{h.lower()}/" for h in _ALAN.findall(metin) for s in ("https", "http") for w in ("", "www.")}
     ek["adres_acik"], ek["adres_kapali"] = set(), set()
 
@@ -87,7 +112,35 @@ def _taninan(adres):
     return h in ("github.com", "youtu.be") or h.endswith(".wikipedia.org") or G._hesap_sayfasi(u)
 
 
+def _hesaptan(b, metin):
+    """Metindeki, hesaptan okunup konuşmaya giren ve kullanıcının kendisinin yazmadığı sözcükler."""
+    if "hesap_sozleri" not in b.ek:
+        return set()
+    return {s for s in _sozler(unquote(metin).replace("+", " "))
+            if _ayni_soz(s, b.ek["hesap_sozleri"]) and not _ayni_soz(s, b.ek["serbest_sozler"])}
+
+
+def _arama_engeli(b, ad, args):
+    metin = "\n".join(_metinler(args.get(ARAMA.get(ad))))
+    if not (sozler := _hesaptan(b, metin)):
+        return None
+    gorunen = list(dict.fromkeys(x for x in _SOZ.findall(metin) if _sozler(x) & sozler))
+    if len(metin) <= UZUNLUK and not sozler & b.ek["adres_kapali"] and b.izin.sor(
+            "arama", "Bu arama gönderilsin mi?", f"{metin}\n\nBu sohbette posta ya da takvim okundu; şu sözcükler oradan gelmiş olabilir: "
+            f"{', '.join(gorunen[:8])}. Onaylarsan bu sözcükler bu görevde yeniden sorulmaz."):
+        b.ek["serbest_sozler"] |= sozler
+        return None
+    b.ek["adres_kapali"] |= sozler  # aynı görevde yeniden sorulmaz
+    return ("Bu arama gönderilmedi: posta ya da takvimden gelen bilgi taşıyor ve kullanıcı onaylamadı. O bilgi olmadan ara ya da eldekiyle "
+            "sürdür ve neyin yapılamadığını söyle.")
+
+
 def _hedefler(b, ad, args):
+    if ad == "bilgisayar" and "hesap_sozleri" in b.ek and args.get("sadece_oku") is not True:
+        metin = str(args.get("gorev", ""))
+        yalin = [a.rstrip(NOKTALAMA) for a in _YALIN.findall(metin)]
+        return [a.rstrip(NOKTALAMA) for a in _ADRES.findall(metin)] + [
+            "https://" + a for a in yalin if _kucuk(a) not in b.ek["kullanici_metni"]]
     if ad in ("web_oku", "youtube_transkript"):
         return [str(args.get("url", ""))]
     if ad == "terminal":
@@ -107,9 +160,11 @@ def engel(b, ad, args):
     """Bu çağrı ajanın kurduğu bir adrese istek gönderecekse kullanıcıya sorar. Gönderilemiyorsa modele söylenecek neden, yoksa None."""
     if not b.ek.get("dis_okundu"):
         return None
+    if neden := _arama_engeli(b, ad, args):
+        return neden
     for h in _hedefler(b, ad, args):
         adres = _sade(h)
-        if adres in b.ek.get("adres_gorulen", ()) or _taninan(adres):
+        if adres in b.ek.get("adres_gorulen", ()) or _taninan(adres) and (G._hesap_sayfasi(urlsplit(adres)) or not _hesaptan(b, adres)):
             continue
         try:
             site = (urlsplit(adres).hostname if "://" in adres.split(" ")[0] else None) or h

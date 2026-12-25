@@ -197,6 +197,8 @@ Merkezi onay isteyen işlemler
 - dışarıdan bir metin (web, dosya, komut çıktısı, ekran) okunduktan sonra ajanın **kendi kurduğu** bir adrese istek: okunan metindeki gizli
   bir talimat, bildiklerini adresin içinde dışarı yollatabilir. Senin yazdığın, arama sonucunda ya da okunan sayfada aynen geçen adres ile
   Google araması, YouTube, Wikipedia, GitHub gibi bilinen siteler sorulmaz. Aynı site bir görevde bir kez sorulur;
+- sohbette Gmail ya da Takvim okunduktan **sonraki** isteklerde de aynı kural sürer. Ayrıca okunandan gelen bir adı ya da sayıyı taşıyan arama
+  sorulur; senin yazdığın sözcükler sorulmaz. Yeni sohbet açınca sıfırlanır;
 - planlı görev kurma: görev metninin tamamı gösterilir (en çok 1000 karakter); planlı görev yeni planlı görev kuramaz;
 - ağ üzerinden veri gönderen komutlar, sistem ayarı/disk/süreç komutları, Kestirme çalıştırma;
 - program çalıştırabilen her şeyi açma: betik, kurulum paketi, uzantısız çalıştırılabilir dosya, Uygulamalar klasörü dışındaki uygulama,

@@ -318,6 +318,7 @@ class Ajan:
         self.dizin = dizin or ayar.CALISMA
         self.ek = ek or {}
         self.gecmis = []
+        self.hesap_sohbeti = False  # bu sohbette posta ya da takvim okundu: sonraki isteklerde dışarı çıkan adım sorulur (cikis.py)
         self.oturum_gruplar = set()
         self.gorevler = []  # bu sohbetin görev kimlikleri: "geri al" yalnız bunların dosyalarına bakar
         self.yarim = None  # son görev bitmediyse isteği, durma nedeni ve yapılanlar; yalnız bellekte
@@ -402,7 +403,9 @@ class Ajan:
             istek = yarim["istek"] if len(soz.split()) < 3 else yarim["istek"] + "\n" + soz
         self._ekran_izi, self._suren, self._gorulen, self._degisim = [], None, set(), 0
         ek = dict(self.ek, istek=istek, harici_okundu=False, gorev=self._kimlik, onceki_gorevler=tuple(self.gorevler))
-        cikis.basla(ek, istek, soz, *(m["content"] for m in self.gecmis if m["role"] == "user"))
+        self.hesap_sohbeti = self.hesap_sohbeti and bool(self.gecmis)  # yeni sohbet
+        cikis.basla(ek, istek, soz, *(m["content"] for m in self.gecmis if m["role"] == "user"),
+                    hesap=[m["content"] for m in self.gecmis if m["role"] == "assistant"] if self.hesap_sohbeti else ())
         self.gorevler = [*self.gorevler, self._kimlik][-20:]
         beklenen0 = getattr(self.izin, "bekleme", 0.0)
         gecen = lambda: time.time() - t0 - (getattr(self.izin, "bekleme", 0.0) - beklenen0)  # noqa: E731
@@ -653,6 +656,7 @@ class Ajan:
                ("\n[sonuçlar: " + " | ".join(sonuclar) + "]" if sonuclar else "")
         hassas = hassas or sirli or gizli_mi(yanit + not_) or any(ad.startswith("g_") or ad in ("bilgisayar", "ekran_oku") for ad in araclar)
         self.ozel = self.ozel_gecmis = hassas
+        self.hesap_sohbeti = self.hesap_sohbeti or bool(b.ek.get("hesap_okundu"))
         if not (gizli_mi(istek) or gizli_mi(yanit + not_)):
             # Yer tutucu tablosu görevle biter: gerçek değer geçmişe yazılırsa sonraki görevde sağlayıcıya açık gider.
             self.gecmis += [{"role": "user", "content": sakla(soz)}, {"role": "assistant", "content": sakla((yanit or "") + not_)}]
@@ -824,7 +828,7 @@ class Ajan:
             if not yazar and kayit["sayi"] >= 2:
                 return {"not": "Aynı çağrı üçüncü kez; sonuç değişmez. Farklı bir şey dene.", "onceki_sonuc": kayit["ozet"]}, False
         if neden := cikis.engel(b, ad, args):
-            eylemler.append({"ad": ad, "ok": False, "yazar": False, "izin": "reddedildi", "hata": "adres onaylanmadı"})  # hiç çalışmadı
+            eylemler.append({"ad": ad, "ok": False, "yazar": False, "izin": "reddedildi", "hata": "dışarı gönderim onaylanmadı"})  # hiç çalışmadı
             return {"hata": neden}, False
         self.ui.arac(ad, args)
         self._suren = ad if yazar else None
