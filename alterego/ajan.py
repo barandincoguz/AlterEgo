@@ -2,7 +2,7 @@
 hata durumunda yeniden planlama. Tek döngü, tek model; çoklu ajan yok."""
 import datetime as dt, json, re, threading, time, unicodedata
 from pathlib import Path
-from . import araclar as A, ayar, defter, izleme
+from . import araclar as A, ayar, cikis, defter, izleme
 from .araclar import google as G
 from .araclar.bilgisayar import OLUMSUZ
 from .baglam import AracHatasi, Baglam
@@ -372,6 +372,7 @@ class Ajan:
             istek = yarim["istek"] if len(soz.split()) < 3 else yarim["istek"] + "\n" + soz
         self._ekran_izi, self._suren, self._gorulen, self._degisim = [], None, set(), 0
         ek = dict(self.ek, istek=istek, harici_okundu=False, gorev=self._kimlik, onceki_gorevler=tuple(self.gorevler))
+        cikis.basla(ek, istek, soz, *(m["content"] for m in self.gecmis if m["role"] == "user"))
         self.gorevler = [*self.gorevler, self._kimlik][-20:]
         beklenen0 = getattr(self.izin, "bekleme", 0.0)
         gecen = lambda: time.time() - t0 - (getattr(self.izin, "bekleme", 0.0) - beklenen0)  # noqa: E731
@@ -791,6 +792,9 @@ class Ajan:
                 return {"hata": "Başarısız komut değişiklik olmadan tekrarlanmadı."}, False
             if not yazar and kayit["sayi"] >= 2:
                 return {"not": "Aynı çağrı üçüncü kez; sonuç değişmez. Farklı bir şey dene.", "onceki_sonuc": kayit["ozet"]}, False
+        if neden := cikis.engel(b, ad, args):
+            eylemler.append({"ad": ad, "ok": False, "yazar": False, "izin": "reddedildi", "hata": "adres onaylanmadı"})  # hiç çalışmadı
+            return {"hata": neden}, False
         self.ui.arac(ad, args)
         self._suren = ad if yazar else None
         t = time.time()
@@ -820,6 +824,7 @@ class Ajan:
                       and sonuc.get("ekran_sonucu", "done") == "done")
             if ad not in ("araclari_yukle", "hafiza_kaydet", "hafiza_unut", "zamanli_listele", "google_durum"):
                 b.ek["harici_okundu"] = True  # bu görevde dışarıdan metin (web, e-posta, dosya, ekran) girdi
+            cikis.gordu(b.ek, ad, sonuc)
         except Iptal:
             raise
         except AracHatasi as e:

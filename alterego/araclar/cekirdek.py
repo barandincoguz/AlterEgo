@@ -1,6 +1,7 @@
 """Çekirdek araçlar: dosyalar, terminal, uygulama/URL açma, hafıza, araç yükleme."""
 import json, fnmatch, hashlib, os, re, shutil, subprocess, time
 from pathlib import Path
+from urllib.parse import unquote
 from . import arac, GRUPLAR, KAYIT
 from .. import acma, ayar, defter, terminal as T
 from ..baglam import AracHatasi
@@ -343,7 +344,7 @@ def dosya_sil(b, yol):
 @arac("cekirdek", "zsh komutu çalıştırır (çalışma dizini varsayılan ana klasör). Okuma, arama, derleme, indirme/kurulum, "
       "yeni dosya oluşturma serbest. Onaysız komutlar çekirdekte sınırlıdır: kullanıcı klasörlerindeki MEVCUT dosyalar "
       "değiştirilemez/silinemez (bunun için dosya_duzenle/dosya_yaz/dosya_tasi/dosya_sil, kod için kod_calisma_alani), "
-      "ağ yalnız git/curl GET/pip/npm install/brew gibi araçlara tek başına açık. Silme, push, veri gönderme, sistem "
+      "ağ yalnız git/curl GET/pip/npm install/brew gibi araçlara tek başına açık (pip'e --only-binary=:all: ekle). Silme, push, veri gönderme, sistem "
       "değişikliği onaya tabidir; sudo yok. Çekirdek bir işi engellediyse ve iş gerçekten bu komutla yapılmalıysa "
       "onayli=true ver (kullanıcı komutu görüp onaylar).",
       yazar=True, komut=("string", "komut"), dizin=("string", "çalışma dizini", False),
@@ -361,6 +362,10 @@ def terminal(b, komut, dizin=None, zaman_asimi=120, onayli=False):
             d, yonlendi = Path(wt) / ic, wt
         break
     karar, neden = T.degerlendir(komut, str(d))
+    if karar == "serbest" and T.ag_hedefleri(komut):
+        from ..hafiza import gizli_mi
+        if gizli_mi(unquote(komut)):
+            karar, neden = "sor", "komut parola/anahtar benzeri bir değeri ağ üzerinden gönderiyor"
     b.iz("terminal_karar", karar=karar, onayli=bool(onayli))
     zaman_asimi = max(5, min(int(zaman_asimi or 120), 1800))
     if karar == "red":

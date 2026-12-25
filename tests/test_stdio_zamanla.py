@@ -155,7 +155,9 @@ def test_z2_bootstrap_hatasinda_dosyalar_temizlenir(monkeypatch, tmp_path):
     monkeypatch.setattr(zamanla.subprocess, "run", lambda *a, **k: SimpleNamespace(returncode=5, stderr="hata"))
     once = set(zamanla.dizin().glob("*.json"))
     with pytest.raises(AracHatasi, match="launchd"):
-        zamanla.gorev_zamanla(_bag("etkilesimli"), "Test görev", "09:00")
+        b = _bag("etkilesimli")
+        b.izin = SimpleNamespace(kritik=lambda tur, baslik, ayrinti, veri, fn: {"sonuc": fn()})  # onaylandı
+        zamanla.gorev_zamanla(b, "Test görev", "09:00")
     assert set(zamanla.dizin().glob("*.json")) == once
     assert list(zamanla.LA.glob("*.plist")) == []
 

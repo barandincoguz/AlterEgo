@@ -612,6 +612,8 @@ def _tek(argv, dizin, boruya_giriyor, _derinlik=0):
                 return "sor", f"GitHub'da dışa dönük değişiklik: gh {' '.join(alt[:2])}"
     if YUKLE_SIL.match(ad) and args and args[0] in ("uninstall", "remove", "rm", "zap"):
         return "sor", "paket kaldırma"
+    if (pip := _pip(argv)) is not None and _pip_sinifi(pip) == "kaynak":
+        return "sor", "paket kaynaktan kurulabilir, kurulum betiği ağ açıkken çalışır (--only-binary=:all: eklenirse sorulmaz)"
     if ad == "brew" and args and args[0] in ("install", "reinstall", "upgrade", "link", "unlink", "tap", "untap",
                                              "services", "bundle", "postinstall", "pin", "unpin", "cleanup", "autoremove"):
         return "sor", f"Homebrew ile sistem geneli değişiklik: brew {args[0]}"
@@ -700,6 +702,52 @@ def _secenekler_izinli(args, bayrak, degerli, kisa_degerli=""):
     return True
 
 
+PIP_AD = re.compile(r"[A-Za-z0-9][\w.-]*(\[[\w,.-]+\])?([<>=!~]=?=?[\w.*+!,<>=~-]+)?")
+PIP_BAYRAK = {"-q", "--quiet", "-v", "--verbose", "-U", "--upgrade", "--user", "--no-deps", "--pre", "--no-cache-dir", "--prefer-binary",
+              "--break-system-packages", "--force-reinstall", "-I", "--ignore-installed", "--disable-pip-version-check", "--no-input",
+              "--dry-run", "--system", "--no-cache"}
+PIP_DEGERLI = {"-t", "--target", "-d", "--dest", "--timeout", "--retries", "--progress-bar", "--python", "-p"}
+
+
+def _pip(argv):
+    """pip / python -m pip / uv pip çağrısının argümanları (alt komuttan başlayarak); değilse None."""
+    ad, args = os.path.basename(argv[0]), argv[1:]
+    if re.fullmatch(r"pip[0-9.]*", ad):
+        return args
+    if re.fullmatch(r"python[0-9.]*", ad) and args[:2] == ["-m", "pip"] or ad == "uv" and args[:1] == ["pip"]:
+        return args[2:] if ad != "uv" else args[1:]
+    return None
+
+
+def _pip_sinifi(pip):
+    """ag: hazır (wheel) paket, kurulurken kodu çalışmaz · kaynak: kurulum betiği çalışabilir · opak: yerel ya da ağsız iş.
+    --only-binary doğrudan verilen adresi korumaz (ölçüldü); bu yüzden yalnız düz paket adı ve bilinen seçenekler geçer."""
+    if pip[:1] in (["index"], ["search"]):
+        return "ag"
+    # yerel yol / düzenlenebilir kurulum yerel setup.py'yi çalıştırır
+    if pip[:1] not in (["install"], ["download"]) or any(
+            a in ("-e", "--editable", "-r", "--requirement", "-c", "--constraint", "-f", "--find-links", "--no-index")
+            or a.startswith((".", "/", "~", "file:", "-r", "-e", "--requirement=", "--find-links=", "-f")) for a in pip[1:]):
+        return "opak"
+    hazir, j = False, 1
+    while j < len(pip):
+        a, _, deger = pip[j].partition("=") if pip[j].startswith("--") else (pip[j], "", "")
+        if a in PIP_DEGERLI or a == "--only-binary":
+            if not _:
+                j += 1
+                deger = pip[j] if j < len(pip) else ""
+            if a == "--only-binary":
+                if deger != ":all:":
+                    return "kaynak"
+                hazir = True
+        elif a == "--no-build" and not _:
+            hazir = True
+        elif a.startswith("-") and pip[j] not in PIP_BAYRAK or not a.startswith("-") and not PIP_AD.fullmatch(a):
+            return "kaynak"
+        j += 1
+    return "ag" if hazir else "kaynak"
+
+
 def _ag_sinifi(argv):
     """ag: ağa çıkabilir · yerel: ağsız zararsız süzgeç · opak: yerel kod çalıştırabilir ya da dosya içeriğini
     gönderebilir (ağ kapalı kalır)."""
@@ -707,26 +755,17 @@ def _ag_sinifi(argv):
     args = argv[1:]
     if any(a in ("<", "<<", "<<<") for a in argv):
         return "opak"
-    if re.fullmatch(r"python[0-9.]*", ad) or re.fullmatch(r"pip[0-9.]*", ad):
-        pip = args[2:] if args[:2] == ["-m", "pip"] else (args if ad.startswith("pip") else None)
-        if args[:2] in (["-m", "venv"], ["-m", "json.tool"], ["-m", "ensurepip"]):
-            return "yerel"
-        if pip is None:
-            return "opak"
-        # yerel yol / düzenlenebilir kurulum yerel setup.py'yi çalıştırır
-        if any(a in ("-e", "--editable", "-r", "--requirement", "-c", "--constraint", "-f", "--find-links", "--no-index")
-               or a.startswith((".", "/", "~", "file:", "-r", "-e", "--requirement=", "--find-links=", "-f")) for a in pip[1:]):
-            return "opak"
-        return "ag" if pip[:1] in (["install"], ["download"], ["index"], ["search"]) else "opak"
+    if (pip := _pip(argv)) is not None:
+        return "ag" if _pip_sinifi(pip) == "ag" else "opak"
+    if re.fullmatch(r"python[0-9.]*", ad):
+        return "yerel" if args[:2] in (["-m", "venv"], ["-m", "json.tool"], ["-m", "ensurepip"]) else "opak"
     if ad in ("npm", "pnpm", "yarn", "bun"):
         alt = next((a for a in args if not a.startswith("-")), "")
         if alt in ("install", "i", "ci", "add") and "--ignore-scripts" in args:
             return "ag"  # betikler (preinstall…) çalışmaz
         return "ag" if alt in ("view", "info", "show", "search", "outdated", "ping") else "opak"
     if ad == "uv":
-        return "ag" if args[:2] == ["pip", "install"] and not any(
-            a in ("-e", "--editable") or a.startswith((".", "/", "~", "file:")) for a in args[2:]) \
-            or args[:1] in (["venv"],) or args[:2] == ["python", "install"] else "opak"
+        return "ag" if args[:1] == ["venv"] or args[:2] == ["python", "install"] else "opak"
     if ad == "cargo":
         return "ag" if args[:1] in (["fetch"], ["search"]) else "opak"
     if ad == "go":
@@ -800,6 +839,36 @@ def ag_izni(komut):
             return False  # ağ aracı borudan yerel veri alıyor
         gerek |= sinif == "ag"
     return gerek
+
+
+# Adresten başka bir yerde metin taşıyan indirme seçenekleri (başlık, vekil sunucu…) ve ada yazılan veri (DNS)
+BASLIK_TASIYAN = {"curl": r"--(user-agent|header|referer|proxy|range|time-cond)(=|$)|-[A-Za-z#]*[AHexrz]", "wget": r"--(user-agent|header)(=|$)|-[A-Za-z]*U",
+                  "yt-dlp": r"--(add|us|ref|pro?x|geo|xff|extractor|http|so)", "git": r"-b|--branch",
+                  "ffmpeg": r"-(user.agent|refer|cookies|\w*proxy|post_data|method|content_type|rt[ms]p)",
+                  "dig": "", "host": "", "nslookup": "", "ping": "", "traceroute": "", "whois": ""}
+
+
+def ag_hedefleri(komut):
+    """Onaysız komutun ağa çıkan adımlarının gideceği adresler. Adresle sınırlı kalmayan adımın tamamı döner."""
+    out = []
+    for adim in [komut] if ag_izni(komut) else [shlex.join(a) for a in _zincir(komut) or ()]:
+        if not ag_izni(adim):
+            continue
+        for argv in _parcala(_satir_hazirla(adim))[0]:
+            argv = _sadelestir(argv)
+            if not argv or _ag_sinifi(argv) != "ag":
+                continue
+            ad, args = os.path.basename(argv[0]), argv[1:]
+            if ad in BASLIK_TASIYAN and any(re.match(BASLIK_TASIYAN[ad], a) for a in args):
+                out.append(shlex.join(argv))
+                continue
+            for a in args:
+                m = re.search(r"(?i)[a-z][a-z0-9+.-]*://.*", a, re.S)
+                if m:
+                    out.append(m.group())
+                elif ad in ("yt-dlp", "go") and not a.startswith("-") and "." in a and "/" in a:
+                    out.append("https://" + a)  # bu ikisi şemasız adresi de açar
+    return out
 
 
 def _git_kok(p: Path):
@@ -1112,7 +1181,7 @@ def calistir(komut, dizin, zaman_asimi=120, iptal=None, onayli=False):
                         "İndirilenler/iCloud'da silme yalnız dosya_sil (Çöp) ile yapılır.")
     elif not ag and AG_HATASI.search(metin):
         sonuc["not"] = ("Bu komut ağa çıkamadı. Onaysız komutta ağ yalnız komutun TAMAMI indirme adımlarından oluşuyorsa açık: "
-                        "`pip install <paket>`, `.venv/bin/pip install <paket>`, `npm install --ignore-scripts`, https'ten "
+                        "`pip install --only-binary=:all: <paket>`, `npm install --ignore-scripts`, https'ten "
                         "`git clone`, `curl/wget` GET. Kurulumu tek başına ayrı bir terminal çağrısıyla yap, testi/betiği "
                         "sonra ayrı çağrıyla çalıştır (python, npm install, git pull ağa çıkamaz). Web için web_oku. "
                         "Gerçekten gerekiyorsa onayli=true ile çağır (kullanıcıya sorulur).")
