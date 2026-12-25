@@ -151,7 +151,7 @@ def dosya_listele(b, yol, desen="*", derinlik=1):
             tur = "klasör" if p.is_dir() else f"{st.st_size} B"
             satirlar.append(f"{p.relative_to(kok)}{'/' if p.is_dir() else ''}\t{tur}\t{time.strftime('%Y-%m-%d %H:%M', time.localtime(st.st_mtime))}")
             if len(satirlar) >= 300:
-                return {"kok": str(kok), "ogeler": satirlar, "not": "ilk 300 öğe"}
+                return {"kok": str(kok), "not": "ilk 300 öğe; devamı var, desen ya da alt klasörle daralt", "ogeler": satirlar}  # not önce: kesilirse kaybolmasın
     return {"kok": str(kok), "ogeler": satirlar}
 
 

@@ -324,3 +324,121 @@ def test_hazir_paket_onaysiz_kurulur(komut, d):
 @pytest.mark.parametrize("komut", ["pip install -e .", "pip install -r gereksinim.txt", "pip install --no-index ./p.whl", "pip list", "uv pip install -e ."])
 def test_yerel_kurulum_agsiz_serbest_kalir(komut, d):
     assert T.degerlendir(komut, str(d))[0] == "serbest" and T.ag_izni(komut) is False
+
+
+# ---------- 5. binlik nokta ----------
+def _sutun(d, icerik, j=1):
+    from openpyxl import load_workbook
+    p = d / f"{time.time_ns()}.xlsx"
+    r = A.KAYIT["belge_olustur"].fn(bag(), str(p), icerik)
+    return r, [s[j].value for s in load_workbook(p).worksheets[0].iter_rows()]
+
+
+@pytest.mark.parametrize("icerik", ["| Ürün | Fiyat |\n|---|---|\n| Dolap | 12.500 |\n| Masa | 950 |\n| Ev | 1.250.000 |",
+                                    "Ürün;Fiyat\nDolap;12.500\nMasa;950\nEv;1.250.000\n",
+                                    json.dumps([{"Ürün": "Dolap", "Fiyat": "12.500"}, {"Ürün": "Masa", "Fiyat": "950"}, {"Ürün": "Ev", "Fiyat": "1.250.000"}])])
+def test_binlik_noktali_tutar_bin_kat_kuculmez(d, icerik):
+    r, s = _sutun(d, icerik)
+    assert s == ["Fiyat", "12.500", "950", "1.250.000"]  # sütunun tamamı metin: yarısı sayı olsa toplam sessizce yanlış çıkardı
+    assert "Fiyat" in r["not"] and "12500" in r["not"]  # model doğrusunu bilir, düzeltebilsin
+
+
+def test_ondalik_oldugu_belli_sutun_sayi_kalir(d):
+    r, s = _sutun(d, "Ölçüm,Değer\npi,3.142\nyarım,0.5\neksi,-2.250\n")
+    assert s == ["Değer", 3.142, 0.5, -2.25] and "not" not in r
+    r, s = _sutun(d, "Ölçüm,Değer\na,0.125\nb,0.250\n")
+    assert s == ["Değer", 0.125, 0.25] and "not" not in r
+
+
+def test_hem_binlik_hem_ondalik_gorunen_sutun_metin_kalir(d):
+    r, s = _sutun(d, "Ad,Tutar\na,12.50\nb,1.250.000\nc,3.500\n")
+    assert s == ["Tutar", "12.50", "1.250.000", "3.500"] and "Tutar" in r["not"]
+
+
+# ---------- 6. işaretsiz kesme ----------
+def test_modele_kesilerek_giden_sonuc_kesildigini_basta_soyler(monkeypatch):
+    from alterego.izin import harici
+    monkeypatch.setattr(A.KAYIT["ekran_oku"], "fn", lambda b, **k: {"metin": harici("x", "satır \"a\"\n" * 3000), "son": "SON-ALAN"})
+    a = ajan(("ekran_oku", {}), "Bitti.")
+    a.calistir("ne yazıyor")
+    m = a.llm.gorulen[1][-1]["content"]
+    assert len(m) <= 14000 and "SON-ALAN" not in m
+    assert m.startswith("[KESİLDİ") and str(len(json.dumps({"metin": harici("x", "satır \"a\"\n" * 3000), "son": "SON-ALAN"}, ensure_ascii=False))) in m[:300]
+    assert m.count("<harici_icerik ") == m.count("</harici_icerik>") == 1  # dış metin sarmalayıcısı açık kalmaz
+
+
+def test_sigan_sonuc_aynen_gider(monkeypatch):
+    monkeypatch.setattr(A.KAYIT["ekran_oku"], "fn", lambda b, **k: {"metin": "kısa"})
+    a = ajan(("ekran_oku", {}), "Bitti.")
+    a.calistir("ne yazıyor")
+    assert json.loads(a.llm.gorulen[1][-1]["content"]) == {"metin": "kısa"}
+
+
+def test_uzun_klasor_listesinde_sinir_bilgisi_modele_ulasir(d):
+    for i in range(320):
+        (d / f"uzunca-bir-dosya-adi-{i:04}.txt").write_text("x")
+    a = ajan(("dosya_listele", {"yol": str(d)}), "Bitti.")
+    a.calistir("listele")
+    m = a.llm.gorulen[1][-1]["content"]
+    assert "ilk 300 öğe" in m and "KESİLDİ" in m
+
+
+def test_uzun_sayfada_devam_bilgisi_modele_ulasir(monkeypatch):
+    import httpx
+    from alterego.araclar import web
+    monkeypatch.setattr(web, "_adres_denetle", lambda url, test=False: None)
+    monkeypatch.setattr(web, "_cikar", lambda html, url: ('"alıntı"\n' * 3000, None))
+    gercek = httpx.Client
+    monkeypatch.setattr(httpx, "Client", lambda **k: gercek(transport=httpx.MockTransport(
+        lambda r: httpx.Response(200, text="<html>x</html>", headers={"content-type": "text/html"})), **k))
+    a = ajan(("web_oku", {"url": "https://a.example/x"}), "Bitti.")
+    a.calistir("oku")
+    r = json.loads(a.llm.gorulen[1][-1]["content"])  # kesilmedi: geçerli JSON
+    parca = r["icerik"].split("\n", 1)[1].rsplit("\n", 1)[0]
+    assert r["devam"] == f"web_oku(baslangic={len(parca)})" and list(r).index("devam") < list(r).index("icerik")
+
+
+# ---------- 7. yanıt silme ----------
+UZUN = "Merhaba, siparişiniz iki gün gecikti. Yeni teslim günü cuma. Anlayışınız için teşekkür ederiz. Saygılarımızla."
+
+
+@pytest.fixture
+def google_bagli(monkeypatch):
+    from alterego.araclar import google as G
+    monkeypatch.setattr(G, "bagli_mi", lambda: True)
+    monkeypatch.setattr(G, "semalar", lambda *a, **k: [])
+
+
+@pytest.mark.parametrize("istek,yanit", [
+    ("Müşteriye teslimatın geciktiğini anlatan kısa bir e-posta taslağı yaz", UZUN),
+    ("Google Drive nasıl çalışır, kısaca anlat", "Dosyalar buluta yüklenir ve cihazlar arasında eşitlenir."),
+    ("Google Drive nasıl çalışır, kısaca anlat", "Drive 2012'de açıldı. Dosyalar bulutta saklanır."),
+    ("Ahmet'e nasıl mail gönderirim?", "Gmail'de Oluştur'a basıp alıcıyı yazarsın."),
+    ("Takvimimde yarın ne var?", "Takvimine erişemiyorum, hesap bağlı değil."), ("Ahmet'e mail gönder", "Mail gönderilmedi, önce adresi yaz."),
+    ("Şu duyuruyu iki cümlede özetle: Toplantı salıya alındı. Katılım durumunuzu e-posta ile gönderin.", "Toplantı salıya alındı; katılım e-postayla bildirilecek."),
+])
+def test_hesap_kipi_dogru_yaniti_silmez(google_bagli, istek, yanit):
+    a = ajan(yanit)
+    r = a.calistir(istek)
+    assert r["durum"] == "yanit" and r["yanit"].startswith(yanit) and "Google hesabında işlem yapılmadı" in r["yanit"]
+    assert yanit in a.gecmis[-1]["content"]  # "az önceki taslağı düzelt" çalışsın
+
+
+@pytest.mark.parametrize("istek,yanit", [
+    ("Ahmet'e mail gönder", "Mail gönderildi."), ("Ahmet'e mail gönder", "Tamamdır, Ahmet'e yolladım."),
+    ("Ahmet'e mail gönder", "Mailinizin tamamı gönderildi."), ("Takvime yarın 10'a toplantı ekle", "Toplantı eklenmiştir."),
+    ("Gelen kutumu özetle", "Üç okunmamış iletin var, en önemlisi Ahmet'ten."), ("Takvimimde yarın ne var?", "Yarın iki toplantın var."),
+])
+def test_yapilmamis_hesap_isinin_uydurma_yaniti_gosterilmez(google_bagli, istek, yanit):
+    r = ajan(yanit).calistir(istek)
+    assert r["durum"] == "dogrulanamadi" and yanit not in r["yanit"]
+
+
+def test_ekran_kipi_dogru_yaniti_silmez():
+    ceviri = "Düğmeye tıklayın ve dosyayı buraya sürükleyin."
+    for istek, yanit in (("Şunu Türkçeye çevir: Click the button and drag the file here.", ceviri),
+                         ("React'te drag and drop nasıl yapılır, anlat", "onDragStart ile sürüklenen öğeyi saklarsın, onDrop içinde listeyi güncellersin.")):
+        a = ajan(yanit, yanit)
+        r = a.calistir(istek)
+        assert r["durum"] == "yanit" and r["yanit"].startswith(yanit) and "Ekranda işlem yapılmadı" in r["yanit"]
+        assert "aynen" in a.llm.gorulen[1][-1]["content"]  # model bir kez uyarılır; iş ekran işi değilse yanıtını yineler

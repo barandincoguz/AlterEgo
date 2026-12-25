@@ -376,15 +376,17 @@ def web_oku(b, url, baslangic=0):
         raise AracHatasi("Sayfada doğrulanabilir içerik bulunamadı.")
     bas = max(0, int(baslangic or 0))
     parca = metin[bas: bas + 12000]
-    sonuc = {"url": url, "yontem": yontem, "icerik": harici(url, parca),
-             "karakter": f"{bas}-{bas + len(parca)}/{len(metin)}"}
+    while len(json.dumps(parca, ensure_ascii=False)) > 12000:  # tırnak ve satır sonu JSON'da büyür; ajan sonucu 14.000'de keser
+        parca = parca[:len(parca) * 9 // 10]
+    sonuc = {"url": url, "yontem": yontem, "karakter": f"{bas}-{bas + len(parca)}/{len(metin)}"}
+    if bas + len(parca) < len(metin):
+        sonuc["devam"] = f"web_oku(baslangic={bas + len(parca)})"
     if meta is not None:
         for k in ("title", "author", "date", "sitename"):
             v = getattr(meta, k, None)
             if v:
                 sonuc[k] = harici(url, str(v)[:200])
-    if bas + len(parca) < len(metin):
-        sonuc["devam"] = f"web_oku(baslangic={bas + len(parca)})"
+    sonuc["icerik"] = harici(url, parca)
     return sonuc
 
 

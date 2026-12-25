@@ -266,7 +266,37 @@ EKRAN_DURUMLARI = {"done", "kullanici_devraldi", "onay_verilmedi", "kesildi", "o
                    "izin_yok"}
 # Yanıt sorunu kabul ediyor ya da soru soruyor mu? (başarısız adımdan sonra yalnız böyle yanıtlar gösterilir)
 DURUST = re.compile(r"\?|yapamad|olmad|bulamad|bulunamad|başarısız|açılamad|edemed|edilemed|yapılamad|tamamlanamad|doğrulanamad|"
-                    r"\bhata|mümkün değil|gerekiyor|eksik|izin|sorun|engel", re.I)
+                    r"\bhata|mümkün değil|gerekiyor|eksik|\bizin|sorun|engel|erişem|bağlı değil", re.I)
+# Hiç araç çalışmadan yapılmış gösterilen iş: "Mail gönderildi.", "Tıkladım!". Olumsuzu ("gönderilmedi") iddia değildir.
+IDDIA = re.compile(r"\b(?:gönder|yolla|ilet|yanıtla|cevapla|sil|taşı|ekle|oluştur|kayde[td]|planla|tıkla|bas|yaz|aç|kapa[td]|seç|sürükle|gir|başlat|"
+                   r"çalıştır|arşivle|işaretle|tamamla|halle[td]|paylaş|yap)(?!\w*m[ae]d)\w*?(?:[dt][ıiuü][mk]?|m[ıiuü]ş(?:t[ıiuü]r)?)\b|"
+                   r"\b(?:sent|clicked|done|created|deleted|added|typed|opened)\b", re.I)
+# Yapılacak iş değil, bilgi ya da verilen metin üzerinde çalışma: "nasıl çalışır", "şunu çevir: …"
+METIN_ISI = re.compile(r"\bnasıl\s+(?:\w+\s+){0,2}\w{2,}[aeıiuü]r(?:[ıi][mz])?\b|\bnedir\b|\bne demek|\bne işe yarar|\bhow (?:do|does|to|can)\b|\bwhat (?:is|are|does)\b|"
+                       r"\b(?:özetle|çevir|düzelt|sadeleştir|kısalt|yeniden yaz|translate|summari[sz]e|rewrite)\w*[^:\n]{0,60}[:\n]\s*\S.{30}", re.I | re.S)
+HESAP_VERISI = re.compile(r"gelen kutu|inbox|posta kutu|takvimim|maillerim|e-?postalarım|\bmy (?:calendar|emails)|"
+                          r"\b(?:gmail|drive|docs|sheets|takvim|calendar)\b.{0,60}\b(?:bul|listele|ara|göster|oku|getir|var m[ıi]|ne var|kaç)\b", re.I)
+SONUC_SINIRI = 14000
+
+
+def _uydurma(istek, yanit, hesap):
+    """Araç çalışmadan verilen yanıt, yapılmış iş ya da hesaptan okunmuş bilgi gibi mi görünüyor? Böylesi gösterilmez.
+    Taslak, çeviri, açıklama gibi doğru yanıt silinmez; yanına işlem yapılmadığı yazılır."""
+    if DURUST.search(yanit) or METIN_ISI.search(istek):
+        return False
+    return bool(hesap and HESAP_VERISI.search(istek) or len(yanit) < 240 and IDDIA.search(yanit))
+
+
+def _sonuc_metni(sonuc):
+    """Araç sonucunun modele giden biçimi. Sığmayan sonucun kesildiği en başta yazar; açık kalan dış metin işareti kapatılır."""
+    metin = json.dumps(sonuc, ensure_ascii=False, default=str)
+    if len(metin) <= SONUC_SINIRI:
+        return metin
+    bas = (f"[KESİLDİ: sonuç {len(metin)} karakter, aşağıda yalnız başı var. Tamamını gördüğünü varsayma: daha dar bir istekle yeniden çağır "
+           "ya da neyin eksik kaldığını söyle.]\n")
+    son = "\n</harici_icerik>"
+    govde = metin[:SONUC_SINIRI - len(bas) - len(son)]
+    return bas + govde + (son if govde.count("<harici_icerik ") > govde.count("</harici_icerik>") else "")
 TEK_PENCERE = re.compile(r"^([\w][\w .-]{0,60}) uygulamasında\s+(.+)$", re.I)
 
 
@@ -485,14 +515,15 @@ class Ajan:
                             durtuldu = True
                             mesajlar += [{"role": "assistant", "content": yanit or "…", **y.get("dusunce", {})}, {"role": "user", "content":
                                          "[sistem] Henüz hiçbir araç çağırmadın; ekranda bir şey yapılmadı. Görevi `bilgisayar` aracıyla "
-                                         "şimdi yap. Yapamıyorsan neyin eksik olduğunu tek cümleyle söyle."}]
+                                         "şimdi yap. Yapamıyorsan neyin eksik olduğunu tek cümleyle söyle. İstek ekranda bir iş değilse "
+                                         "(çeviri, açıklama, yazı) önceki yanıtını aynen yinele."}]
                             continue
-                        bitis = "yanit" if yanit.rstrip().endswith("?") else "dogrulanamadi"
-                        yanit = (yanit + "\n\n" if DURUST.search(yanit) else "") + "ⓘ Ekranda işlem yapılmadı."
+                        bitis = "yanit" if yanit and (yanit.rstrip().endswith("?") or METIN_ISI.search(istek)) else "dogrulanamadi"
+                        yanit = (yanit + "\n\n" if yanit and not _uydurma(istek, yanit, False) else "") + "ⓘ Ekranda işlem yapılmadı."
                     elif hesap and not any(e["ok"] and e["ad"] != "hafiza_ara" for e in eylemler):
-                        soru = bool(DURUST.search(yanit or ""))
-                        bitis = "yanit" if soru and not eylemler else "dogrulanamadi"
-                        yanit = (f"{yanit}\n\n" if soru else "") + "ⓘ Google hesabında işlem yapılmadı." + (
+                        goster = bool(yanit) and not _uydurma(istek, yanit, True)
+                        bitis = "yanit" if goster and all(e["ok"] for e in eylemler) else "dogrulanamadi"
+                        yanit = (f"{yanit}\n\n" if goster else "") + "ⓘ Google hesabında işlem yapılmadı." + (
                             "" if G.bagli_mi() else " Hesap bağlı değil: alterego google-bagla <Desktop OAuth JSON>")
                     elif not yanit or acik_hata or self._son_adim_kotu(eylemler):
                         bitis = "dogrulanamadi"
@@ -562,7 +593,7 @@ class Ajan:
                     adim_hata = adim_hata or not ok
                     if self._maske:  # JSON'a çevrilmeden: çok satırlı sırlar geri konurken kaçış karakteri taşımasın
                         sonuc = self._maske.gizle(sonuc)
-                    metin = json.dumps(sonuc, ensure_ascii=False, default=str)[:14000]
+                    metin = _sonuc_metni(sonuc)
                     self._gorulen.update(_CJK.findall(metin))
                     mesajlar.append({"role": "tool", "tool_call_id": c["id"], "content": metin})
                 ardisik_hata = ardisik_hata + 1 if adim_hata else 0
