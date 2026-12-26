@@ -377,7 +377,7 @@ def terminal(b, komut, dizin=None, zaman_asimi=120, onayli=False):
         defter.komut_ciktilari(b, komut, d, t0)
         return r
     if karar == "serbest" and not onayli:
-        r = calis()
+        r = calis(yerel=not b.ek.get("yerel_kapali"))
         if yonlendi:
             r["not"] = (r.get("not", "") + f" Komut ana depo yerine bu görevin çalışma ağacında çalıştırıldı: {yonlendi}").strip()
         return r

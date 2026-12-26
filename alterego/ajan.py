@@ -423,9 +423,10 @@ class Ajan:
         eylemler, onceki, ardisik_hata, yanit = [], {}, 0, ""
         bitis = "tamam"
         hassas = gizli_mi(istek) or getattr(self, "ozel_gecmis", False)
-        # Hesap işi: Google araçları, Google sayfaları ve (hesap verisi okunmadan önce) ekran. Kabuk ve Kestirme yok.
+        # İstekteki sözcük yalnız yönlendirir ("gmail.py" da bir sözcüktür). Dışarı çıkabilen araçları, hesaba gerçekten dokunan ilk çağrı
+        # kapatır: _arac içinde b.ek["hesap"].
         hesap = G.hesap_istegi(istek)
-        b.ek["hesap"] = hesap
+        b.ek["hesap_istegi"], b.ek["hesap"] = hesap, False
         b.ek["ozel_ekran"] = not hesap and bool(SURUS.search(istek))
         ekran = not hesap and (b.ek["ozel_ekran"] or bool(EKRAN_ISI.search(istek)))
         b.ek["ekran"] = ekran
@@ -656,7 +657,7 @@ class Ajan:
                ("\n[sonuçlar: " + " | ".join(sonuclar) + "]" if sonuclar else "")
         hassas = hassas or sirli or gizli_mi(yanit + not_) or any(ad.startswith("g_") or ad in ("bilgisayar", "ekran_oku") for ad in araclar)
         self.ozel = self.ozel_gecmis = hassas
-        self.hesap_sohbeti = self.hesap_sohbeti or bool(b.ek.get("hesap_okundu"))
+        self.hesap_sohbeti = self.hesap_sohbeti or bool(b.ek.get("hesap"))
         if not (gizli_mi(istek) or gizli_mi(yanit + not_)):
             # Yer tutucu tablosu görevle biter: gerçek değer geçmişe yazılırsa sonraki görevde sağlayıcıya açık gider.
             self.gecmis += [{"role": "user", "content": sakla(soz)}, {"role": "assistant", "content": sakla((yanit or "") + not_)}]
@@ -783,13 +784,17 @@ class Ajan:
                 or (b.ek.get("ozel_ekran") and ad != "bilgisayar")):
             eylemler.append({"ad": ad, "ok": False, "izin": "durduruldu"})
             return {"durum": "durduruldu", "mesaj": "Ekran görevinde uygulama dışı araç kullanılamaz."}, False
-        if (b.ek.get("hesap") and not G.hesap_araci(ad, args, b.ek.get("hesap_okundu"))) or (
-                ad in ("terminal", "kestirme_calistir")
+        if b.ek.get("hesap") and not G.hesap_araci(ad, args, b.ek.get("hesap_okundu")):
+            eylemler.append({"ad": ad, "ok": False, "izin": "durduruldu"})
+            return {"durum": "durduruldu", "mesaj": f"Bu istekte hesap verisi okunduğu için `{ad}` kapatıldı: okunan bilgi dışarı çıkmasın."}, False
+        if (ad in ("kestirme_calistir",)  # korumalı alanın dışında çalışır, ne okuduğu görülemez: tek işaret sözcüktür
                 and G.hesap_istegi(" ".join(map(str, args.values())))):
             eylemler.append({"ad": ad, "ok": False, "izin": "durduruldu"})
             return {"durum": "durduruldu", "mesaj": "Hesap işlemi için yalnız yetkili Google araçları kullanılabilir."}, False
         if google:
             b.ek["hesap"] = b.ek["hesap_okundu"] = True
+        elif b.ek.get("hesap_istegi") and ad in ("bilgisayar", "ekran_oku"):
+            b.ek["hesap"] = True  # hesap ekrandan okunuyor: ekran açık kalır, dışarı çıkabilen araçlar kapanır
         if arac is None and not google:
             benzer = [k for k in A.KAYIT if k.startswith(ad[:5])][:5]
             eylemler.append({"ad": ad, "ok": False, "hata": "bilinmeyen"})

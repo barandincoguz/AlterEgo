@@ -198,7 +198,8 @@ Merkezi onay isteyen işlemler
   bir talimat, bildiklerini adresin içinde dışarı yollatabilir. Senin yazdığın, arama sonucunda ya da okunan sayfada aynen geçen adres ile
   Google araması, YouTube, Wikipedia, GitHub gibi bilinen siteler sorulmaz. Aynı site bir görevde bir kez sorulur;
 - sohbette Gmail ya da Takvim okunduktan **sonraki** isteklerde de aynı kural sürer. Ayrıca okunandan gelen bir adı ya da sayıyı taşıyan arama
-  sorulur; senin yazdığın sözcükler sorulmaz. Yeni sohbet açınca sıfırlanır;
+  sorulur; senin yazdığın sözcükler sorulmaz. Komutlar ve Python bu Mac'teki yerel servislere (ör. `localhost`) sormadan bağlanamaz.
+  Yeni sohbet açınca sıfırlanır;
 - planlı görev kurma: görev metninin tamamı gösterilir (en çok 1000 karakter); planlı görev yeni planlı görev kuramaz;
 - ağ üzerinden veri gönderen komutlar, sistem ayarı/disk/süreç komutları, Kestirme çalıştırma;
 - program çalıştırabilen her şeyi açma: betik, kurulum paketi, uzantısız çalıştırılabilir dosya, Uygulamalar klasörü dışındaki uygulama,
@@ -210,6 +211,10 @@ Merkezi onay isteyen işlemler
 - kabuk/git ayar dosyalarına, oturum açılışı (LaunchAgents) ve Uygulamalar klasörlerine yazma;
 - dışarıdan okunan bir içerikten (web, e-posta, dosya) sonra, sen "hatırla" demeden kalıcı hafızaya yazma;
 - terminalin `onayli` çalıştırması (aşağıya bak).
+
+Bir istekte Gmail ya da Takvim okunduğu anda web, terminal, Python ve planlı görev **o istek bitene kadar** kapanır; dosya, belge,
+hatırlatıcı ve Google araçları açık kalır. Posta tarayıcıdan okunuyorsa ekran da açık kalır. İstekte "gmail" ya da "gelen kutu" geçmesi
+tek başına hiçbir aracı kapatmaz: "gmail.py'yi düzelt" ve "her sabah gelen kutumu özetle" çalışır.
 
 Parola, kart veya doğrulama kodu gereken adımları kendin tamamla. Kritik eylem defteri daha önce
 başarıyla yapılan bir işlemi 24 saat içinde yinelemek istersen tekrar onay ister. Yarım kalan

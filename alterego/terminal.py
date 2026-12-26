@@ -954,10 +954,10 @@ def klon_hedefleri(komut, dizin):
     return out
 
 
-def profil(dizin, onayli=False, ag=False, yeni=()):
+def profil(dizin, onayli=False, ag=False, yeni=(), yerel=True):
     """sandbox-exec profili (son eşleşen kural geçerlidir).
     Onaysız: kullanıcı alanlarında mevcut dosya değiştirilemez/silinemez (yeni dosya serbest), kalıcılık noktaları
-    yazılamaz, ağ yalnız `ag` ise açık. Onaylı: bunlar kalkar; korunan klasörlerde silme yine yalnız Çöp yoluyla.
+    yazılamaz, ağ yalnız `ag` ise açık; `yerel` değilse bu Mac'teki servisler de kapalı. Onaylı: bunlar kalkar; korunan klasörlerde silme yine yalnız Çöp yoluyla.
     Her iki durumda: sırlar okunamaz, ajanın kodu/ayarı/defteri/yedekleri yazılamaz."""
     S = ["(version 1)", "(allow default)"]
     if not onayli:
@@ -983,7 +983,11 @@ def profil(dizin, onayli=False, ag=False, yeni=()):
                  '(remote unix-socket (path-regex #"/\\.orbstack/")))')
         if not ag:
             S.append("(deny network-outbound (remote ip))")
-            S.append('(allow network-outbound (remote ip "localhost:*"))')
+            if yerel:
+                S.append('(allow network-outbound (remote ip "localhost:*"))')
+            else:  # unix soketi de yerel servistir; Python'un kendi süreçleri arasındakiler açık kalır
+                S.append('(deny network-outbound (remote unix-socket))')
+                S.append('(allow network-outbound (remote unix-socket (path-regex #"/pymp-[^/]+/")))')
             S.append('(deny network-outbound (remote unix-socket (path-literal "/private/var/run/mDNSResponder")))')
             S.append('(deny mach-lookup (global-name "com.apple.dnssd.service"))')  # DNS sorgusuyla sızdırma
     else:
@@ -1014,6 +1018,11 @@ AG_HATASI = re.compile(r"(?i)could not resolve host|nodename nor servname|failed
                        r"temporary failure in name resolution|getaddrinfo|name or service not known|connection refused|"
                        r"\[Errno 1\] Operation not permitted.*(socket|connect)|ENOTFOUND|EAI_AGAIN|ECONNREFUSED")
 
+YEREL_HATASI = re.compile(r"(?i)errno 1\] operation not permitted(?!: ['\"b])|connect[^\n]{0,160}(?:operation not permitted|EPERM)|"
+                          r"EPERM[^\n]{0,60}(?:127\.|::1|\.sock)|(?:failed to|couldn't|could not) connect")
+YEREL_NOT = ("Bu Mac'teki yerel servislere bağlantı kapalı: bu sohbette posta ya da takvim okundu. Gerekiyorsa terminal'i onayli=true ile çağır "
+             "(kullanıcıya sorulur).")
+
 
 def _zincir(komut):
     """`a && b && c` biçiminde (boru/yönlendirme/; olmadan) basit bir zincirse adımları döndür, değilse None."""
@@ -1039,7 +1048,7 @@ def _zincir(komut):
     return adimlar if 2 <= len(adimlar) <= 8 else None
 
 
-def calistir_adim_adim(komut, dizin, zaman_asimi=120, iptal=None):
+def calistir_adim_adim(komut, dizin, zaman_asimi=120, iptal=None, yerel=True):
     """Onaysız `kur && çalıştır` zinciri: tüm zincir ağsız kalacaksa ama bir adımı tek başına ağa çıkabiliyorsa
     adımlar sırayla, her biri kendi ağ izniyle çalışır (kod çalıştıran adım ağsız kalır). Uygun değilse None."""
     adimlar = _zincir(komut)
@@ -1056,7 +1065,7 @@ def calistir_adim_adim(komut, dizin, zaman_asimi=120, iptal=None):
         kalan = zaman_asimi - (time.monotonic() - t0)
         if kalan <= 1:
             break
-        son = calistir(shlex.join(a), d, kalan, iptal)
+        son = calistir(shlex.join(a), d, kalan, iptal, yerel=yerel)
         ciktilar.append(f"$ {shlex.join(a)}\n{son['cikti']}")
         if son.get("cikis_kodu") != 0:
             break
@@ -1097,13 +1106,13 @@ def salt_okur(komut):
     return ad
 
 
-def calistir(komut, dizin, zaman_asimi=120, iptal=None, onayli=False):
+def calistir(komut, dizin, zaman_asimi=120, iptal=None, onayli=False, yerel=True):
     """Sandbox içinde çalıştırır; çıktıyı (kısaltılmış) ve çıkış kodunu döndürür. Arka plana atılan (&) süreçler
     beklenmez: kabuk bitince en çok 1 sn daha çıktı toplanır."""
     if iptal and iptal.is_set():
         return {"cikis_kodu": None, "cikti": "", "not": "iptal edildi"}
     if not onayli:
-        r = calistir_adim_adim(komut, dizin, zaman_asimi, iptal)
+        r = calistir_adim_adim(komut, dizin, zaman_asimi, iptal, yerel)
         if r is not None:
             return r
     t0 = time.monotonic()
@@ -1118,7 +1127,7 @@ def calistir(komut, dizin, zaman_asimi=120, iptal=None, onayli=False):
         env["PIP_CONFIG_FILE"] = os.devnull  # sanal ortama bırakılmış pip.conf (find-links → yerel setup.py) okunmasın
         if re.search(r"\byt-dlp\b", komut) and _var_mi(Path(dizin) / "yt-dlp.conf"):
             ag = False  # klasördeki yt-dlp.conf --exec ile komut çalıştırabilir
-    koruma = profil(dizin, onayli=onayli, ag=ag, yeni=() if onayli else klon_hedefleri(komut, dizin))
+    koruma = profil(dizin, onayli=onayli, ag=ag, yeni=() if onayli else klon_hedefleri(komut, dizin), yerel=yerel)
     if iptal and iptal.is_set():
         return {"cikis_kodu": None, "cikti": "", "not": "iptal edildi"}
     p = subprocess.Popen(
@@ -1185,6 +1194,8 @@ def calistir(komut, dizin, zaman_asimi=120, iptal=None, onayli=False):
                         "`git clone`, `curl/wget` GET. Kurulumu tek başına ayrı bir terminal çağrısıyla yap, testi/betiği "
                         "sonra ayrı çağrıyla çalıştır (python, npm install, git pull ağa çıkamaz). Web için web_oku. "
                         "Gerçekten gerekiyorsa onayli=true ile çağır (kullanıcıya sorulur).")
+    if not (onayli or yerel or ag) and YEREL_HATASI.search(metin):
+        sonuc["not"] = YEREL_NOT
     if not onayli and "LSOpen" in metin and "error -54" in metin:
         sonuc["not"] = "Onaysız komut dosya, adres ya da uygulama açamaz. Açmak için uygulama_ac aracını kullan."
     return sonuc

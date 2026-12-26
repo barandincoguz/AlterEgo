@@ -4,7 +4,8 @@ Ajan dışarıdan bir metin okuduktan sonra (sayfa, dosya, komut çıktısı, ek
 adresin içine yazmaya itebilir. O andan sonra ajanın KENDİ kurduğu adres sorulur. Kullanıcının yazdığı, arama sonucunda ya da okunan
 sayfada aynen geçen adres ve isteği üçüncü kişinin göremeyeceği bilinen siteler serbesttir.
 Sohbette posta ya da takvim okunduysa kapı sonraki isteklerde de baştan açıktır: okunanın özeti konuşmada durur. O zaman o özetten gelen
-sözcükleri taşıyan aramalar ve ekranda yazılacak kurulmuş adresler de sorulur.
+sözcükleri taşıyan aramalar ve ekranda yazılacak kurulmuş adresler de sorulur; komutlar ve Python bu Mac'teki yerel servislere sorulmadan
+bağlanamaz (kapatan çekirdektir: terminal.profil; buradaki desen yalnız ne zaman sorulacağını seçer).
 Bilinen sınır: ajan bir sayfadaki hazır adreslerden birini seçerek çok az bilgi sızdırabilir. Sözcük karşılaştırması başka sözcüklerle anlatılan
 ya da kodlanan bilgiyi ve ekranda bir forma yazılan metni görmez."""
 import re, unicodedata
@@ -25,6 +26,7 @@ _ADRES = re.compile(r"(?i)\b(?:https?://|www\.)[^\s<>\"'`]+")
 _ALAN = re.compile(r"(?i)(?<![\w@.-])((?:[a-z0-9-]+\.)+[a-z]{2,})(?![\w-])")
 _YALIN = re.compile(r"(?i)(?<![\w@./:-])(?:[a-z0-9-]+\.)+[a-z]{2,}/[^\s<>\"'`]+")  # https:// olmadan yazılmış adres
 _SOZ = re.compile(r"\d[\d.,]*\d|\w{4,}")
+_YEREL = re.compile(r"(?i)\blocalhost\b|\b127\.\d|::1\b|\b0\.0\.0\.0\b|unix-socket|unix://|\bAF_UNIX\b|\.sock\b")
 _YOUTUBE = {"", "results", "watch", "shorts", "playlist", "channel", "c", "user", "feed", "live"}
 
 
@@ -79,6 +81,7 @@ def basla(ek, *kullanici, hesap=()):
     """Görev başında: kullanıcının yazdığı adresler ve adını andığı sitelerin ana sayfası serbesttir.
     hesap: sohbette posta ya da takvim okunduysa asistanın önceki yanıtları."""
     metin = "\n".join(kullanici)
+    ek["yerel_kapali"] = bool(hesap)
     if hesap:
         ek["dis_okundu"], ek["kullanici_metni"], ek["serbest_sozler"] = True, _kucuk(metin), _sozler(metin)
         ek["hesap_sozleri"] = _sozler(re.sub(r"\n\[kullanılan araçlar: [^\]]*\]", "", "\n".join(hesap)))
@@ -135,6 +138,24 @@ def _arama_engeli(b, ad, args):
             "sürdür ve neyin yapılamadığını söyle.")
 
 
+def _yerel_engeli(b, ad, args):
+    alan = {"terminal": "komut", "python_calistir": "kod"}.get(ad)
+    metin = str(args.get(alan, "")) if alan and not args.get("onayli") else ""
+    if not b.ek.get("yerel_kapali") or not _YEREL.search(metin):
+        return None
+    if ad == "terminal" and (T.salt_okur(metin) or T.ag_izni(metin) or T.degerlendir(metin, str(args.get("dizin") or b.dizin))[0] != "serbest"):
+        return None  # yalnız metin arıyor, adresi ayrıca soruluyor ya da komutun kendisi soruluyor
+    from .araclar.cekirdek import komut_goster
+    if b.ek["yerel_kapali"] != "ret" and b.izin.sor(
+            "yerel", "Bu Mac'teki yerel servislere bağlanılsın mı?", f"{komut_goster(b, metin)}\n\nBu sohbette posta ya da takvim okundu; yerel bir "
+            "servis onu başka yere iletebilir. Onaylarsan bu görevde komutlar ve Python yerel servislere yeniden sorulmadan bağlanır."):
+        b.ek["yerel_kapali"] = False
+        return None
+    b.ek["yerel_kapali"] = "ret"
+    return ("Kullanıcı bu Mac'teki yerel servislere bağlanılmasını onaylamadı; çalıştırılmadı. Yeniden deneme. Yerel servis olmadan sürdür ve "
+            "neyin yapılamadığını söyle.")
+
+
 def _hedefler(b, ad, args):
     if ad == "bilgisayar" and "hesap_sozleri" in b.ek and args.get("sadece_oku") is not True:
         metin = str(args.get("gorev", ""))
@@ -160,7 +181,7 @@ def engel(b, ad, args):
     """Bu çağrı ajanın kurduğu bir adrese istek gönderecekse kullanıcıya sorar. Gönderilemiyorsa modele söylenecek neden, yoksa None."""
     if not b.ek.get("dis_okundu"):
         return None
-    if neden := _arama_engeli(b, ad, args):
+    if neden := _arama_engeli(b, ad, args) or _yerel_engeli(b, ad, args):
         return neden
     for h in _hedefler(b, ad, args):
         adres = _sade(h)
