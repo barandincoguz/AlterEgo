@@ -275,7 +275,7 @@ flowchart TB
 | İş defteri | Hangi görevin hangi dosyaya ne yaptığını tutar, geri almayı sağlar | [`defter.py`](alterego/defter.py) |
 
 > [!IMPORTANT]
-> **Bu korumalar kusursuz değil.** Okunan bilginin başka sözcüklerle anlatılmış hâli yakalanmaz. Ekran görüntüsündeki yazılar maskelenmez. AppleScript ile okunan posta, hesap kilidini başlatmaz. AlterEgo'yu gözetimsiz bırakma, onay kartlarını okuyarak geç. Tam liste: [Bilinen sınırlar](KULLANIM.md#bilinen-sınırlar).
+> **Bu korumalar kusursuz değil.** Okunan bilginin başka sözcüklerle anlatılmış hâli yakalanmaz. Ekran görüntüsündeki yazılar maskelenmez. AppleScript ile okunan posta, hesap kilidini başlatmaz. 1.100 karakteri aşan komut ya da AppleScript'in ortası onay kartında kısaltılır; tam metnin dosya yolu kartta yazar, onaylamadan önce onu aç. AlterEgo'yu gözetimsiz bırakma, onay kartlarını okuyarak geç. Tam liste: [Bilinen sınırlar](KULLANIM.md#bilinen-sınırlar).
 
 **Bir güvenlik açığı mı buldun?** Lütfen herkese açık bir kayıt açma. Deponun [Security](https://github.com/barandincoguz/AlterEgo/security/advisories/new) sekmesinden özel olarak bildir.
 
