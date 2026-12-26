@@ -196,7 +196,7 @@ flowchart TB
         kapi["<b>Kapılar</b><br/>izin.py, cikis.py"]
     end
 
-    model["<b>Seçtiğin model</b><br/>bu Mac'te: Qwen4, Ollama<br/>bulutta: OpenRouter…"]
+    model["<b>Seçtiğin model</b><br/>bu Mac'te ya da bulutta"]
 
     dosya["Dosya, belge<br/>ve veri"]
     term["Terminal<br/>korumalı alanda"]
@@ -255,10 +255,10 @@ Bir ajan okuduğu her metne kanabilir: bir web sayfasına gizlenmiş "şu adrese
 flowchart TB
     cagri(["Model bir araç çağırdı"]) --> sema["Biçimi geçerli mi?"]
     sema -- hayır --> geri(["Çalışmaz, model düzeltir"])
-    sema -- evet --> hesap["Bu istekte posta ya da<br/>takvim okundu ve araç<br/>dışarı çıkabiliyor mu?"]
+    sema -- evet --> hesap["Bu istekte posta ya da takvim okundu ve araç dışarı çıkabiliyor mu?"]
     hesap -- evet --> kapali(["Çalışmaz"])
-    hesap -- hayır --> adres["Dışarıdan metin okudu,<br/>şimdi kendi kurduğu<br/>bir adrese mi gidiyor?"]
-    adres -- hayır --> risk["Gönderme, silme, push<br/>ya da sistem değişikliği mi?"]
+    hesap -- hayır --> adres["Dışarıdan metin okudu, şimdi kendi kurduğu adrese mi gidiyor?"]
+    adres -- hayır --> risk["Gönderme, silme, push ya da sistem değişikliği mi?"]
     adres -- evet --> sor{{"Sana sorulur"}}
     risk -- evet --> sor
     risk -- hayır --> calis(["Çalışır, sonucu denetlenir"])
@@ -332,9 +332,11 @@ Türkçe ya da İngilizce yazabilirsin. İlk katkınsa ve bir yerde takıldıysa
 [Kurulum](#kurulum) bölümündeki 1. ve 2. adımı yap, sonra:
 
 ```sh
-mkdir -p runtime/private && openssl rand -hex 24 > runtime/private/client   # testlerin aradığı yerel anahtar
-.venv/bin/python -I -m pytest tests -q -n 6     # Python
-macos/scripts/test.sh                           # Swift
+# testlerin aradığı yerel anahtar
+mkdir -p runtime/private && openssl rand -hex 24 > runtime/private/client
+
+.venv/bin/python -I -m pytest tests -q -n 6   # Python
+macos/scripts/test.sh                         # Swift
 ```
 
 Testler gerçek bir modele, Google hesabına ya da Anahtar Zinciri'ne bağlanmaz; hepsinin sahtesi `tests/` içinde. E5 modeli kurulu değilse iki hafıza testinin (`test_hafiza_sir_kaydetmez_celiskiyi_gecmise_alir`, `test_unut_yakin_kaydi_gecmise_atmaz`) kalması beklenir.
