@@ -10,7 +10,7 @@ from typing import Callable
 
 KAYIT: dict = {}
 GRUPLAR = {
-    "cekirdek": "dosyalar, terminal, web arama/okuma, uygulama/URL açma, hafıza, bilgisayarı kullanma",
+    "cekirdek": "dosyalar, terminal, web arama/okuma, uygulama/URL açma, uygulama betiği, hafıza, bilgisayarı kullanma",
     "google": "Gmail, Google Takvim, Drive, Docs, Sheets, Kişiler",
     "belge": "Word/Excel/PowerPoint/PDF oluşturma ve dönüştürme",
     "veri": "Python ile hesaplama: matematik (SymPy), veri analizi (DuckDB/pandas), istatistik (SciPy), grafik",
@@ -23,12 +23,12 @@ GRUPLAR = {
 # Grup ipuçları (Türkçe kökler + İngilizce). Bulunmazsa yalnız çekirdek yüklenir.
 IPUCLARI = {
     "google": r"gmail|e-?posta|mail|taslak|gelen kutu|takvim|calendar|toplantı|etkinlik|randevu|drive|google doc|"
-              r"dokümanı|sheets|e-?tablo|kişiler|rehber|contacts|davet",
+              r"dokümanı|sheets|e-?tablo|kişiler(?!\w*\s+(?:uygulama|app))|rehber|contacts|davet",
     "belge": r"\b(word|docx|excel|xlsx|powerpoint|pptx|sunum|slayt|pdf|rapor oluştur|belge oluştur|tablo oluştur)",
     "veri": r"hesapla|türev|integral|denklem|çöz|istatistik|ortalama|medyan|standart sapma|regresyon|korelasyon|"
             r"analiz|grafik|csv|veri seti|veriyi|olasılık|matris|sympy|duckdb|pandas|yüzde kaç|kaç eder",
     "akademik": r"makale|akademik|literatür|atıf|kaynakça|referans|doi|openalex|crossref|zotero|bibtex|tez|paper",
-    "mac": r"hatırlat|reminder|bildirim|kestirme|shortcut|ekranda ne|ekrandaki",
+    "mac": r"hatırlat|anımsat|reminder|bildirim|kestirme|shortcut|ekranda ne|ekrandaki",
     "medya": r"youtube|video|ses kaydı|sesi|podcast|transkript|yazıya dök|ffmpeg|mp3|mp4|wav|altyazı",
     "kod": r"\bkod|refactor|git\b|github|commit|branch|dal |push|pull request|\bpr\b|repo|depo|fonksiyon|test(ler)?i? (yaz|çalıştır)",
     "zamanla": r"her gün|her sabah|her akşam|her hafta|haftada|her saat|periyodik|zamanla|planla|cron|otomatik olarak",

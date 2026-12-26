@@ -59,6 +59,27 @@ OTOMASYON = re.compile(
     r"NSAppleScript|OSAScript|osascript|System Events|AppleScript|Application\(\s*['\"]|pyautogui|pynput|"
     r"Quartz\.CG|ApplicationServices|HIServices|cliclick|keystroke |click at |performAction|AXPress|"
     r"NSWorkspace[\w.]*\.(open|launch)|ScreenCaptureKit|SCStream|screencapture", re.I)
+# sandbox-exec altındaki süreç, profil izin verse de başka uygulamaya Apple olayı gönderemez (-10004): alıcı uygulama reddeder.
+BETIK_GEREK = ("Terminal ve Python korumalı alanda çalışır; macOS oradan uygulamalara AppleScript gönderilmesini onay verilse de "
+               "engeller. Aynı AppleScript'i `uygulama_betigi` aracıyla çalıştır.")
+
+
+def apple_olayi(metin):
+    """Komut ya da kod başka bir uygulamaya AppleScript/JXA mı gönderiyor? (yalnız metin arayan salt-okur komut değil)"""
+    return bool(re.search(r"\b(?:NSAppleScript|OSAScript)\b", metin) or "osascript" in metin and
+                re.search(r"\btell\s+app(?:lication)?\b|\bApplication\(", metin)) and not salt_okur(metin)
+
+
+MAS_KOK = re.compile(r"(?:^|[\n;&|(]\s*)(?:sudo\s+)?mas\s+(?:install|get|purchase|lucky|uninstall|update|upgrade)\b")
+MAS_GEREK = ("`mas` ile kurma/kaldırma yönetici parolası ister, buradan çalışmaz. `mas search ad` ile kimliği bul, uygulama_ac ile "
+             "macappstore://apps.apple.com/app/id<kimlik> sayfasını aç; Al düğmesine ve Apple Kimliği onayına kullanıcı basar.")
+
+
+def yonlendir(metin):
+    """Onay verilse de çalışamayacak komut için doğru yolu söyler; yoksa None."""
+    return BETIK_GEREK if apple_olayi(metin) else MAS_GEREK if MAS_KOK.search(metin) else None
+
+
 CALISTIRICI = {"python", "python3", "swift", "node", "ruby", "perl", "bash", "sh", "zsh", "osascript", "uv", "deno", "bun"}
 
 
@@ -617,6 +638,10 @@ def _tek(argv, dizin, boruya_giriyor, _derinlik=0):
     if ad == "brew" and args and args[0] in ("install", "reinstall", "upgrade", "link", "unlink", "tap", "untap",
                                              "services", "bundle", "postinstall", "pin", "unpin", "cleanup", "autoremove"):
         return "sor", f"Homebrew ile sistem geneli değişiklik: brew {args[0]}"
+    if ad == "mas" and args and args[0] in ("install", "get", "purchase", "lucky", "uninstall", "update", "upgrade"):
+        return "red", MAS_GEREK
+    if ad == "mas" and args and args[0] in ("reset", "signout"):
+        return "sor", f"App Store oturumu/önbelleği: mas {args[0]}"
     if ad in DIS_SUREC:
         return "sor", f"{ad}: komut korumalı alanın dışındaki bir süreçte çalışır"
     return "serbest", ""
@@ -800,7 +825,9 @@ def _ag_sinifi(argv):
             args[1] in ("view", "clone", "list", "download", "repos", "issues", "prs", "code") else "opak"
     if ad in ("dig", "host", "nslookup", "ping", "traceroute", "whois"):
         return "opak" if any(a in ("-f", "-i") for a in args) else "ag"
-    if ad in ("rustup", "swiftly", "mas", "conda", "mamba", "pipx", "gem", "aria2c", "http", "xh", "uvx", "npx",
+    if ad == "mas":
+        return "ag" if args[:1] in (["search"], ["lookup"], ["info"], ["list"], ["outdated"]) else "opak"
+    if ad in ("rustup", "swiftly", "conda", "mamba", "pipx", "gem", "aria2c", "http", "xh", "uvx", "npx",
               "poetry", "bundle", "mise", "asdf", "deno"):
         return "opak"  # yerel betik/ayar çalıştırabilen ya da dosya gönderebilen araçlar: onaylı çalıştırılır
     if ad in YEREL_ARAC:
@@ -1178,7 +1205,9 @@ def calistir(komut, dizin, zaman_asimi=120, iptal=None, onayli=False, yerel=True
     sonuc = {"cikis_kodu": p.returncode, "cikti": _kes(metin), "sure_sn": round(time.monotonic() - t0, 1)}
     if okuyucu.is_alive():
         sonuc["arka_plan"] = "komutun arka plana attığı süreç(ler) çalışmaya devam ediyor"
-    if not onayli and "operation not permitted" in metin.lower():
+    if p.returncode and "(-10004)" in metin:
+        sonuc["not"] = BETIK_GEREK
+    elif not onayli and "operation not permitted" in metin.lower():
         sonuc["not"] = ("Çekirdek koruması bir işlemi engelledi. Onaysız komutlar kullanıcı klasörlerindeki (Belgeler, "
                         "Masaüstü, projeler…) MEVCUT dosyaları değiştiremez/silemez/üzerine taşıyamaz (yeni dosya "
                         "oluşturabilir), kabuk/git/oturum açılış ayarlarına yazamaz; sırlar okunamaz. Dosya düzenlemek için "

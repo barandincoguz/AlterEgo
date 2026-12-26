@@ -78,6 +78,10 @@ public final class SessionStore {
     /// Model hazır değilken pencereden bağımsız `sistem_durumu` yoklaması: ilk `fastWindow` boyunca `fast`, sonra `slow`.
     var modelWatchTiming = (fast: Duration.seconds(3), fastWindow: Duration.seconds(180), slow: Duration.seconds(30))
     private static let modelStartGrace: TimeInterval = 60
+    /// Arka plan `iptal`i bu sürede sonuçlandırmazsa (yanıt vermeyen bir araç) süreç yeniden başlatılır.
+    /// Python'un kendi düzgün kapanma payı 6 sn'dir; bu süre ondan uzun olmalı.
+    var cancelGrace = Duration.seconds(10)
+    private var cancelWatchTask: Task<Void, Never>?
 
     private var closedRequestIDs: Set<String> = []
     private var consumedApprovalIDs: Set<String> = []
@@ -173,7 +177,22 @@ public final class SessionStore {
     public func reconnect() async {
         Self.logger.notice("session_reconnect_requested")
         autoReconnectUsed = false
+        await reopen()
+    }
+
+    /// Arka planı yeniden başlatır ve açık sohbeti ona geri yükler: yeni süreç boş bellekle açılır.
+    private func reopen() async {
+        let conversation = currentConversationID
         await connect()
+        let history = resumePayload(from: storedTurns)
+        guard !history.isEmpty, currentConversationID == conversation, let transport = activeTransport else { return }
+        let reqID = makeRequestID(prefix: "yukle")
+        pendingUtilityRequests[reqID] = "gecmis_yukle"
+        do {
+            try await transport.send(.gecmisYukle(istek: reqID, turlar: history))
+        } catch {
+            pendingUtilityRequests.removeValue(forKey: reqID)
+        }
     }
 
     public func refreshSystemStatus() async {
@@ -585,9 +604,16 @@ public final class SessionStore {
             pendingApproval = nil
         }
         Self.logger.notice("session_cancel_sent req=\(targetID, privacy: .public)")
+        cancelWatchTask?.cancel()
+        cancelWatchTask = Task { [weak self, cancelGrace] in
+            try? await Task.sleep(for: cancelGrace)
+            guard !Task.isCancelled else { return }
+            await self?.forceCancel(targetID)
+        }
         do {
             try await transport.send(.iptal(istek: targetID))
         } catch {
+            cancelWatchTask?.cancel()
             if activeRequestID == targetID || pendingSubmissionRequestID == targetID {
                 isCancelingActiveTask = false
                 if let idx = turnIndex(for: targetID), !turns[idx].status.isTerminal {
@@ -595,6 +621,27 @@ public final class SessionStore {
                 }
             }
             statusNotice = "İptal komutu gönderilemedi."
+        }
+    }
+
+    /// Arka plan iptali sonuçlandırmadı: süreci yeniden başlatır, sohbeti ekranda ve modelin bağlamında tutar.
+    private func forceCancel(_ targetID: String) async {
+        guard isCancelingActiveTask, (activeRequestID ?? pendingSubmissionRequestID) == targetID else { return }
+        Self.logger.error("session_cancel_forced req=\(targetID, privacy: .public)")
+        cancelWatchTask = nil  // connect() bu görevin içinde çalışır; kendini iptal etmesin
+        if let idx = turnIndex(for: targetID) {
+            turns[idx].status = .canceled
+            turns[idx].finalResponse = "Durduruldu. Süren adım yanıt vermediği için arka plan yeniden başlatıldı. O adım kısmen uygulanmış olabilir; kontrol edin."
+            for step in turns[idx].toolSteps.indices where turns[idx].toolSteps[step].state == .running {
+                turns[idx].toolSteps[step].state = .failed
+            }
+        }
+        connectionState = .connecting
+        if pendingNewSessionAfterCancel {
+            await connect()
+            resetSessionForNewChat()
+        } else {
+            await reopen()
         }
     }
 
@@ -1131,7 +1178,7 @@ public final class SessionStore {
             Self.logger.notice("session_auto_reconnect")
             lastReadyAt = nil  // Yeni süreç ilk olayını almadan çökerse bütçe yeniden kazanılmaz.
             connectionState = .connecting
-            Task { [weak self] in await self?.connect() }
+            Task { [weak self] in await self?.reopen() }
             return
         }
         connectionState = .disconnected(reason: "Arka plan süreci kapandı (kod: \(exitCode)). Yeniden bağlanarak devam edebilirsiniz.")
@@ -1147,6 +1194,8 @@ public final class SessionStore {
         modelPollTask = nil
         modelWatchTask?.cancel()
         modelWatchTask = nil
+        cancelWatchTask?.cancel()
+        cancelWatchTask = nil
         listenerTask?.cancel()
         listenerTask = nil
         resetInFlightState()

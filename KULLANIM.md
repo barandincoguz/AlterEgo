@@ -206,8 +206,10 @@ Merkezi onay isteyen işlemler
   tanınmayan dosya türü. Belge, görsel, ses, video, klasör ve kurulu uygulama sorulmadan açılır. Terminaldeki `open` hep sorulur;
 - `brew install/upgrade/…`, docker/tmux/screen gibi komutu korumalı alanın dışında çalıştıran araçlar, Terminal'de
   betik açma;
+- hatırlatıcı silme;
 - ekranda Gönder/Sil/Öde/Giriş benzeri düğmeler; terminalden ya da Python'dan arayüz otomasyonu (onay kapısını
   atlayabileceği için);
+- `uygulama_betigi`: bir uygulamayı AppleScript ile yönetme (aşağıya bak);
 - kabuk/git ayar dosyalarına, oturum açılışı (LaunchAgents) ve Uygulamalar klasörlerine yazma;
 - dışarıdan okunan bir içerikten (web, e-posta, dosya) sonra, sen "hatırla" demeden kalıcı hafızaya yazma;
 - terminalin `onayli` çalıştırması (aşağıya bak).
@@ -239,6 +241,40 @@ Terminal çekirdek (sandbox) kuralları, komut nasıl yazılırsa yazılsın (`b
   silme yalnız Çöp'e taşıyarak yapılır. Anahtar/token/parola içeren ortam değişkenleri komutlara aktarılmaz.
   Korunan klasörlerin üst klasörleri yeniden adlandırılamaz. Onaysız komut hiçbir depoya git kancası (`.git/hooks`)
   yazamaz. Ajan worktree'sinden ana deponun dalları, ayarı ve kancaları değiştirilemez.
+
+## Hazır aracı olmayan işler
+Hazır araçlar kısayoldur, sınır değildir. Yolu model seçer:
+1. **Hazır araç** varsa onu kullanır (hatırlatıcı, dosya, belge, web, Google…).
+2. **Bir Mac uygulamasındaki bilgi ya da işlem** (Kişiler, Notlar, Müzik, Takvim…) için `uygulama_betigi` ile AppleScript yazar.
+   Betiğin tamamını onay penceresinde görürsün. İlk kullanımda macOS her uygulama için ayrıca izin sorar.
+3. **Kurulum ve sistem işi** için `terminal`: `brew install --cask …` (onay ister). Yalnız App Store'da olan uygulamanın mağaza
+   sayfasını açar; "Al" düğmesine ve Apple Kimliği onayına sen basarsın, çünkü App Store'un komut satırı yönetici parolası ister.
+4. **Yalnız ekrandan yapılabilen iş** için `bilgisayar` (ekranı görüp tıklar).
+
+Adımlar birbirine bağlanır: "Kişiler'deki adları Excel'e dök" önce Kişiler'i okur, sonra `.xlsx` yazar. Uzun çıktı
+`~/.alterego/ciktilar` altında yalnız senin okuyabildiğin bir dosyada durur; bir gün sonraki ilk uzun çıktıda silinir.
+
+`uygulama_betigi` terminalin korumalı alanında çalışmaz: macOS oradan uygulamalara AppleScript gönderilmesini onay
+verilse de engeller. Bu yüzden betik önceden denetlenir: AppleScript'in kabuk, dosya okuma/yazma, pano, adres açma ve ham olay
+komutları kapalıdır; hedef uygulama adı açık yazılmalıdır; Terminal, Finder, System Events, Sistem Ayarları, Kestirmeler ve parola
+yöneticileri hedef olamaz. Uygulamanın kendi komutları ise çalışır (ör. Mail'de gönderme, belge kaydetme, tarayıcıda adres
+değiştirme): betiği okuyup öyle onayla. AppleScript desteği olmayan uygulamalarda iş ekrandan yapılır.
+
+## Ekran denetimi (Freefall) koparsa
+Freefall istemcisi çökerse, donarsa ya da ekranı göndermeyi keserse uygulama bunu kendisi fark eder ve yenisini açar.
+Kapanma hemen, donma yaklaşık 6 sn'de anlaşılır. Kapsülde "Freefall kapandı; yeniden açılıyor (1/2)" yazar.
+
+- Görev baştan başlamaz. Yeni istemci önce ekrana bakar, yapılmış adımları bilir ve kaldığı yerden sürer.
+- Bir görevde en çok 2 kez yeniden açılır. Yine olmazsa hangi adımların yapıldığını söyleyip durur.
+- **Hiçbir şey iki kez gönderilmez:** onayladığın bir adım (gönder, sil, öde) gittikten sonra kopma olursa görev kendiliğinden
+  sürmez. Beklenen sonuç biliniyorsa yeni istemci yalnız ekrana bakar, bilinmiyorsa durumun belirsiz olduğu sana söylenir.
+- Sen onayı düşünürken kopma olursa yanıtın beklenir. Onaylarsan adım yeni ekranda bir kez daha sorulur, çünkü ilki gönderilmemiştir.
+- Fareye dokunduysan, `Esc×2` ya da `Durdur` dediysen, macOS izni eksikse veya ekran kilitliyse yeniden açılmaz.
+- Sürüş kipinde ölen istemcinin basılı bıraktığı ⌘, ⇧, ⌥, ⌃ ve fare düğmeleri serbest bırakılır.
+- Arka plan süreci çökerse uygulama onu bir kez kendiliğinden yeniden açar ve sohbeti geri yükler. Tekrar çökerse `⌘R` ile bağlan;
+  sohbet yine hatırlanır.
+
+Kopmalar `~/.alterego/iz` altındaki günlük dosyaya `freefall_koptu` diye yazılır (neden ve adım sayısı; ekran içeriği yazılmaz).
 
 ## Kurulum adımları (bir kez)
 1. **Google** için [kişisel masaüstü istemcisi oluştur](https://console.cloud.google.com/auth/overview/personal?apis=ws%2Cwsmcp%2Ctasksmcp&clientType=desktop&isAgent=true).
@@ -328,7 +364,8 @@ Kod geri dönüşü OAuth iznini veya kullanıcı verilerini değiştirmez.
   ile "mevcut"u açılış anında ayırır); böyle araçlar `onayli` çalıştırma ister ya da çıktıyı geçici klasöre yazar.
 - Freefall odak bilinmediğinde Enter için gereksiz onay isteyebilir (beyin bu yüzden düğme adını tercih eder).
 - İptal (Ctrl-C) model akışını, terminal komutlarını ve ekran görevini durdurmayı dener. ffmpeg/Whisper/Kestirme/tarayıcı
-  gibi uzun araç adımları ise o adım bitince durur. Uygulamada iptal bekleyen onayı hemen bırakır (Vazgeç sayılır); terminal
+  gibi uzun araç adımları ise o adım bitince durur. Uygulamada süren adım 10 sn içinde durmazsa arka plan süreci yeniden
+  başlatılır; sohbet ekranda ve bağlamda kalır, o adım yarım uygulanmış olabilir. İptal bekleyen onayı hemen bırakır (Vazgeç sayılır); terminal
   oturumunda açık onay 2 dk sonra kendiliğinden "Vazgeç" sayılır.
 - Google etiket listesi ve dar filtreli Takvim sorgusu canlı sınandı. Yazma testleri sentetik ve
   reddedilen isteklerle sınırlıdır. Gerçek gönderim, davet ve silme yapılmadı.

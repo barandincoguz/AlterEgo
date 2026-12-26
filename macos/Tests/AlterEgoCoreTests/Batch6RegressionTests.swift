@@ -185,6 +185,9 @@ struct Batch6RegressionTests {
 
     @Test("BUG-01/02: SubprocessStdioTransport delivers ordered JSONL lines before terminated")
     func subprocessTransportDeliversOrderedLinesBeforeTerminated() async throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("ya-gunluk-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: home) }
         let count = 200
         let script = """
         i=1
@@ -196,7 +199,8 @@ struct Batch6RegressionTests {
         """
         let transport = SubprocessStdioTransport(
             executableURL: URL(fileURLWithPath: "/bin/sh"),
-            arguments: ["-c", script]
+            arguments: ["-c", script],
+            environmentOverrides: ["ALTEREGO_EV": home.path]
         )
         let stream = try await transport.start()
         var received: [String] = []
@@ -222,13 +226,17 @@ struct Batch6RegressionTests {
         #expect(received == expected)
         #expect(sawTerminated)
         #expect(terminatedCode == 0)
+        // Günlük arka planın veri klasörüne yazılır: başka klasörle çalışan süreç (testler) kullanıcının çökme kaydını ezmez.
+        let log = try String(contentsOf: home.appendingPathComponent("ui-backend.log"), encoding: .utf8)
+        #expect(log.contains("hata izi: İstanbul"))
     }
 
     @Test("BUG-01/02: SubprocessStdioTransport does not crash with SIGPIPE when sending after exit")
     func subprocessTransportIgnoresSIGPIPEOnSendAfterExit() async throws {
         let transport = SubprocessStdioTransport(
             executableURL: URL(fileURLWithPath: "/bin/sh"),
-            arguments: ["-c", "exit 0"]
+            arguments: ["-c", "exit 0"],
+            environmentOverrides: ["ALTEREGO_EV": FileManager.default.temporaryDirectory.path]
         )
         let stream = try await transport.start()
         for await _ in stream {}
@@ -617,5 +625,103 @@ struct Batch6RegressionTests {
 
         #expect(box.createdCount == 1)
         #expect(await second.startCount == 0)
+    }
+
+    /// İlk süreç hazır, bir tur tamamlanmış, ikinci görev bir araçta takılı. İlk süreç `iptal`e yanıt vermez.
+    @MainActor private func makeStuckStore(grace: Duration, archiveDir: URL) async throws
+        -> (store: SessionStore, box: TransportBox, first: ControllableTransport, second: ControllableTransport, stuckID: String) {
+        let (first, second) = (ControllableTransport(), ControllableTransport())
+        let box = TransportBox([first, second])
+        let store = SessionStore(transportFactory: { box.next() }, archive: ConversationArchive(directory: archiveDir))
+        store.cancelGrace = grace
+        await store.connect()
+        await first.emit(.event(.gecmis(istek: "init-1", veriler: [], ozel: false)))
+        #expect(await waitUntil { store.connectionState.isReady })
+        _ = await store.sendMessage("İlk soru")
+        guard case .sohbet(let doneID, _)? = await first.recordedCommands().last else { throw TransportError.writeFailed }
+        await first.emit(.event(.basladi(istek: doneID)))
+        await first.emit(.event(.sonuc(istek: doneID, gorev: "g1", durum: "yanit", yanit: "İlk yanıt", kanit: nil, sure: 0.1, ekranSonucu: nil)))
+        #expect(await waitUntil { !store.isBusy && store.turns.count == 1 })
+        _ = await store.sendMessage("Anımsatıcıyı sil")
+        guard case .sohbet(let stuckID, _)? = await first.recordedCommands().last else { throw TransportError.writeFailed }
+        await first.emit(.event(.basladi(istek: stuckID)))
+        await first.emit(.event(.arac(istek: stuckID, ad: "bilgisayar", uygulama: "Reminders", sadeceOku: false, surus: true)))
+        #expect(await waitUntil { store.turns.count == 2 && store.turns.last?.toolSteps.count == 1 })
+        return (store, box, first, second, stuckID)
+    }
+
+    @Test("İptale yanıt vermeyen arka plan süre dolunca yeniden başlar; sohbet ekranda ve bağlamda kalır")
+    @MainActor func unresponsiveCancelRestartsBackend() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ya-iptal-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let (store, box, _, second, _) = try await makeStuckStore(grace: .milliseconds(80), archiveDir: dir)
+
+        await store.cancelActiveTask()
+        #expect(store.isCanceling && box.createdCount == 1)
+        #expect(await waitUntil { box.createdCount == 2 && !store.isBusy && !store.isCanceling })
+        let turn = try #require(store.turns.last)
+        #expect(turn.status == .canceled)
+        #expect(turn.finalResponse.contains("kontrol edin"))  // yarım kalmış olabilecek adım gizlenmez
+        #expect(turn.toolSteps.allSatisfy { $0.state != .running })
+        #expect(store.freefallState == .idle)
+
+        await second.emit(.event(.gecmis(istek: "init-2", veriler: [], ozel: false)))
+        #expect(await waitUntil { store.connectionState.isReady })
+        #expect(store.turns.map(\.userPrompt) == ["İlk soru", "Anımsatıcıyı sil"])
+        var restored: [String] = []
+        for case .gecmisYukle(_, let turlar) in await second.recordedCommands() { restored += turlar.map(\.kullanici) }
+        #expect(restored == ["İlk soru"])
+        #expect(await store.sendMessage("Devam"))
+    }
+
+    @Test("Arka plan çökerse yeniden açılır ve sohbeti hatırlar; elle yeniden bağlanınca da", arguments: [false, true])
+    @MainActor func crashedBackendRemembersConversation(manual: Bool) async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ya-cokme-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let (store, box, first, second, _) = try await makeStuckStore(grace: .seconds(30), archiveDir: dir)
+        if manual {
+            await store.reconnect()
+        } else {
+            await first.emit(.terminated(exitCode: 9))
+        }
+        #expect(await waitUntil { box.createdCount == 2 && !store.isBusy })
+        var restored: [String] = []
+        for _ in 0..<150 where restored.isEmpty {
+            for case .gecmisYukle(_, let turlar) in await second.recordedCommands() { restored += turlar.map(\.kullanici) }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(restored == ["İlk soru"])
+        await second.emit(.event(.gecmis(istek: "init-2", veriler: [], ozel: false)))
+        #expect(await waitUntil { store.connectionState.isReady })
+        #expect(store.turns.map(\.userPrompt) == ["İlk soru", "Anımsatıcıyı sil"])
+        #expect(await store.sendMessage("Devam"))
+    }
+
+    @Test("Yeni sohbet isteği, takılan görev zorla durdurulunca da yerine gelir")
+    @MainActor func newSessionAfterForcedCancel() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ya-iptal-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let (store, box, _, second, _) = try await makeStuckStore(grace: .milliseconds(80), archiveDir: dir)
+        await store.startNewSession()
+        #expect(await waitUntil { box.createdCount == 2 && store.turns.isEmpty && !store.isBusy })
+        await second.emit(.event(.gecmis(istek: "init-2", veriler: [], ozel: false)))
+        #expect(await waitUntil { store.connectionState.isReady })
+        #expect(store.turns.isEmpty)
+        for case .gecmisYukle in await second.recordedCommands() { Issue.record("Yeni sohbete eski geçmiş yüklendi") }
+    }
+
+    @Test("Zamanında biten iptalde arka plan yeniden başlatılmaz; sonraki göreve de dokunulmaz")
+    @MainActor func timelyCancelKeepsBackend() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ya-iptal-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let (store, box, first, _, stuckID) = try await makeStuckStore(grace: .milliseconds(150), archiveDir: dir)
+        await store.cancelActiveTask()
+        await first.emit(.event(.sonuc(istek: stuckID, gorev: "g2", durum: "iptal", yanit: "Durduruldu.", kanit: nil, sure: 0.1, ekranSonucu: nil)))
+        #expect(await waitUntil { !store.isBusy })
+        _ = await store.sendMessage("Yeni iş")
+        try? await Task.sleep(for: .milliseconds(300))
+        #expect(box.createdCount == 1)
+        #expect(store.isBusy && !store.isCanceling)
+        #expect(store.turns.contains { $0.finalResponse == "Durduruldu." })
     }
 }

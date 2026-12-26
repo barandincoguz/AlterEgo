@@ -30,6 +30,12 @@
 	<true/>
 	<key>NSAppleEventsUsageDescription</key>
 	<string>AlterEgo, uygulamaları sizin isteğinizle kontrol etmek için Apple Events kullanır.</string>
+	<key>NSContactsUsageDescription</key>
+	<string>Kişiler uygulamasındaki bilgileri, siz istediğinizde ve onayladığınızda okumak için.</string>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>Takvim uygulamasındaki etkinlikleri, siz istediğinizde ve onayladığınızda kullanmak için.</string>
+	<key>NSRemindersFullAccessUsageDescription</key>
+	<string>Anımsatıcıları, siz istediğinizde eklemek, listelemek ve silmek için.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Bas-konuş komutlarını yerel olarak yazıya dökmek için.</string>
 	<key>NSPrincipalClass</key>

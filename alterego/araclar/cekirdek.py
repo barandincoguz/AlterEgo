@@ -454,6 +454,8 @@ def uygulama_ac(b, hedef, tarayici=None):
     from ..hafiza import gizli_mi
     if gizli_mi(h):
         raise AracHatasi("Adres parola/anahtar benzeri bir değer içeriyor; açılmadı.")
+    if re.fullmatch(r"macappstore://apps\.apple\.com/(?:[a-z]{2}/)?app/(?:[\w%-]+/)?id\d+", h):
+        return _ac(b, h, tarayici)  # yalnız mağaza sayfasını gösterir; indirmeyi kullanıcı başlatır
     sema = re.match(r"^([A-Za-z][A-Za-z0-9+.-]*):", h)
     neden = None
     if sema and sema.group(1).lower() == "file":

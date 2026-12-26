@@ -390,8 +390,10 @@ def test_mac_osa_separator_kestirme_zaman_ve_ocr_jpeg_fallback(monkeypatch):
     from alterego.araclar import mac
     from PIL import Image
     yakalanan = []
-    monkeypatch.setattr(subprocess, "run", lambda cmd, **k: (yakalanan.append(cmd) or SimpleNamespace(returncode=0, stdout="ok", stderr="")))
-    mac.osa("on run argv\nreturn item 1 of argv\nend run", "-flag")
+    monkeypatch.setattr(subprocess, "Popen", lambda cmd, **k: (yakalanan.append(cmd) or SimpleNamespace(
+        returncode=0, communicate=lambda timeout=None: ("ok\n", ""))))
+    assert mac.osa("on run argv\nreturn item 1 of argv\nend run", "-flag") == "ok"
+    monkeypatch.undo()
     assert "--" in yakalanan[0] and yakalanan[0].index("--") < yakalanan[0].index("-flag")
 
     b = _bag(mod="etkilesimli")

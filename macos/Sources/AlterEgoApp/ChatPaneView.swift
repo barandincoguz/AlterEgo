@@ -167,7 +167,7 @@ struct ChatPaneView: View {
             return "Devam etmek için açık onay penceresini yanıtlayın"
         }
         if store.isCanceling {
-            return "İptal isteği backend sürecine iletildi…"
+            return "Durduruluyor… Süren adım yanıt vermezse birkaç saniye içinde zorla kapatılır."
         }
         if store.isBusy {
             return "Tek görev kuralı etkin · Durdurmak için ⌘."

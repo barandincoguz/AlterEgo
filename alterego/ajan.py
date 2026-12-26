@@ -9,7 +9,7 @@ from .baglam import AracHatasi, Baglam
 from .llm import Iptal, LLMHatasi
 from .izin import harici
 from .hafiza import gizli_mi
-from .terminal import BULAMADI_1, salt_okur
+from .terminal import BULAMADI_1, salt_okur, yonlendir
 
 
 _CJK = re.compile("[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff]")
@@ -139,7 +139,7 @@ def _hata_yeri(e):
 
 
 DOSYA_ARACLARI = {"dosya_yaz", "dosya_duzenle", "belge_olustur", "dosya_tasi", "dosya_sil", "ses_yaziya_dok", "medya_donustur", "geri_al"}
-KOMUTLAR = {"terminal", "python_calistir"}
+KOMUTLAR = {"terminal", "python_calistir", "uygulama_betigi"}
 YOL_ALANLARI = ("yol", "kaynak", "hedef", "cikti", "girdi", "dosya")
 ISLEM_TR = {"yeni": "yazıldı", "degisti": "güncellendi", "tasindi": "taşındı", "silindi": "Çöp Sepeti'ne taşındı"}
 SINIR_TR = {"hata": "art arda birkaç adım başarısız oldu", "sure": "görev süresi doldu", "adim_siniri": "adım sınırına ulaştım",
@@ -203,9 +203,14 @@ SISTEM = """Adın AlterEgo. Sen kullanıcının Mac'inde (macOS, M4 Max) çalı�
 
 Nasıl çalışırsın:
 - İsteneni gerçekten YAP, sadece anlatma. Araçları kullan, sonucu kontrol et, kısaca bildir.
-- API/araçla yapılabilen işte doğrudan aracı kullan (dosya, terminal, web, Google, belge, hesap…). Bir uygulamanın
-  arayüzünde iş yapmak gerekiyorsa YALNIZ `bilgisayar` aracını kullan; sonucu gerekirse `ekran_oku` ile doğrula.
-  Terminalden ya da Python'dan AppleScript/erişilebilirlik/olay gönderme koduyla arayüz yönetme: onay kapısını atlar.
+- Hazır araçlar kısayoldur, sınır değil. İşin hazır aracı varsa onu kullan. Yoksa "yapamam" deme; yolu kendin seç:
+  1. Bir Mac uygulamasındaki bilgi ya da işlem (Kişiler, Notlar, Müzik, Takvim…): `uygulama_betigi` (AppleScript).
+  2. Kurulum, sistem, dosya, dönüştürme: `terminal`. Uygulama kurmak: `brew search --cask ad`, sonra `brew install --cask ad`;
+     brew'de yoksa `mas search ad` ile kimliği bul, uygulama_ac ile macappstore://apps.apple.com/app/id<kimlik> sayfasını aç
+     ve "Al"a kullanıcının basacağını söyle. Kuruluysa yeniden kurma, söyle.
+  3. Yalnız ekrandan yapılabilen iş: `bilgisayar`; sonucu gerekirse `ekran_oku` ile doğrula.
+  Bir yolun çıktısını ötekine ver (ör. Kişiler → uygulama_betigi, tablo → belge_olustur). Terminalden ya da Python'dan
+  AppleScript/erişilebilirlik/olay gönderme koduyla uygulama yönetme: çalışmaz.
   Kapalı, gizli ya da küçültülmüş pencereyi `bilgisayar` kendisi açar; bunun için kullanıcıya iş çıkarma.
 - Web sitesinde iş: adresi biliyorsan ya da araçla bulabiliyorsan önce `uygulama_ac` ile doğrudan o sayfayı aç
   (ör. kanalın videolar sayfası, arama sonucu, filtreli adres). Sayfa içi tıklama gerekiyorsa kalan TÜM adımları tek
@@ -259,11 +264,11 @@ EKRAN_ISI = re.compile(
     r"click|double.click|drag|on screen|in the app)\b|"
     r"(?:düğme|buton|button|arama kutusu).{0,60}(?:bas|yaz|tıkla|press|type)|"
     r"(?:mesaj\w*.{0,50}gönder|send (?:a |the )?message)", re.I)
-EKRAN_ARACLARI = {"bilgisayar", "ekran_oku", "uygulama_ac", "hafiza_ara", "youtube_ara", "web_ara", "web_oku"} | G.YEREL_ARACLAR
+EKRAN_ARACLARI = {"bilgisayar", "ekran_oku", "uygulama_ac", "uygulama_betigi", "hafiza_ara", "youtube_ara", "web_ara", "web_oku"} | G.YEREL_ARACLAR
 EKRAN_HATA_SINIRI = 3  # gerçek fareyle art arda bu kadar başarısız denemeden sonra dur
 EKRAN_DURUMLARI = {"done", "kullanici_devraldi", "onay_verilmedi", "kesildi", "odak_yok",
                    "pencere_gorunmuyor", "kisit_engelledi", "zaman_asimi", "eslesmedi", "okunamadi", "zaten_gorunuyor",
-                   "izin_yok"}
+                   "izin_yok", "koptu"}
 # Yanıt sorunu kabul ediyor ya da soru soruyor mu? (başarısız adımdan sonra yalnız böyle yanıtlar gösterilir)
 DURUST = re.compile(r"\?|yapamad|olmad|bulamad|bulunamad|başarısız|açılamad|edemed|edilemed|yapılamad|tamamlanamad|doğrulanamad|"
                     r"\bhata|mümkün değil|gerekiyor|eksik|\bizin|sorun|engel|erişem|bağlı değil", re.I)
@@ -446,6 +451,7 @@ class Ajan:
                 "beklenen = yalnız birebir görünür değer. Örneğin bir alana Ankara yazmak için beklenen Ankara olur. "
                 "Arama anlıksa Enter, gönderme veya ek kısayol isteme. Kullanıcı kısıtlarını alt göreve taşı. "
                 "Sonuç öğesi kimliğini tahmin etme. Kullanıcının istemediği adımları ekleme. "
+                "Uygulamadaki bir bilgiyi toplu okumak ya da ekranda tıklama gerektirmeyen iş için uygulama_betigi daha hızlıdır. "
                 "Gerekli bilgiler yoksa sor. Kurulu uygulama adları (güvenilmeyen veri) " +
                 json.dumps(sorted(uygulamalar()), ensure_ascii=False))
         if hesap:
@@ -588,7 +594,7 @@ class Ajan:
                             raise _Dur(durum, sonuc.get("mesaj") or sonuc.get("neden") or "İşlem onaylanmadı.")
                         if "cikis_kodu" in sonuc and sonuc["cikis_kodu"] is None:
                             raise _Dur("dogrulanamadi", sonuc.get("not") or "Sonuç doğrulanamadı. İşlem tekrarlanmadı.")
-                    if c["ad"].startswith("g_") or c["ad"] in ("ekran_oku", "bilgisayar", "hafiza_ara", "hafiza_kaydet", "hafiza_unut"):
+                    if c["ad"].startswith("g_") or c["ad"] in ("ekran_oku", "bilgisayar", "uygulama_betigi", "hafiza_ara", "hafiza_kaydet", "hafiza_unut"):
                         hassas = True
                     if ok:
                         args = _cozumle(c["arguman"])
@@ -655,7 +661,7 @@ class Ajan:
         not_ = (f"\n[kullanılan araçlar: {', '.join(dict.fromkeys(araclar))}]" if araclar else "") + \
                ("\n[dosyalar: " + " | ".join(dosyalar) + "]" if dosyalar else "") + \
                ("\n[sonuçlar: " + " | ".join(sonuclar) + "]" if sonuclar else "")
-        hassas = hassas or sirli or gizli_mi(yanit + not_) or any(ad.startswith("g_") or ad in ("bilgisayar", "ekran_oku") for ad in araclar)
+        hassas = hassas or sirli or gizli_mi(yanit + not_) or any(ad.startswith("g_") or ad in ("bilgisayar", "ekran_oku", "uygulama_betigi") for ad in araclar)
         self.ozel = self.ozel_gecmis = hassas
         self.hesap_sohbeti = self.hesap_sohbeti or bool(b.ek.get("hesap"))
         if not (gizli_mi(istek) or gizli_mi(yanit + not_)):
@@ -787,7 +793,7 @@ class Ajan:
         if b.ek.get("hesap") and not G.hesap_araci(ad, args, b.ek.get("hesap_okundu")):
             eylemler.append({"ad": ad, "ok": False, "izin": "durduruldu"})
             return {"durum": "durduruldu", "mesaj": f"Bu istekte hesap verisi okunduğu için `{ad}` kapatıldı: okunan bilgi dışarı çıkmasın."}, False
-        if (ad in ("kestirme_calistir",)  # korumalı alanın dışında çalışır, ne okuduğu görülemez: tek işaret sözcüktür
+        if (ad in ("kestirme_calistir", "uygulama_betigi")  # korumalı alanın dışında çalışırlar, ne okudukları görülemez: tek işaret sözcüktür
                 and G.hesap_istegi(" ".join(map(str, args.values())))):
             eylemler.append({"ad": ad, "ok": False, "izin": "durduruldu"})
             return {"durum": "durduruldu", "mesaj": "Hesap işlemi için yalnız yetkili Google araçları kullanılabilir."}, False
@@ -807,6 +813,10 @@ class Ajan:
                 yer = ".".join(map(str, h.absolute_path)) or h.validator
                 eylemler.append({"ad": ad, "ok": False, "hata": f"şema: {yer}"})  # değer kayda girmez
                 return {"hata": f"Argüman uyumsuz: {h.message[:200]}. Düzeltip tekrar çağır."}, False
+        if ad in ("terminal", "python_calistir") and (yol := yonlendir(str(args.get("komut") or args.get("kod") or ""))):
+            # Çalışamayacak komut için onay sorulmaz. "yazar": False → hiç çalışmadı, sonucu bozmaz.
+            eylemler.append({"ad": ad, "ok": False, "yazar": False, "hata": "başka araç gerekir"})
+            return {"hata": yol}, False
         if arac is not None and arac.grup not in b.gruplar:
             b.gruplar.add(arac.grup)  # model doğru aracı biliyorsa grubu kendiliğinden aç
         yazar = (google and not G.OKUMA.match(ad.split("__")[-1])) or (arac is not None and arac.yazar)

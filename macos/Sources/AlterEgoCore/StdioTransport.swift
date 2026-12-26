@@ -440,7 +440,9 @@ public actor SubprocessStdioTransport: StdioTransportProtocol {
         }
 
         // Drain stderr; raw content goes only to the private 0600 log file, never to OSLog.
-        let tail = StderrLogTail()
+        // Günlük arka planın veri klasöründedir; ALTEREGO_EV ile başka klasörde çalışan süreç kullanıcının kaydını ezmez.
+        let tail = StderrLogTail(url: env["ALTEREGO_EV"].map { URL(fileURLWithPath: $0).appendingPathComponent("ui-backend.log") }
+            ?? StderrLogTail.defaultURL)
         let ioMonitor = ProcessIOMonitor(
             inPipe: inPipe,
             outPipe: outPipe,
