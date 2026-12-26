@@ -207,6 +207,76 @@ def test_yarida_kesilen_betik_belirsiz_sayilir(monkeypatch):
     assert mac.uygulama_betigi(_bag(Kabul()), KISILER.replace("return", "copy"))["durum"] == "belirsiz"
 
 
+# ---- Onay kartı: görünmeyen betik çalışmaz ----
+
+def _boyda(n):
+    """Denetimden sonra tam n karakter kalan betik; en sonunda göze çarpan bir satır var."""
+    bas, son = 'tell application "Contacts"\nset x to "', '"\ndelete person 1\nend tell'
+    return bas + "a" * (n - len(bas) - len(son)) + son
+
+
+def test_karta_sigmayan_betik_sorulmaz_ve_calismaz(monkeypatch):
+    monkeypatch.setattr(mac, "osa", lambda *a, **k: pytest.fail("kullanıcının göremediği betik çalıştı"))
+    s = Kabul()
+    with pytest.raises(AracHatasi, match="parça"):
+        mac.uygulama_betigi(_bag(s), _boyda(mac.BETIK_SINIRI + 1))
+    assert not s.sorular
+
+
+def test_siniri_yorumlar_doldurmaz(monkeypatch):
+    monkeypatch.setattr(mac, "osa", lambda *a, **k: "tamam")
+    s = Kabul()
+    mac.uygulama_betigi(_bag(s), "-- " + "açıklama " * 300 + "\n" + KISILER.replace("return", "count"))
+    assert len(s.sorular) == 1 and "açıklama" not in s.sorular[0][1]
+
+
+def test_sinirdaki_betik_macos_penceresinde_sonuna_kadar_gorunur(monkeypatch):
+    """Pencere metni 1.400 karakterde keser: en uzun başlık ve TEKRAR uyarısıyla bile betiğin sonu görünmeli."""
+    from alterego import izin
+    gosterilen = []
+
+    class Pencere:
+        returncode, stdout, stderr = 0, None, None
+
+        def __init__(self, komut, **k):
+            gosterilen.append(komut[-1])
+
+        def poll(self):
+            return 0
+
+        def communicate(self, timeout=None):
+            return "Onayla\n", ""
+    betik = _boyda(mac.BETIK_SINIRI)
+    monkeypatch.setattr(mac, "betik_denetle", lambda _: (betik, ["Uzun Adlı Uygulama " * 20]))
+    monkeypatch.setattr(mac, "_derle", lambda _: None)
+    monkeypatch.setattr(mac, "osa", lambda *a, **k: "tamam")
+    monkeypatch.setattr(izin.subprocess, "Popen", Pencere)
+    b = _bag(izin.PencereSorucu())
+    for _ in range(2):
+        mac.uygulama_betigi(b, betik)
+    assert len(gosterilen) == 2 and gosterilen[1].startswith("TEKRAR") and all(m.endswith(betik) for m in gosterilen)
+
+
+def test_gorunmez_karakterli_betik_sorulmaz(monkeypatch):
+    """Yön değiştiren ya da sıfır genişlikli karakter kartta çizilmez: görünen metin çalışacak betikten farklı olurdu."""
+    monkeypatch.setattr(mac, "osa", lambda *a, **k: pytest.fail("karttakinden farklı betik çalıştı"))
+    s = Kabul()
+    for gizli in ("\u202e", "\u200b"):
+        with pytest.raises(AracHatasi, match="görünmeyen"):
+            mac.uygulama_betigi(_bag(s), f'tell application "Contacts" to count (every person whose name is "Ay{gizli}şe")')
+    assert not s.sorular
+
+
+def test_model_uzun_betigi_bolunce_is_biter(monkeypatch):
+    monkeypatch.setattr(mac, "osa", lambda *a, **k: "tamam")
+    s = Kabul()
+    a = _ajan(s, [[("uygulama_betigi", {"betik": _boyda(3000)})],
+                  [("uygulama_betigi", {"betik": 'tell application "Contacts" to count every person'})], "Bitti."])
+    r = a.calistir("kişilerimi say")
+    assert len(s.sorular) == 1 and str(mac.BETIK_SINIRI) in a.llm.gelen[1][0][-1]["content"]
+    assert r["durum"] == "tamam" and r["yanit"].startswith("Bitti.")
+
+
 # ---- Terminalden AppleScript: boşuna onay sorulmaz ----
 
 @pytest.mark.parametrize("ad,args", [

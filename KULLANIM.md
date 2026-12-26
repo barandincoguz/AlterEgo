@@ -246,7 +246,8 @@ Terminal çekirdek (sandbox) kuralları, komut nasıl yazılırsa yazılsın (`b
 Hazır araçlar kısayoldur, sınır değildir. Yolu model seçer:
 1. **Hazır araç** varsa onu kullanır (hatırlatıcı, dosya, belge, web, Google…).
 2. **Bir Mac uygulamasındaki bilgi ya da işlem** (Kişiler, Notlar, Müzik, Takvim…) için `uygulama_betigi` ile AppleScript yazar.
-   Betiğin tamamını onay penceresinde görürsün. İlk kullanımda macOS her uygulama için ayrıca izin sorar.
+   Betiğin tamamını onay penceresinde görürsün. 1.000 karakteri aşan ya da görünmeyen karakter taşıyan betik sana sorulmaz ve
+   çalışmaz; model işi daha kısa betiklere böler, her parça ayrı onay ister. İlk kullanımda macOS her uygulama için ayrıca izin sorar.
 3. **Kurulum ve sistem işi** için `terminal`: `brew install --cask …` (onay ister). Yalnız App Store'da olan uygulamanın mağaza
    sayfasını açar; "Al" düğmesine ve Apple Kimliği onayına sen basarsın, çünkü App Store'un komut satırı yönetici parolası ister.
 4. **Yalnız ekrandan yapılabilen iş** için `bilgisayar` (ekranı görüp tıklar).

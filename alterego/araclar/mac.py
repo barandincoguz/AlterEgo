@@ -4,9 +4,9 @@ from pathlib import Path
 from . import arac
 from .. import ayar, terminal as T
 from ..baglam import AracHatasi
-from ..izin import BelirsizSonuc, harici
+from ..izin import BelirsizSonuc, harici, temiz
 from ..llm import Iptal
-from .cekirdek import _altinda, komut_goster
+from .cekirdek import _altinda
 
 
 def _osa_hatasi(stderr):
@@ -48,6 +48,7 @@ _YASAK = re.compile(r"\b(?:script|javascript|framework|clipboard|machine|eof|wri
 _KAPALI = {"finder", "system events", "system settings", "system preferences", "keychain access", "passwords", "1password", "bitwarden", "alterego"}
 _TR_EK = {"kişiler": "Contacts", "kişilerim": "Contacts", "rehber": "Contacts", "finder": "Finder"}
 UZUN_CIKTI, DOSYALIK_CIKTI = 4000, 1000
+BETIK_SINIRI = 1000  # onay kartında en uzun başlıkla birlikte tamamı görünür (bkz. izin.PencereSorucu, 1400)
 
 
 def _kurulu_ad(ad):
@@ -100,6 +101,16 @@ def betik_denetle(betik):
     return "\n".join(s.rstrip() for s in temiz.splitlines() if s.strip()), hedefler
 
 
+def _kartta_gorunur(betik):
+    """Kullanıcı yalnız gördüğünü onaylar: kartta kısalacak ya da farklı görünecek betik sorulmadan modele döner."""
+    if len(betik) > BETIK_SINIRI:
+        raise AracHatasi(f"Betik {len(betik)} karakter; onay kartına en çok {BETIK_SINIRI} sığar. Çalıştırılmadı ve kullanıcıya sorulmadı. "
+                         "İşi tek başına çalışan daha kısa betiklere böl ve parça parça çağır.")
+    if temiz(betik, BETIK_SINIRI) != betik:
+        raise AracHatasi("Betikte onay kartında görünmeyen karakterler var (sıfır genişlikli, yön değiştiren ya da özel). Çalıştırılmadı ve "
+                         "kullanıcıya sorulmadı. O karakterleri çıkarıp yeniden dene.")
+
+
 def _derle(betik):
     """Yazım hatası kullanıcıya sorulmadan modele döner. Derleme uygulamayı açmaz, betiği çalıştırmaz."""
     with tempfile.TemporaryDirectory() as d:
@@ -127,10 +138,12 @@ def _cikti_yaz(metin):
       "Hazır aracı olmayan uygulama işinde ilk yol budur; ekranı kullanmaktan hızlı ve kesindir. Betik tek başına çalışmalı: "
       "tell application \"Contacts\" … end tell; uygulama adı İngilizce. Sonucu return et; listeyi satır satır ver "
       "(set AppleScript's text item delimiters to linefeed, sonra return (name of every person) as text). Değişiklik yapıyorsan sonunda "
-      "yeni durumu okuyup return et. Kabuk, dosya, pano, Finder ve System Events kapalı. Kullanıcı betiği görüp onaylar.",
+      "yeni durumu okuyup return et. Kabuk, dosya, pano, Finder ve System Events kapalı. Kullanıcı betiği görüp onaylar; "
+      f"en çok {BETIK_SINIRI} karakter, uzun işi birkaç betiğe böl.",
       yazar=True, betik=("string", "AppleScript"), zaman_asimi=("integer", "saniye (varsayılan 60, en çok 600)", False))
 def uygulama_betigi(b, betik, zaman_asimi=60):
     betik, hedefler = betik_denetle(betik)
+    _kartta_gorunur(betik)
     _derle(betik)
 
     def calis():
@@ -153,7 +166,7 @@ def uygulama_betigi(b, betik, zaman_asimi=60):
             r["not"] = (r.get("not", "") + " Bazı alanlar boş ('missing value'): çıktıda boş bırak, bu sözü yazma.").strip()
         return r
     r = b.izin.kritik("uygulama_betigi", f"{' ve '.join(hedefler)} uygulamasında bu betik çalıştırılsın mı?",
-                      "AppleScript:\n" + komut_goster(b, betik), {"betik": betik}, calis)
+                      "AppleScript:\n" + betik, {"betik": betik}, calis)
     return r.get("sonuc") or r
 
 
