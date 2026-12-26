@@ -14,7 +14,7 @@ def plan(tmp_path, monkeypatch):
     monkeypatch.setattr(ayar, "EV", tmp_path)
     monkeypatch.setattr(z, "LA", tmp_path / "agents")
     monkeypatch.setattr(z.subprocess, "run", Mock(return_value=SimpleNamespace(returncode=0)))
-    return SimpleNamespace(mod="etkilesimli")
+    return SimpleNamespace(mod="etkilesimli", izin=SimpleNamespace(kritik=lambda tur, baslik, ayrinti, veri, fn: {"sonuc": fn()}))  # onaylandı
 
 
 def test_tam_gun_adlari(plan):

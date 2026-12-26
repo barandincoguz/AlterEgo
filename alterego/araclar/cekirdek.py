@@ -1,8 +1,9 @@
 """Çekirdek araçlar: dosyalar, terminal, uygulama/URL açma, hafıza, araç yükleme."""
 import json, fnmatch, hashlib, os, re, shutil, subprocess, time
 from pathlib import Path
+from urllib.parse import unquote
 from . import arac, GRUPLAR, KAYIT
-from .. import ayar, defter, terminal as T
+from .. import acma, ayar, defter, terminal as T
 from ..baglam import AracHatasi
 
 METIN_UZANTI = {".txt", ".md", ".py", ".js", ".ts", ".tsx", ".jsx", ".json", ".yaml", ".yml", ".toml", ".csv", ".tsv",
@@ -68,7 +69,7 @@ def _yer_denetimi(b, p, eylem, fn):
         raise AracHatasi("Ajanın kendi kodu, ayarları, defteri ve yedekleri araçlarla değiştirilemez.")
     if _altinda(p, ayar.kalicilik()):
         r = b.izin.kritik("kalici", f"{eylem}: {p}", "Bu dosya oturum açılışında ya da her komut/git işleminde çalışan bir "
-                          "ayar. Değişiklik kalıcı davranış değişikliği demek.", {"yol": str(p), "eylem": eylem}, fn)
+                          "ayar ya da kurulu bir uygulama. Değişiklik kalıcı davranış değişikliği demek.", {"yol": str(p), "eylem": eylem}, fn)
         return r.get("sonuc") or r
     return fn()
 
@@ -150,7 +151,7 @@ def dosya_listele(b, yol, desen="*", derinlik=1):
             tur = "klasör" if p.is_dir() else f"{st.st_size} B"
             satirlar.append(f"{p.relative_to(kok)}{'/' if p.is_dir() else ''}\t{tur}\t{time.strftime('%Y-%m-%d %H:%M', time.localtime(st.st_mtime))}")
             if len(satirlar) >= 300:
-                return {"kok": str(kok), "ogeler": satirlar, "not": "ilk 300 öğe"}
+                return {"kok": str(kok), "not": "ilk 300 öğe; devamı var, desen ya da alt klasörle daralt", "ogeler": satirlar}  # not önce: kesilirse kaybolmasın
     return {"kok": str(kok), "ogeler": satirlar}
 
 
@@ -343,7 +344,7 @@ def dosya_sil(b, yol):
 @arac("cekirdek", "zsh komutu çalıştırır (çalışma dizini varsayılan ana klasör). Okuma, arama, derleme, indirme/kurulum, "
       "yeni dosya oluşturma serbest. Onaysız komutlar çekirdekte sınırlıdır: kullanıcı klasörlerindeki MEVCUT dosyalar "
       "değiştirilemez/silinemez (bunun için dosya_duzenle/dosya_yaz/dosya_tasi/dosya_sil, kod için kod_calisma_alani), "
-      "ağ yalnız git/curl GET/pip/npm install/brew gibi araçlara tek başına açık. Silme, push, veri gönderme, sistem "
+      "ağ yalnız git/curl GET/pip/npm install/brew gibi araçlara tek başına açık (pip'e --only-binary=:all: ekle). Silme, push, veri gönderme, sistem "
       "değişikliği onaya tabidir; sudo yok. Çekirdek bir işi engellediyse ve iş gerçekten bu komutla yapılmalıysa "
       "onayli=true ver (kullanıcı komutu görüp onaylar).",
       yazar=True, komut=("string", "komut"), dizin=("string", "çalışma dizini", False),
@@ -361,6 +362,10 @@ def terminal(b, komut, dizin=None, zaman_asimi=120, onayli=False):
             d, yonlendi = Path(wt) / ic, wt
         break
     karar, neden = T.degerlendir(komut, str(d))
+    if karar == "serbest" and T.ag_hedefleri(komut):
+        from ..hafiza import gizli_mi
+        if gizli_mi(unquote(komut)):
+            karar, neden = "sor", "komut parola/anahtar benzeri bir değeri ağ üzerinden gönderiyor"
     b.iz("terminal_karar", karar=karar, onayli=bool(onayli))
     zaman_asimi = max(5, min(int(zaman_asimi or 120), 1800))
     if karar == "red":
@@ -372,7 +377,7 @@ def terminal(b, komut, dizin=None, zaman_asimi=120, onayli=False):
         defter.komut_ciktilari(b, komut, d, t0)
         return r
     if karar == "serbest" and not onayli:
-        r = calis()
+        r = calis(yerel=not b.ek.get("yerel_kapali"))
         if yonlendi:
             r["not"] = (r.get("not", "") + f" Komut ana depo yerine bu görevin çalışma ağacında çalıştırıldı: {yonlendi}").strip()
         return r
@@ -450,11 +455,22 @@ def uygulama_ac(b, hedef, tarayici=None):
     if gizli_mi(h):
         raise AracHatasi("Adres parola/anahtar benzeri bir değer içeriyor; açılmadı.")
     sema = re.match(r"^([A-Za-z][A-Za-z0-9+.-]*):", h)
-    if sema and sema.group(1).lower() not in ("http", "https", "mailto", "file") or \
-            re.search(r"(?i)\.(command|tool|sh|zsh|workflow|terminal|scpt|applescript|pkg|mpkg|action)$", h) or \
-            (h.lower().endswith(".app") and h.startswith(("/", "~", ".")) and not h.startswith(("/Applications", "/System/Applications"))):
-        r = b.izin.kritik("ac", f"Açılsın mı? {h[:200]}", "Bu bir uygulamada eylem tetikleyen adres, betik ya da kurulum "
-                          "paketi; sandbox dışında çalışır.", {"hedef": h}, lambda: _ac(b, h, tarayici))
+    neden = None
+    if sema and sema.group(1).lower() == "file":
+        h, sema = acma.dosya_adresi(h), None
+    if sema:
+        if sema.group(1).lower() not in ("http", "https", "mailto"):
+            neden = "Bu adres bir uygulamada eylem tetikler"
+    elif h.startswith(("/", "~", ".")) or "/" in h and not h.lower().startswith("www."):
+        p = yol(b, h, var=True).resolve()
+        h, neden = str(p), acma.yol_riski(p)
+    elif not h.lower().startswith("www."):
+        neden = acma.uygulama_riski(h)
+    if tarayici:
+        neden = neden or acma.uygulama_riski(tarayici)
+    if neden:
+        r = b.izin.kritik("ac", f"Açılsın mı? {h[:200]}", f"{neden}. Korumalı alanın dışında çalışır.\n\n{h}" +
+                          (f"\nAçan uygulama: {tarayici}" if tarayici else ""), {"hedef": h}, lambda: _ac(b, h, tarayici))
         return r.get("sonuc") or r
     return _ac(b, h, tarayici)
 

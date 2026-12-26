@@ -89,7 +89,19 @@ def _satirlar(v):
 def _hucreler(satirlar):
     """Sayı gibi görünen metin sayıya çevrilir. Sıfırla başlayan ya da Excel'in 15 basamağına sığmayan değer koddur (posta kodu,
     ürün kodu, kart); öyle bir değerin geçtiği sütunun tamamı metin kalır."""
-    kod = {j for r in satirlar for j, x in enumerate(r) if isinstance(x, str) and re.fullmatch(r"-?0\d+|-?\d{16,}", x)}
+    metin = [[x if isinstance(x, str) else "" for x in r] for r in satirlar]
+    kod = {j for r in metin for j, x in enumerate(r) if re.fullmatch(r"-?0\d+|-?\d{16,}", x)}
+    # 12.500 on iki bin beş yüz mü, on iki buçuk mu? Sütunda ondalık olduğu belli bir değer (0.5, 12.50) yoksa karar verilmez:
+    # sütun metin kalır ve modele söylenir. Yarısını çevirmek toplamı sessizce bozardı.
+    notlar = []
+    for j in range(max(map(len, metin), default=0)):
+        sutun = [r[j] for r in metin if j < len(r)]
+        binlik = next((x for x in sutun if re.fullmatch(r"-?[1-9]\d{0,2}(\.\d{3})+", x)), None)
+        belli = any(re.fullmatch(r"-?(0\.\d+|\d+\.(\d{1,2}|\d{4,})|\d{4,}\.\d+)", x) for x in sutun)
+        if j not in kod and binlik and (not belli or any(re.fullmatch(r"-?[1-9]\d{0,2}(\.\d{3}){2,}", x) for x in sutun)):
+            kod.add(j)
+            notlar.append(f"{sutun[0] or j + 1} sütunu metin kaldı: {binlik} binlik mi ondalık mı belli değil. Sayı olacaksa binlik noktası olmadan "
+                          f"({binlik.replace('.', '')}) yazıp yeniden oluştur.")
 
     def cevir(j, x):
         if isinstance(x, (dict, list)):
@@ -97,7 +109,7 @@ def _hucreler(satirlar):
         if j in kod or not isinstance(x, str) or not re.fullmatch(r"-?\d+(\.\d+)?", x):
             return x
         return float(x) if "." in x else int(x)
-    return [[cevir(j, x) for j, x in enumerate(r)] for r in satirlar]
+    return [[cevir(j, x) for j, x in enumerate(r)] for r in satirlar], notlar
 
 
 def _xlsx(p, icerik):
@@ -105,10 +117,11 @@ def _xlsx(p, icerik):
     from openpyxl.styles import Font
     wb = Workbook()
     wb.remove(wb.active)
-    beklenen = []
+    beklenen, notlar = [], []
     for ad, satirlar in _tablo_ayristir(icerik).items():
         ws = wb.create_sheet(str(ad)[:31])
-        satirlar = _hucreler(satirlar)
+        satirlar, belirsiz = _hucreler(satirlar)
+        notlar += belirsiz
         beklenen.append(satirlar)
         for r in satirlar:
             ws.append(r)
@@ -123,7 +136,7 @@ def _xlsx(p, icerik):
     dogru = len(wb2.worksheets) == len(beklenen) and all(
         ayni(s.cell(i, j).value, x) for s, satirlar in zip(wb2.worksheets, beklenen)
         for i, r in enumerate(satirlar, 1) for j, x in enumerate(r, 1))
-    return {"sayfalar": {s.title: s.max_row for s in wb2.worksheets}, "dogrulandi": dogru}
+    return {"sayfalar": {s.title: s.max_row for s in wb2.worksheets}, "dogrulandi": dogru, **({"not": " ".join(notlar)} if notlar else {})}
 
 
 def excel_metni(p):

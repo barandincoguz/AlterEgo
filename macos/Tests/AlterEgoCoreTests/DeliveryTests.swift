@@ -71,6 +71,28 @@ struct DeliveryTests {
         #expect(file(NSHomeDirectory() + "/Documents/a.md").folder == "~/Documents")
     }
 
+    @Test("Uzantısı söylemese de çalıştırılabilen dosya tek tıkla açılmaz")
+    func openableByContent() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("teslim-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        func write(_ name: String, mode: Int) throws -> String {
+            let path = dir.appendingPathComponent(name).path
+            try Data("echo x\n".utf8).write(to: URL(fileURLWithPath: path))
+            try FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: path)
+            return path
+        }
+        #expect(!file(try write("Fatura Aralik", mode: 0o755)).opensSafely)
+        #expect(file(try write("notlar", mode: 0o644)).opensSafely)
+        #expect(file(try write("rapor.pdf", mode: 0o644)).opensSafely)
+        let link = dir.appendingPathComponent("belge.pdf").path
+        try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: try write("kurgu.command", mode: 0o755))
+        #expect(!file(link).opensSafely)
+        let bound = try write("not.txt", mode: 0o644)  // dosyaya özel "şununla aç" bağı Terminal'i seçebilir
+        #expect(setxattr(bound, "com.apple.LaunchServices.OpenWith", "x", 1, 0, 0) == 0)
+        #expect(!file(bound).opensSafely)
+    }
+
     @Test("Geri al yalnız o görevi ve dosyayı ister; sonucu karta işler")
     func undo() async {
         let (store, mock) = await makeStore()

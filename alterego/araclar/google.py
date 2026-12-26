@@ -102,7 +102,7 @@ def hesap_araci(ad, args=None, okundu=False):
         h = str(args.get("hedef", "")).strip()
         u = urlsplit(h if "://" in h else "https://" + h if h.lower().startswith("www.") else "")
         return (not re.search(r"[:/\\]", h) and not h.lower().startswith("www.")) or _hesap_sayfasi(u)
-    return ad == "bilgisayar" and not okundu
+    return ad in ("bilgisayar", "ekran_oku") and not okundu
 
 
 def _test():

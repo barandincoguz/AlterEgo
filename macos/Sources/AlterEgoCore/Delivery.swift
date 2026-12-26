@@ -1,4 +1,5 @@
 import Foundation
+import UniformTypeIdentifiers
 
 /// Görevin bıraktığı dosya. Kayıt Python'daki iş defterindedir; burada yalnız gösterilir.
 public struct DeliveredFile: Codable, Sendable, Equatable, Identifiable {
@@ -60,8 +61,15 @@ public struct DeliveredFile: Codable, Sendable, Equatable, Identifiable {
     ]
 
     /// Tek tıkla açmak bir programı çalıştırmamalı: betik ve programlar yalnız Finder'da gösterilir.
+    /// Uzantı yetmez: uzantısız çalıştırılabilir dosyayı ve "şununla aç" bağı olan dosyayı Terminal açabilir.
     public var opensSafely: Bool {
-        change != .trashed && undoState != .done && !Self.runnable.contains((path as NSString).pathExtension.lowercased())
+        guard change != .trashed, undoState != .done else { return false }
+        let target = URL(fileURLWithPath: path).resolvingSymlinksInPath()
+        guard !Self.runnable.contains((path as NSString).pathExtension.lowercased()),
+              !Self.runnable.contains(target.pathExtension.lowercased()) else { return false }
+        let type = try? target.resourceValues(forKeys: [.contentTypeKey]).contentType
+        return type?.conforms(to: .unixExecutable) != true
+            && getxattr(target.path, "com.apple.LaunchServices.OpenWith", nil, 0, 0, 0) < 0
     }
 }
 

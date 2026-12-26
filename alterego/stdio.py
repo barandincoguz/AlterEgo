@@ -350,7 +350,7 @@ class Kopru(Sessiz):
                     self.ajan.gecmis[:] = [{"role": r, "content": t[a]} for t in turlar
                                            for r, a in (("user", "kullanici"), ("assistant", "asistan"))]
                     self.ajan.oturum_gruplar.clear()
-                    self.ajan.ozel_gecmis = False
+                    self.ajan.ozel_gecmis = self.ajan.hesap_sohbeti = False  # uygulama hassas turları yollamaz
                     self.ajan.yarim = None
                     self.ajan.gorevler = [t["gorev"] for t in turlar if isinstance(t.get("gorev"), str)]  # açılan sohbette de "geri al"
                     self.yayin("gecmis_yuklendi", istek=k_istek, adet=len(turlar))

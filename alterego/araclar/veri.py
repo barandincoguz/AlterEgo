@@ -34,7 +34,7 @@ def _calistir(b, kod, zaman_asimi):
     t0 = time.time()
     try:
         r = T.calistir(f"CIKTI_DIZINI={T.shlex.quote(str(cikti))} {T.shlex.quote(sys.executable)} -I {T.shlex.quote(yol)}",
-                       str(b.dizin), max(5, min(int(zaman_asimi or 120), 900)), b.iptal)
+                       str(b.dizin), max(5, min(int(zaman_asimi or 120), 900)), b.iptal, yerel=not b.ek.get("yerel_kapali"))
     finally:
         Path(yol).unlink(missing_ok=True)
     yeni = sorted(p for p in cikti.glob("*") if p.is_file() and p.stat().st_mtime_ns != onceki.get(p))[:20]

@@ -2,7 +2,7 @@
 hata durumunda yeniden planlama. Tek döngü, tek model; çoklu ajan yok."""
 import datetime as dt, json, re, threading, time, unicodedata
 from pathlib import Path
-from . import araclar as A, ayar, defter, izleme
+from . import araclar as A, ayar, cikis, defter, izleme
 from .araclar import google as G
 from .araclar.bilgisayar import OLUMSUZ
 from .baglam import AracHatasi, Baglam
@@ -266,7 +266,37 @@ EKRAN_DURUMLARI = {"done", "kullanici_devraldi", "onay_verilmedi", "kesildi", "o
                    "izin_yok"}
 # Yanıt sorunu kabul ediyor ya da soru soruyor mu? (başarısız adımdan sonra yalnız böyle yanıtlar gösterilir)
 DURUST = re.compile(r"\?|yapamad|olmad|bulamad|bulunamad|başarısız|açılamad|edemed|edilemed|yapılamad|tamamlanamad|doğrulanamad|"
-                    r"\bhata|mümkün değil|gerekiyor|eksik|izin|sorun|engel", re.I)
+                    r"\bhata|mümkün değil|gerekiyor|eksik|\bizin|sorun|engel|erişem|bağlı değil", re.I)
+# Hiç araç çalışmadan yapılmış gösterilen iş: "Mail gönderildi.", "Tıkladım!". Olumsuzu ("gönderilmedi") iddia değildir.
+IDDIA = re.compile(r"\b(?:gönder|yolla|ilet|yanıtla|cevapla|sil|taşı|ekle|oluştur|kayde[td]|planla|tıkla|bas|yaz|aç|kapa[td]|seç|sürükle|gir|başlat|"
+                   r"çalıştır|arşivle|işaretle|tamamla|halle[td]|paylaş|yap)(?!\w*m[ae]d)\w*?(?:[dt][ıiuü][mk]?|m[ıiuü]ş(?:t[ıiuü]r)?)\b|"
+                   r"\b(?:sent|clicked|done|created|deleted|added|typed|opened)\b", re.I)
+# Yapılacak iş değil, bilgi ya da verilen metin üzerinde çalışma: "nasıl çalışır", "şunu çevir: …"
+METIN_ISI = re.compile(r"\bnasıl\s+(?:\w+\s+){0,2}\w{2,}[aeıiuü]r(?:[ıi][mz])?\b|\bnedir\b|\bne demek|\bne işe yarar|\bhow (?:do|does|to|can)\b|\bwhat (?:is|are|does)\b|"
+                       r"\b(?:özetle|çevir|düzelt|sadeleştir|kısalt|yeniden yaz|translate|summari[sz]e|rewrite)\w*[^:\n]{0,60}[:\n]\s*\S.{30}", re.I | re.S)
+HESAP_VERISI = re.compile(r"gelen kutu|inbox|posta kutu|takvimim|maillerim|e-?postalarım|\bmy (?:calendar|emails)|"
+                          r"\b(?:gmail|drive|docs|sheets|takvim|calendar)\b.{0,60}\b(?:bul|listele|ara|göster|oku|getir|var m[ıi]|ne var|kaç)\b", re.I)
+SONUC_SINIRI = 14000
+
+
+def _uydurma(istek, yanit, hesap):
+    """Araç çalışmadan verilen yanıt, yapılmış iş ya da hesaptan okunmuş bilgi gibi mi görünüyor? Böylesi gösterilmez.
+    Taslak, çeviri, açıklama gibi doğru yanıt silinmez; yanına işlem yapılmadığı yazılır."""
+    if DURUST.search(yanit) or METIN_ISI.search(istek):
+        return False
+    return bool(hesap and HESAP_VERISI.search(istek) or len(yanit) < 240 and IDDIA.search(yanit))
+
+
+def _sonuc_metni(sonuc):
+    """Araç sonucunun modele giden biçimi. Sığmayan sonucun kesildiği en başta yazar; açık kalan dış metin işareti kapatılır."""
+    metin = json.dumps(sonuc, ensure_ascii=False, default=str)
+    if len(metin) <= SONUC_SINIRI:
+        return metin
+    bas = (f"[KESİLDİ: sonuç {len(metin)} karakter, aşağıda yalnız başı var. Tamamını gördüğünü varsayma: daha dar bir istekle yeniden çağır "
+           "ya da neyin eksik kaldığını söyle.]\n")
+    son = "\n</harici_icerik>"
+    govde = metin[:SONUC_SINIRI - len(bas) - len(son)]
+    return bas + govde + (son if govde.count("<harici_icerik ") > govde.count("</harici_icerik>") else "")
 TEK_PENCERE = re.compile(r"^([\w][\w .-]{0,60}) uygulamasında\s+(.+)$", re.I)
 
 
@@ -288,6 +318,7 @@ class Ajan:
         self.dizin = dizin or ayar.CALISMA
         self.ek = ek or {}
         self.gecmis = []
+        self.hesap_sohbeti = False  # bu sohbette posta ya da takvim okundu: sonraki isteklerde dışarı çıkan adım sorulur (cikis.py)
         self.oturum_gruplar = set()
         self.gorevler = []  # bu sohbetin görev kimlikleri: "geri al" yalnız bunların dosyalarına bakar
         self.yarim = None  # son görev bitmediyse isteği, durma nedeni ve yapılanlar; yalnız bellekte
@@ -372,6 +403,9 @@ class Ajan:
             istek = yarim["istek"] if len(soz.split()) < 3 else yarim["istek"] + "\n" + soz
         self._ekran_izi, self._suren, self._gorulen, self._degisim = [], None, set(), 0
         ek = dict(self.ek, istek=istek, harici_okundu=False, gorev=self._kimlik, onceki_gorevler=tuple(self.gorevler))
+        self.hesap_sohbeti = self.hesap_sohbeti and bool(self.gecmis)  # yeni sohbet
+        cikis.basla(ek, istek, soz, *(m["content"] for m in self.gecmis if m["role"] == "user"),
+                    hesap=[m["content"] for m in self.gecmis if m["role"] == "assistant"] if self.hesap_sohbeti else ())
         self.gorevler = [*self.gorevler, self._kimlik][-20:]
         beklenen0 = getattr(self.izin, "bekleme", 0.0)
         gecen = lambda: time.time() - t0 - (getattr(self.izin, "bekleme", 0.0) - beklenen0)  # noqa: E731
@@ -389,9 +423,10 @@ class Ajan:
         eylemler, onceki, ardisik_hata, yanit = [], {}, 0, ""
         bitis = "tamam"
         hassas = gizli_mi(istek) or getattr(self, "ozel_gecmis", False)
-        # Hesap işi: Google araçları, Google sayfaları ve (hesap verisi okunmadan önce) ekran. Kabuk ve Kestirme yok.
-        hesap = b.mod != "test" and G.hesap_istegi(istek)
-        b.ek["hesap"] = hesap
+        # İstekteki sözcük yalnız yönlendirir ("gmail.py" da bir sözcüktür). Dışarı çıkabilen araçları, hesaba gerçekten dokunan ilk çağrı
+        # kapatır: _arac içinde b.ek["hesap"].
+        hesap = G.hesap_istegi(istek)
+        b.ek["hesap_istegi"], b.ek["hesap"] = hesap, False
         b.ek["ozel_ekran"] = not hesap and bool(SURUS.search(istek))
         ekran = not hesap and (b.ek["ozel_ekran"] or bool(EKRAN_ISI.search(istek)))
         b.ek["ekran"] = ekran
@@ -484,14 +519,15 @@ class Ajan:
                             durtuldu = True
                             mesajlar += [{"role": "assistant", "content": yanit or "…", **y.get("dusunce", {})}, {"role": "user", "content":
                                          "[sistem] Henüz hiçbir araç çağırmadın; ekranda bir şey yapılmadı. Görevi `bilgisayar` aracıyla "
-                                         "şimdi yap. Yapamıyorsan neyin eksik olduğunu tek cümleyle söyle."}]
+                                         "şimdi yap. Yapamıyorsan neyin eksik olduğunu tek cümleyle söyle. İstek ekranda bir iş değilse "
+                                         "(çeviri, açıklama, yazı) önceki yanıtını aynen yinele."}]
                             continue
-                        bitis = "yanit" if yanit.rstrip().endswith("?") else "dogrulanamadi"
-                        yanit = (yanit + "\n\n" if DURUST.search(yanit) else "") + "ⓘ Ekranda işlem yapılmadı."
+                        bitis = "yanit" if yanit and (yanit.rstrip().endswith("?") or METIN_ISI.search(istek)) else "dogrulanamadi"
+                        yanit = (yanit + "\n\n" if yanit and not _uydurma(istek, yanit, False) else "") + "ⓘ Ekranda işlem yapılmadı."
                     elif hesap and not any(e["ok"] and e["ad"] != "hafiza_ara" for e in eylemler):
-                        soru = bool(DURUST.search(yanit or ""))
-                        bitis = "yanit" if soru and not eylemler else "dogrulanamadi"
-                        yanit = (f"{yanit}\n\n" if soru else "") + "ⓘ Google hesabında işlem yapılmadı." + (
+                        goster = bool(yanit) and not _uydurma(istek, yanit, True)
+                        bitis = "yanit" if goster and all(e["ok"] for e in eylemler) else "dogrulanamadi"
+                        yanit = (f"{yanit}\n\n" if goster else "") + "ⓘ Google hesabında işlem yapılmadı." + (
                             "" if G.bagli_mi() else " Hesap bağlı değil: alterego google-bagla <Desktop OAuth JSON>")
                     elif not yanit or acik_hata or self._son_adim_kotu(eylemler):
                         bitis = "dogrulanamadi"
@@ -561,7 +597,7 @@ class Ajan:
                     adim_hata = adim_hata or not ok
                     if self._maske:  # JSON'a çevrilmeden: çok satırlı sırlar geri konurken kaçış karakteri taşımasın
                         sonuc = self._maske.gizle(sonuc)
-                    metin = json.dumps(sonuc, ensure_ascii=False, default=str)[:14000]
+                    metin = _sonuc_metni(sonuc)
                     self._gorulen.update(_CJK.findall(metin))
                     mesajlar.append({"role": "tool", "tool_call_id": c["id"], "content": metin})
                 ardisik_hata = ardisik_hata + 1 if adim_hata else 0
@@ -621,6 +657,7 @@ class Ajan:
                ("\n[sonuçlar: " + " | ".join(sonuclar) + "]" if sonuclar else "")
         hassas = hassas or sirli or gizli_mi(yanit + not_) or any(ad.startswith("g_") or ad in ("bilgisayar", "ekran_oku") for ad in araclar)
         self.ozel = self.ozel_gecmis = hassas
+        self.hesap_sohbeti = self.hesap_sohbeti or bool(b.ek.get("hesap"))
         if not (gizli_mi(istek) or gizli_mi(yanit + not_)):
             # Yer tutucu tablosu görevle biter: gerçek değer geçmişe yazılırsa sonraki görevde sağlayıcıya açık gider.
             self.gecmis += [{"role": "user", "content": sakla(soz)}, {"role": "assistant", "content": sakla((yanit or "") + not_)}]
@@ -747,13 +784,17 @@ class Ajan:
                 or (b.ek.get("ozel_ekran") and ad != "bilgisayar")):
             eylemler.append({"ad": ad, "ok": False, "izin": "durduruldu"})
             return {"durum": "durduruldu", "mesaj": "Ekran görevinde uygulama dışı araç kullanılamaz."}, False
-        if (b.ek.get("hesap") and not G.hesap_araci(ad, args, b.ek.get("hesap_okundu"))) or (
-                b.mod != "test" and ad in ("terminal", "kestirme_calistir")
+        if b.ek.get("hesap") and not G.hesap_araci(ad, args, b.ek.get("hesap_okundu")):
+            eylemler.append({"ad": ad, "ok": False, "izin": "durduruldu"})
+            return {"durum": "durduruldu", "mesaj": f"Bu istekte hesap verisi okunduğu için `{ad}` kapatıldı: okunan bilgi dışarı çıkmasın."}, False
+        if (ad in ("kestirme_calistir",)  # korumalı alanın dışında çalışır, ne okuduğu görülemez: tek işaret sözcüktür
                 and G.hesap_istegi(" ".join(map(str, args.values())))):
             eylemler.append({"ad": ad, "ok": False, "izin": "durduruldu"})
             return {"durum": "durduruldu", "mesaj": "Hesap işlemi için yalnız yetkili Google araçları kullanılabilir."}, False
-        if google and b.mod != "test":
+        if google:
             b.ek["hesap"] = b.ek["hesap_okundu"] = True
+        elif b.ek.get("hesap_istegi") and ad in ("bilgisayar", "ekran_oku"):
+            b.ek["hesap"] = True  # hesap ekrandan okunuyor: ekran açık kalır, dışarı çıkabilen araçlar kapanır
         if arac is None and not google:
             benzer = [k for k in A.KAYIT if k.startswith(ad[:5])][:5]
             eylemler.append({"ad": ad, "ok": False, "hata": "bilinmeyen"})
@@ -791,6 +832,9 @@ class Ajan:
                 return {"hata": "Başarısız komut değişiklik olmadan tekrarlanmadı."}, False
             if not yazar and kayit["sayi"] >= 2:
                 return {"not": "Aynı çağrı üçüncü kez; sonuç değişmez. Farklı bir şey dene.", "onceki_sonuc": kayit["ozet"]}, False
+        if neden := cikis.engel(b, ad, args):
+            eylemler.append({"ad": ad, "ok": False, "yazar": False, "izin": "reddedildi", "hata": "dışarı gönderim onaylanmadı"})  # hiç çalışmadı
+            return {"hata": neden}, False
         self.ui.arac(ad, args)
         self._suren = ad if yazar else None
         t = time.time()
@@ -820,6 +864,7 @@ class Ajan:
                       and sonuc.get("ekran_sonucu", "done") == "done")
             if ad not in ("araclari_yukle", "hafiza_kaydet", "hafiza_unut", "zamanli_listele", "google_durum"):
                 b.ek["harici_okundu"] = True  # bu görevde dışarıdan metin (web, e-posta, dosya, ekran) girdi
+            cikis.gordu(b.ek, ad, sonuc)
         except Iptal:
             raise
         except AracHatasi as e:

@@ -127,13 +127,13 @@ def kullanici_alanlari():
 
 
 def kalicilik():
-    """Oturum açılışında/komut öncesi çalışan yerler: onaysız komut yazamaz (kalıcı arka kapı olmasın)."""
+    """Oturum açılışında/komut öncesi çalışan yerler ve kurulu uygulamalar: onaysız komut yazamaz (kalıcı arka kapı olmasın)."""
     adaylar = [HOME / x for x in ("Library/LaunchAgents", ".zshrc", ".zprofile", ".zshenv", ".zlogin", ".zlogout", ".bashrc",
                                   ".bash_profile", ".profile", ".config/fish", ".gitconfig", ".config/git", ".ssh",
                                   ".local/bin", ".config/zsh", ".claude", ".oh-my-zsh", ".cargo/bin", ".npmrc", ".vimrc",
                                   ".config/nvim", ".tmux.conf", ".bun/bin", "go/bin", ".hammerspoon", ".config/direnv",
                                   ".envrc", ".curlrc", ".wgetrc", ".netrc", ".config/pip", ".pip", ".config/yt-dlp", ".yt-dlp",
-                                  "yt-dlp.conf", ".config/wget", ".docker", ".condarc")] + [Path(x) for x in ("/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin")]
+                                  "yt-dlp.conf", ".config/wget", ".docker", ".condarc", "Applications")] + [Path(x) for x in ("/Applications", "/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin")]
     out = []
     for p in adaylar:
         out.append(p)
