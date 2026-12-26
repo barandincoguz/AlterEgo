@@ -1,0 +1,111 @@
+From 26163606cb75ef11216501368b42fdb82ac22d7d Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Baran=20Din=C3=A7oguz?= <barandincoguz@gmail.com>
+Date: Wed, 23 Dec 2026 01:46:00 +0300
+Subject: [PATCH 07/11] =?UTF-8?q?AlterEgo=20ad=C4=B1:=20kaps=C3=BCl=20pake?=
+ =?UTF-8?q?t=20kimli=C4=9Fi=20tr.alterego.app,=20yorumlar?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ app/Sources/FreefallClient/Capture.swift  | 8 ++++----
+ app/Sources/FreefallClient/Executor.swift | 2 +-
+ src/freefall/brain/loop.py                | 4 ++--
+ src/freefall/decide/local.py              | 2 +-
+ src/freefall/elements.py                  | 2 +-
+ 5 files changed, 9 insertions(+), 9 deletions(-)
+
+diff --git a/app/Sources/FreefallClient/Capture.swift b/app/Sources/FreefallClient/Capture.swift
+index 0540344..10e4ee7 100644
+--- a/app/Sources/FreefallClient/Capture.swift
++++ b/app/Sources/FreefallClient/Capture.swift
+@@ -414,8 +414,8 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
+         return display
+     }
+ 
+-    /// YerelAjan's capsule and windows never reach the model.
+-    static let yerelAjanBundle = "tr.yerelajan.v3.ui"
++    /// AlterEgo's capsule and windows never reach the model.
++    static let alterEgoBundle = "tr.alterego.app"
+ 
+     /// The whole display, with Freefall's own windows left out except the
+     /// drawing layer while the model may see its drawings (OwnWindowFilter).
+@@ -424,11 +424,11 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
+         let choice = OwnWindowFilter.choose(includeOwn: includeOwn, drawVisible: layer.visible, drawWindows: layer.ids)
+         switch choice {
+         case .excludeApp(let except):
+-            let own = content.applications.filter { $0.processID == me || $0.bundleIdentifier == Self.yerelAjanBundle }
++            let own = content.applications.filter { $0.processID == me || $0.bundleIdentifier == Self.alterEgoBundle }
+             let keep = content.windows.filter { except.contains($0.windowID) }
+             return SCContentFilter(display: d, excludingApplications: own, exceptingWindows: keep)
+         case .excludeWindows(let ids):
+-            let ajan = content.windows.filter { $0.owningApplication?.bundleIdentifier == Self.yerelAjanBundle }
++            let ajan = content.windows.filter { $0.owningApplication?.bundleIdentifier == Self.alterEgoBundle }
+             let hepsi = content.windows.filter { ids.contains($0.windowID) } + ajan
+             return SCContentFilter(display: d, excludingWindows: hepsi)
+         }
+diff --git a/app/Sources/FreefallClient/Executor.swift b/app/Sources/FreefallClient/Executor.swift
+index 110a220..793c23e 100644
+--- a/app/Sources/FreefallClient/Executor.swift
++++ b/app/Sources/FreefallClient/Executor.swift
+@@ -109,7 +109,7 @@ public final class Executor {
+         for w in info {
+             guard let b = w[kCGWindowBounds as String] as? [String: CGFloat] else { continue }
+             if let a = (w[kCGWindowAlpha as String] as? NSNumber)?.doubleValue, a <= 0 { continue }
+-            // YerelAjan yaması: macOS ekran görüntüsü arayüzü (screencaptureui) günlerce açık kalan, tıklamayı
++            // AlterEgo yaması: macOS ekran görüntüsü arayüzü (screencaptureui) günlerce açık kalan, tıklamayı
+             // geçiren saydam bir katman bırakabiliyor; onu engel sayarsak Drive modunda her tıklama reddediliyor.
+             if (w[kCGWindowOwnerName as String] as? String) == "Screenshot",
+                ((w[kCGWindowLayer as String] as? NSNumber)?.intValue ?? 0) >= 20 { continue }
+diff --git a/src/freefall/brain/loop.py b/src/freefall/brain/loop.py
+index 86e5d74..88d1523 100644
+--- a/src/freefall/brain/loop.py
++++ b/src/freefall/brain/loop.py
+@@ -507,7 +507,7 @@ class Brain:
+         self._turn_actions: list[str] = []
+         self._prev_actions: list[str] = []
+         self._repeat_streak = 0
+-        self._turn_history: list[tuple] = []  # YerelAjan yaması: turlar arası döngü
++        self._turn_history: list[tuple] = []  # AlterEgo yaması: turlar arası döngü
+         self.replans_skipped = 0  # stale-plan checks the element table answered without a frame upload
+         # Areas (changed_rect) that changed on their own during this task, not
+         # right after an action: a video, a ticker, an animated ad.
+@@ -2039,7 +2039,7 @@ class Brain:
+         else:
+             self._repeat_streak = 0
+         self._prev_actions = list(acts)
+-        # YerelAjan yaması: ekran değişse bile A-B-A-B döngüsü (ör. menüyü açıp
++        # AlterEgo yaması: ekran değişse bile A-B-A-B döngüsü (ör. menüyü açıp
+         # aynı öğeye tekrar tekrar basmak) ilerleme değildir; dur ve doğrulat.
+         h = self._turn_history
+         h.append(tuple(acts))
+diff --git a/src/freefall/decide/local.py b/src/freefall/decide/local.py
+index 0f4b250..965e76a 100644
+--- a/src/freefall/decide/local.py
++++ b/src/freefall/decide/local.py
+@@ -82,7 +82,7 @@ _RISKY_WORDS = (
+     f"gönder\\w*|yolla\\w*|{_TR_SIL}|kalıcı olarak {_TR_SIL}|kaldır\\w*|{_TR_ODE}|ödemeyi tamamla\\w*|"
+     "satın al\\w*|sipariş ver\\w*|siparişi tamamla\\w*|şifre\\w*|parola\\w*|giriş yap\\w*|oturum aç\\w*|"
+     f"paylaş\\w*|yayınla\\w*|yayımla\\w*|abonelikten çık\\w*|aboneliği iptal et\\w*|hesabı {_TR_SIL}|havale\\w*|eft|"
+-    "para gönder\\w*"  # tr (YerelAjan yaması; çekimler kök + \\w* ile)
++    "para gönder\\w*"  # tr (AlterEgo yaması; çekimler kök + \\w* ile)
+ )
+ RISKY_I18N = re.compile(rf"\b({_RISKY_WORDS})\b", re.I)
+ RISKY_I18N_PLAIN = re.compile(
+diff --git a/src/freefall/elements.py b/src/freefall/elements.py
+index 61b862c..b09a5c9 100644
+--- a/src/freefall/elements.py
++++ b/src/freefall/elements.py
+@@ -238,7 +238,7 @@ class ElementStore:
+         """The newest table for this frame size, waiting (bounded) for one
+         read at or after frame `seq` when the newest is older.
+ 
+-        YerelAjan yaması: ilk tablo henüz hiç gelmediyse (received == 0) eskiden hiç beklenmiyordu; beyin ilk adımı
++        AlterEgo yaması: ilk tablo henüz hiç gelmediyse (received == 0) eskiden hiç beklenmiyordu; beyin ilk adımı
+         erişilebilirlik tablosu olmadan, pikselden tahminle planlıyor ve odağı bilemiyordu (gereksiz Enter onayı,
+         ıska tıklama). Şimdi ilk tablo için bir kez en fazla 1,5 sn beklenir; tablo göndermeyen uygulamada sonraki
+         turlar beklemez."""
+-- 
+2.56.1
+

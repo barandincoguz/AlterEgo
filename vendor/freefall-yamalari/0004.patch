@@ -1,0 +1,47 @@
+From 99adafce06bd05c9e4ec714a5d10f991b9cbe92d Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Baran=20Din=C3=A7oguz?= <barandincoguz@gmail.com>
+Date: Tue, 22 Dec 2026 15:28:18 +0300
+Subject: [PATCH 04/11] =?UTF-8?q?displayFilter:=20YerelAjan=20kaps=C3=BCl?=
+ =?UTF-8?q?=C3=BC=20ve=20pencereleri=20modele=20g=C3=B6r=C3=BCnmez?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ app/Sources/FreefallClient/Capture.swift | 9 +++++++--
+ 1 file changed, 7 insertions(+), 2 deletions(-)
+
+diff --git a/app/Sources/FreefallClient/Capture.swift b/app/Sources/FreefallClient/Capture.swift
+index 341dc02..0540344 100644
+--- a/app/Sources/FreefallClient/Capture.swift
++++ b/app/Sources/FreefallClient/Capture.swift
+@@ -414,6 +414,9 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
+         return display
+     }
+ 
++    /// YerelAjan's capsule and windows never reach the model.
++    static let yerelAjanBundle = "tr.yerelajan.v3.ui"
++
+     /// The whole display, with Freefall's own windows left out except the
+     /// drawing layer while the model may see its drawings (OwnWindowFilter).
+     static func displayFilter(_ d: SCDisplay, content: SCShareableContent, includeOwn: Bool, me: pid_t) -> SCContentFilter {
+@@ -421,11 +424,13 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
+         let choice = OwnWindowFilter.choose(includeOwn: includeOwn, drawVisible: layer.visible, drawWindows: layer.ids)
+         switch choice {
+         case .excludeApp(let except):
+-            let own = content.applications.filter { $0.processID == me }
++            let own = content.applications.filter { $0.processID == me || $0.bundleIdentifier == Self.yerelAjanBundle }
+             let keep = content.windows.filter { except.contains($0.windowID) }
+             return SCContentFilter(display: d, excludingApplications: own, exceptingWindows: keep)
+         case .excludeWindows(let ids):
+-            return SCContentFilter(display: d, excludingWindows: content.windows.filter { ids.contains($0.windowID) })
++            let ajan = content.windows.filter { $0.owningApplication?.bundleIdentifier == Self.yerelAjanBundle }
++            let hepsi = content.windows.filter { ids.contains($0.windowID) } + ajan
++            return SCContentFilter(display: d, excludingWindows: hepsi)
+         }
+     }
+ 
+-- 
+2.56.1
+

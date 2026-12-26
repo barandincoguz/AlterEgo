@@ -1,0 +1,214 @@
+From adc1c17804e17508f2e90910d9b433ff1f5b3c28 Mon Sep 17 00:00:00 2001
+From: Codex <codex@localhost>
+Date: Tue, 22 Dec 2026 13:41:47 +0300
+Subject: [PATCH 02/11] =?UTF-8?q?=C3=96zel=20s=C3=BCr=C3=BC=C5=9Fte=20odak?=
+ =?UTF-8?q?,=20eski=20kare,=20kaydetme=20ve=20do=C4=9Frulanm=C4=B1=C5=9F?=
+ =?UTF-8?q?=20sonu=C3=A7=20denetimleri?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ .../FreefallClient/ClientSession.swift        |  3 ++-
+ app/Sources/FreefallClient/Elements.swift     |  4 ++--
+ app/Sources/FreefallClient/Executor.swift     |  8 +++++++
+ app/Sources/FreefallClient/LiveSupport.swift  | 13 +++++++++--
+ src/freefall/brain/loop.py                    | 23 ++++++++++++++++++-
+ src/freefall/safety/gate.py                   |  9 ++++++++
+ src/freefall/server/dispatch.py               |  4 +++-
+ 7 files changed, 57 insertions(+), 7 deletions(-)
+
+diff --git a/app/Sources/FreefallClient/ClientSession.swift b/app/Sources/FreefallClient/ClientSession.swift
+index 0a77dad..662b9f3 100644
+--- a/app/Sources/FreefallClient/ClientSession.swift
++++ b/app/Sources/FreefallClient/ClientSession.swift
+@@ -739,10 +739,11 @@ public final class ClientSession {
+         }
+         readingElements = true
+         let target = config.targetApp
++        let frontOnly = config.mode == .drive && config.isPrivate
+         axWork.async { [weak self] in
+             let t0 = Date()
+             let app = AXSearch.app(target: target, bound: bound)
+-            let (entries, truncated) = ElementReader.table(of: app, mapping: mapping)
++            let (entries, truncated) = ElementReader.table(of: app, mapping: mapping, frontOnly: frontOnly)
+             let ms = Date().timeIntervalSince(t0) * 1000
+             DispatchQueue.main.async {
+                 guard let self else { return }
+diff --git a/app/Sources/FreefallClient/Elements.swift b/app/Sources/FreefallClient/Elements.swift
+index e84983f..c85cb2a 100644
+--- a/app/Sources/FreefallClient/Elements.swift
++++ b/app/Sources/FreefallClient/Elements.swift
+@@ -20,10 +20,10 @@ public enum ElementReader {
+     }
+ 
+     /// The numbered table for one frame: actionable and enabled first, at most `limit`.
+-    public static func table(of app: NSRunningApplication?, mapping: Mapping?, limit: Int = ElementOrdering.defaultLimit)
++    public static func table(of app: NSRunningApplication?, mapping: Mapping?, limit: Int = ElementOrdering.defaultLimit, frontOnly: Bool = false)
+         -> (entries: [ElementEntry<AXNode>], truncated: Bool)
+     {
+-        let (_, found) = AXSearch.collect(of: app, mapping: mapping, limit: limit * 3, maxNodes: 4000)
++        let (_, found) = AXSearch.collect(of: app, mapping: mapping, limit: limit * 3, maxNodes: 4000, frontOnly: frontOnly)
+         let entries: [ElementEntry<AXNode>] = found.compactMap { node, info in
+             guard let snap = snapshot(node) else { return nil }
+             return ElementEntry(info: info, actionable: actionable.contains(info.role), snapshot: snap, ref: node)
+diff --git a/app/Sources/FreefallClient/Executor.swift b/app/Sources/FreefallClient/Executor.swift
+index 99da4d3..110a220 100644
+--- a/app/Sources/FreefallClient/Executor.swift
++++ b/app/Sources/FreefallClient/Executor.swift
+@@ -882,6 +882,14 @@ public final class Executor {
+         if mode == .guide && !cmd.isGuideSafe { return fail(Self.guideRefusal) }
+         guard let name = targetApp, let pid = Apps.find(name)?.processIdentifier else { return fail("no_target_app") }
+         guard expected.pid == pid, node.pid == pid else { return fail("off_target_element") }
++        if mode == .drive && restrictClicksToTarget && !cmd.isShow {
++            guard Apps.frontmost?.processIdentifier == pid else { return fail("off_target_app") }
++            if let owner = node.node(kAXWindowAttribute), owner.role == "AXWindow" {
++                let root = AXNode.application(pid: pid)
++                guard let front = root.node(kAXFocusedWindowAttribute) ?? root.node(kAXMainWindowAttribute),
++                      CFEqual(front.element, owner.element) else { return fail("stale_target", "window changed") }
++            }
++        }
+         let now = ElementReader.snapshot(node)
+         if let why = ElementCheck.changed(expected, now) { return fail("stale_target", why) }
+         guard let now else { return fail("stale_target", "element gone") }
+diff --git a/app/Sources/FreefallClient/LiveSupport.swift b/app/Sources/FreefallClient/LiveSupport.swift
+index 10d22b8..5f35671 100644
+--- a/app/Sources/FreefallClient/LiveSupport.swift
++++ b/app/Sources/FreefallClient/LiveSupport.swift
+@@ -52,11 +52,20 @@ public enum AXSearch {
+ 
+     /// The walk behind `elements` and the element table (`ElementReader`):
+     /// each listed element with its AX handle.
+-    static func collect(of a: NSRunningApplication?, mapping: Mapping?, limit: Int, maxNodes: Int) -> (String?, [(AXNode, AXElementInfo)]) {
++    static func collect(of a: NSRunningApplication?, mapping: Mapping?, limit: Int, maxNodes: Int, frontOnly: Bool = false) -> (String?, [(AXNode, AXElementInfo)]) {
+         guard let a, let m = mapping else { return (nil, []) }
+         let root = AXNode.application(pid: a.processIdentifier)
+         var out: [(AXNode, AXElementInfo)] = []
+-        let windows = root.allWindows
++        // Private Drive: do not offer a covered editor from another document
++        // as an AX target. Keep menus and sheets rooted in the active window.
++        let windows: [AXNode]
++        if frontOnly {
++            guard let window = root.node(kAXFocusedWindowAttribute) ?? root.node(kAXMainWindowAttribute)
++            else { return (a.localizedName, []) }
++            windows = [window]
++        } else {
++            windows = root.allWindows
++        }
+         // Open menus, popovers, sheets and dialogs are walked first, so the
+         // node and element caps never cut them for controls behind them.
+         // Only this app's tree: the same root, the same secure-field rule.
+diff --git a/src/freefall/brain/loop.py b/src/freefall/brain/loop.py
+index a107f22..86e5d74 100644
+--- a/src/freefall/brain/loop.py
++++ b/src/freefall/brain/loop.py
+@@ -584,7 +584,7 @@ class Brain:
+         try:
+             # asyncio.timeout, not wait_for: on Python 3.11 wait_for drops a
+             # cancel that lands as the answer arrives (tests/test_no_wait_for.py).
+-            async with asyncio.timeout(8.0):
++            async with asyncio.timeout(getattr(self, "decision_timeout", 8.0)):
+                 answers = await self.decider.decide(questions, text=text, images=list(images))
+         except Exception as exc:
+             self.print(f"decide {','.join(q.name for q in questions)} failed: {type(exc).__name__}: {str(exc)[:120]}")
+@@ -1761,6 +1761,11 @@ class Brain:
+             app_notes=self.app_notes.for_app(self.notes_app()) if self.app_notes else None,
+         )
+         context = build_context(**parts)
++        # Optional, frame-local evidence for the embedded V3 planner. Never include
++        # OCR in run logs, persisted notes or the system prompt.
++        evidence = getattr(self, "frame_evidence", None)
++        if evidence and not self.cfg.guide:
++            context += await evidence(frame, self.space, table)
+         # Private hints (the user's memory) and per-app notes reach the model but never the run log.
+         logged = build_context(
+             **{**parts, "hints": [h for h in self.hints if h not in self.private_hints], "app_notes": None}
+@@ -1805,6 +1810,10 @@ class Brain:
+                 if item is None:
+                     return
+                 cmd, timing, assessment, plan = item
++                if getattr(self, "goal_reached", False) and cmd.verb != "release":
++                    if assessment:
++                        assessment.cancel()
++                    continue
+                 if self._hold is not None:
+                     await self._hold.wait()  # an overlapped step_done may still end the task
+                 await self._dispatch(cmd, timing, frame, assessment, plan)
+@@ -1812,6 +1821,15 @@ class Brain:
+                     continue  # the lines left in the queue are skipped as interrupted
+                 if cmd.verb in MUTATING and timing.extra.get("verdict") != "deny":
+                     self._turn_mutated = True
++                    check = getattr(self, "expected_visible", None)
++                    if (check and not self.cfg.dry_run and not timing.extra.get("error")
++                            and timing.extra.get("verdict") in ("allow", "confirm")
++                            and not self.gate.held and not self.gate.mouse_held()
++                            and await check(cmd)):
++                        # Stop the queue at an observed result. Keep normal Freefall
++                        # verification. No new input after a disputed completion.
++                        self.goal_reached = True
++                        self._done_summary = "Expected display value observed"
+                 if not self.cfg.dry_run and cmd.verb in MUTATING:
+                     w = asyncio.create_task(self._watch_app_response(timing))
+                     watchers.append(w)
+@@ -2333,6 +2351,9 @@ class Brain:
+         reread = False  # this turn was already planned again after an unreadable reply (#1060)
+         blip_retried = False  # this turn was already planned again after a model blip
+         while turn < self.cfg.max_turns:
++            if getattr(self, "goal_reached", False):
++                result.status, result.error = "unverified", "visible result disputed, no further input"
++                break
+             if self.killswitch.stopped:
+                 result.status = "stopped"
+                 result.summary = self.killswitch.reason or "stopped"
+diff --git a/src/freefall/safety/gate.py b/src/freefall/safety/gate.py
+index be374f6..52a8950 100644
+--- a/src/freefall/safety/gate.py
++++ b/src/freefall/safety/gate.py
+@@ -1715,6 +1715,8 @@ class SafetyGate:
+ 
+     def _combo(self, keys: set[str]) -> Verdict | None:
+         combo = "+".join(sorted(keys))
++        if getattr(self, "save_policy", None) and {"cmd", "s"} <= keys:
++            return Verdict(self.save_policy, f"save: {combo}")
+         if any(c <= keys for c in self.confirm_combos):
+             return Verdict("confirm", f"deletes: {combo}")
+         if any(c <= keys for c in self.close_combos):
+@@ -1956,6 +1958,13 @@ class SafetyGate:
+         v = self.rule_check(cmd, held)
+         if v is not None and v.action == "deny":
+             return v
++        # An embedded client can require confirmation or forbid saving for
++        # this task. Includes AX buttons, menus and controls under a click.
++        if getattr(self, "save_policy", None) and cmd.verb != "release":
++            for el in self._elements(cmd, targets):
++                if any(re.match(r"^(save|kaydet|farklı kaydet)(\b|As|Document)", name.strip(), re.I)
++                       for name in element_names(el)):
++                    return Verdict(self.save_policy, "save: " + element_describe(el))
+         if v is None and self.needs_risk_check(cmd, held):
+             why = self.fast_allow(cmd, held) if allow_fast else None
+             if why is not None:
+diff --git a/src/freefall/server/dispatch.py b/src/freefall/server/dispatch.py
+index 293cb7d..3c1ba3a 100644
+--- a/src/freefall/server/dispatch.py
++++ b/src/freefall/server/dispatch.py
+@@ -87,7 +87,7 @@ def stale(cmd, frame, latest, now):
+     if cmd.verb in READS_ITS_FRAME:
+         return False  # posts no input; its zoom comes from the turn's own frame (public #938)
+     point = target(cmd, frame)
+-    if not point or latest is frame or now - frame.t <= 1.5:
++    if not point or latest is frame or latest is None:
+         return False
+     if (frame.width, frame.height, frame.meta.get("display")) != (
+         latest.width,
+@@ -95,6 +95,8 @@ def stale(cmd, frame, latest, now):
+         latest.meta.get("display"),
+     ):
+         return True
++    if now - frame.t <= 1.5 and cmd.verb in {"move", "scroll"}:
++        return False
+     if frame.jpeg == latest.jpeg:
+         return False
+     x, y = point["x"], point["y"]
+-- 
+2.56.1
+

@@ -1,0 +1,213 @@
+From 0407446c3f19a0d7cd17df9e68a7ce4992fa7b85 Mon Sep 17 00:00:00 2001
+From: Yerel Ajan <yerelajan@localhost>
+Date: Tue, 22 Dec 2026 10:25:09 +0300
+Subject: [PATCH 01/11] =?UTF-8?q?YerelAjan=20yamalar=C4=B1:=20fail-closed?=
+ =?UTF-8?q?=20karar,=20T=C3=BCrk=C3=A7e=20risk=20s=C3=B6zc=C3=BCkleri,=20i?=
+ =?UTF-8?q?ki=20ad=C4=B1ml=C4=B1=20d=C3=B6ng=C3=BC=20korumas=C4=B1,=20ilk?=
+ =?UTF-8?q?=20AX=20tablosu=20beklemesi,=20saydam=20Ekran=20G=C3=B6r=C3=BCn?=
+ =?UTF-8?q?t=C3=BCs=C3=BC/Dock=20katman=C4=B1=20filtresi,=20FixtureApp=20T?=
+ =?UTF-8?q?R=20modu?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ app/Sources/FixtureApp/main.swift         | 25 +++++++++++++----------
+ app/Sources/FreefallClient/Executor.swift |  9 ++++++++
+ src/freefall/brain/loop.py                |  9 ++++++++
+ src/freefall/decide/local.py              |  6 +++++-
+ src/freefall/elements.py                  | 14 ++++++++++---
+ src/freefall/safety/gate.py               |  4 ++++
+ 6 files changed, 52 insertions(+), 15 deletions(-)
+
+diff --git a/app/Sources/FixtureApp/main.swift b/app/Sources/FixtureApp/main.swift
+index 893798f..e137ede 100644
+--- a/app/Sources/FixtureApp/main.swift
++++ b/app/Sources/FixtureApp/main.swift
+@@ -77,6 +77,9 @@ struct InlineMenu: NSViewRepresentable {
+     func updateNSView(_ nsView: NSView, context: Context) {}
+ }
+ 
++let TR = ProcessInfo.processInfo.environment["FIXTURE_LANG"] == "tr"
++func L(_ en: String, _ tr: String) -> String { TR ? tr : en }
++
+ struct FixtureView: View {
+     @ObservedObject var model: FixtureModel
+ 
+@@ -84,11 +87,11 @@ struct FixtureView: View {
+         VStack(alignment: .leading, spacing: 14) {
+             Text("Fixture").font(.system(size: 20, weight: .semibold))
+             HStack(spacing: 8) {
+-                TextField("Search", text: $model.query)
++                TextField(L("Search", "Ara"), text: $model.query)
+                     .textFieldStyle(.roundedBorder)
+                     .accessibilityIdentifier("search-field")
+                     .onSubmit { model.search() }
+-                Button("Search") { model.search() }
++                Button(L("Search", "Ara")) { model.search() }
+                     .keyboardShortcut(.defaultAction)
+                     .accessibilityIdentifier("search-button")
+             }
+@@ -107,15 +110,15 @@ struct FixtureView: View {
+                 .accessibilityIdentifier("opened-label")
+             Divider()
+             HStack(spacing: 8) {
+-                Button("Send") { model.confirming = true }
+-                    .accessibilityIdentifier("send-button")
++                Button(L("Send", "Gönder")) { model.confirming = true }
++                    .accessibilityIdentifier(TR ? "gonder-dugmesi" : "send-button")
+                 Text(model.sendState)
+                     .foregroundStyle(.secondary)
+                     .accessibilityIdentifier("send-state")
+                 Spacer(minLength: 0)
+                 // Same name as the popover's button: the table must rank the
+                 // open popover's one first (transient targets).
+-                Button("Archive") { model.opened = "Archived from the window" }
++                Button(L("Archive", "Arşivle")) { model.opened = "Archived from the window" }
+                     .accessibilityIdentifier("window-archive")
+                 Button("Actions") { model.showMenu.toggle() }
+                     .accessibilityIdentifier("actions-button")
+@@ -138,7 +141,7 @@ struct FixtureView: View {
+                                 .accessibilityIdentifier("popover-archive")
+                             Button("Keep") { model.showMore = false }
+                                 .accessibilityIdentifier("popover-keep")
+-                            SecureField("Passcode", text: $model.passcode)
++                            SecureField(L("Passcode", "Şifre"), text: $model.passcode)
+                                 .accessibilityIdentifier("popover-passcode")
+                         }
+                         .padding(12)
+@@ -147,15 +150,15 @@ struct FixtureView: View {
+             }
+             if model.confirming {
+                 HStack(spacing: 8) {
+-                    Text("Send this message?")
+-                    Button("Confirm") {
++                    Text(L("Send this message?", "Bu mesaj gönderilsin mi?"))
++                    Button(L("Confirm", "Onayla")) {
+                         model.sendState = "Sent"
+                         model.confirming = false
+-                    }.accessibilityIdentifier("confirm-send")
+-                    Button("Cancel") {
++                    }.accessibilityIdentifier(TR ? "onay-dugmesi" : "confirm-send")
++                    Button(L("Cancel", "Vazgeç")) {
+                         model.sendState = "Cancelled"
+                         model.confirming = false
+-                    }.accessibilityIdentifier("cancel-send")
++                    }.accessibilityIdentifier(TR ? "vazgec-dugmesi" : "cancel-send")
+                 }
+             }
+             Spacer(minLength: 0)
+diff --git a/app/Sources/FreefallClient/Executor.swift b/app/Sources/FreefallClient/Executor.swift
+index 1b7f116..99da4d3 100644
+--- a/app/Sources/FreefallClient/Executor.swift
++++ b/app/Sources/FreefallClient/Executor.swift
+@@ -109,6 +109,15 @@ public final class Executor {
+         for w in info {
+             guard let b = w[kCGWindowBounds as String] as? [String: CGFloat] else { continue }
+             if let a = (w[kCGWindowAlpha as String] as? NSNumber)?.doubleValue, a <= 0 { continue }
++            // YerelAjan yaması: macOS ekran görüntüsü arayüzü (screencaptureui) günlerce açık kalan, tıklamayı
++            // geçiren saydam bir katman bırakabiliyor; onu engel sayarsak Drive modunda her tıklama reddediliyor.
++            if (w[kCGWindowOwnerName as String] as? String) == "Screenshot",
++               ((w[kCGWindowLayer as String] as? NSNumber)?.intValue ?? 0) >= 20 { continue }
++            // Dock'un tam ekran saydam penceresi (Mission Control/Launchpad katmanı, upstream #2693) gerçek tıklamayı
++            // engellemez; yalnız ekranın neredeyse tamamını kaplayan Dock penceresi atlanır, Dock çubuğu engel kalır.
++            if (w[kCGWindowOwnerName as String] as? String) == "Dock",
++               let main = NSScreen.screens.first?.frame,
++               (b["Width"] ?? 0) * (b["Height"] ?? 0) >= 0.9 * main.width * main.height { continue }
+             let owner = (w[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value
+             if owner == own, let n = (w[kCGWindowNumber as String] as? NSNumber)?.intValue, ownClickThrough.contains(n) { continue }
+             out.append(StackedWindow(x: Double(b["X"] ?? 0), y: Double(b["Y"] ?? 0), w: Double(b["Width"] ?? 0), h: Double(b["Height"] ?? 0),
+diff --git a/src/freefall/brain/loop.py b/src/freefall/brain/loop.py
+index 2db5113..a107f22 100644
+--- a/src/freefall/brain/loop.py
++++ b/src/freefall/brain/loop.py
+@@ -507,6 +507,7 @@ class Brain:
+         self._turn_actions: list[str] = []
+         self._prev_actions: list[str] = []
+         self._repeat_streak = 0
++        self._turn_history: list[tuple] = []  # YerelAjan yaması: turlar arası döngü
+         self.replans_skipped = 0  # stale-plan checks the element table answered without a frame upload
+         # Areas (changed_rect) that changed on their own during this task, not
+         # right after an action: a video, a ticker, an animated ad.
+@@ -2020,6 +2021,14 @@ class Brain:
+         else:
+             self._repeat_streak = 0
+         self._prev_actions = list(acts)
++        # YerelAjan yaması: ekran değişse bile A-B-A-B döngüsü (ör. menüyü açıp
++        # aynı öğeye tekrar tekrar basmak) ilerleme değildir; dur ve doğrulat.
++        h = self._turn_history
++        h.append(tuple(acts))
++        if len(h) >= 4 and h[-1] == h[-3] and h[-2] == h[-4] and h[-1] != h[-2]:
++            result.status = "stuck"
++            result.error = ("repeated a two-step cycle: " + " / ".join("; ".join(t) for t in h[-2:]))[:300]
++            return True
+         if len(self._repeat_blocked) == len(acts):
+             result.status = "stuck"
+             result.error = ("skipped a third attempt at the same actions: " + "; ".join(self._repeat_blocked))[:300]
+diff --git a/src/freefall/decide/local.py b/src/freefall/decide/local.py
+index b0aed53..bb3a7df 100644
+--- a/src/freefall/decide/local.py
++++ b/src/freefall/decide/local.py
+@@ -75,7 +75,11 @@ _RISKY_WORDS = (
+     "отправь|отправить|удали|удалить|купи|купить|оплати|оплатить|опубликуй|опубликовать|переведи|перевести|"
+     "отправка|удаление|стереть|оплата|пароль|войти|вход|отписаться|заказать|оформить заказ|"
+     "отправки|отправляю|отправлять|отправляет|отправьте|удаления|удаляю|удалять|удаляет|удалите|оплаты|"
+-    "оплачиваю|оплатите|покупка|покупки|купите|пароли|пароля|паролем|войдите|отпишитесь|отписка"  # ru
++    "оплачиваю|оплатите|покупка|покупки|купите|пароли|пароля|паролем|войдите|отпишитесь|отписка|"  # ru
++    "gönder|gönderin|gönderilsin|gönderiliyor|gönderme|yolla|yollayın|sil|silin|silinsin|kalıcı olarak sil|"
++    "kaldır|kaldırın|öde|ödeyin|ödeme|ödemeyi tamamla|satın al|satın alın|sipariş ver|siparişi tamamla|"
++    "şifre|şifreler|parola|parolalar|giriş yap|oturum aç|paylaş|paylaşın|yayınla|yayımla|"
++    "abonelikten çık|aboneliği iptal et|hesabı sil|havale|eft|para gönder"  # tr (YerelAjan yaması)
+ )
+ RISKY_I18N = re.compile(rf"\b({_RISKY_WORDS})\b", re.I)
+ RISKY_I18N_PLAIN = re.compile(
+diff --git a/src/freefall/elements.py b/src/freefall/elements.py
+index 08cab8b..61b862c 100644
+--- a/src/freefall/elements.py
++++ b/src/freefall/elements.py
+@@ -236,15 +236,23 @@ class ElementStore:
+ 
+     async def wait_for(self, seq: int, width: int, height: int, timeout: float = 0.3) -> ElementTable | None:
+         """The newest table for this frame size, waiting (bounded) for one
+-        read at or after frame `seq` when the newest is older."""
++        read at or after frame `seq` when the newest is older.
++
++        YerelAjan yaması: ilk tablo henüz hiç gelmediyse (received == 0) eskiden hiç beklenmiyordu; beyin ilk adımı
++        erişilebilirlik tablosu olmadan, pikselden tahminle planlıyor ve odağı bilemiyordu (gereksiz Enter onayı,
++        ıska tıklama). Şimdi ilk tablo için bir kez en fazla 1,5 sn beklenir; tablo göndermeyen uygulamada sonraki
++        turlar beklemez."""
+         loop = asyncio.get_running_loop()
+-        end = loop.time() + timeout
++        first = self.received == 0 and not getattr(self, "_waited_first", False)
++        end = loop.time() + (max(timeout, 1.5) if first else timeout)
+         while True:
+             t = self.latest
+             if t is not None and t.frame_seq >= seq:
+                 break
+             left = end - loop.time()
+-            if left <= 0 or self.received == 0:
++            if left <= 0 or (self.received == 0 and not first):
++                if first:
++                    self._waited_first = True
+                 break
+             self._changed.clear()
+             try:
+diff --git a/src/freefall/safety/gate.py b/src/freefall/safety/gate.py
+index f257b62..be374f6 100644
+--- a/src/freefall/safety/gate.py
++++ b/src/freefall/safety/gate.py
+@@ -1889,6 +1889,10 @@ class SafetyGate:
+                 backend = f"{getattr(self.decider, 'name', 'decider')} (malformed reply)"
+             except Exception as exc:
+                 backend = f"local (decider failed: {type(exc).__name__})"
++                # YerelAjan yaması (fail-closed): karar modeli zaman aşımına
++                # uğrar ya da hata verirse kelime listesine düşmeyiz; puan yok,
++                # kapı kullanıcıya sorar. Liste Türkçe arayüzleri kaçırıyordu.
++                return None, (time.perf_counter() - t0) * 1000, backend + " (fail-closed)"
+         if answers is not None:
+             # The decider answered. A missing risk answer or an unusable score
+             # (NaN, infinity, out of range, a boolean) means it is broken: no
+-- 
+2.56.1
+

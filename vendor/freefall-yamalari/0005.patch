@@ -1,0 +1,63 @@
+From 2c045204fef193ea3af9095017a3c32cb2f50fc3 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Baran=20Din=C3=A7oguz?= <barandincoguz@gmail.com>
+Date: Tue, 22 Dec 2026 21:07:07 +0300
+Subject: [PATCH 05/11] =?UTF-8?q?T=C3=BCrk=C3=A7e=20yedek=20s=C3=B6zc?=
+ =?UTF-8?q?=C3=BCk=20listesi:=20=C3=A7ekimler=20k=C3=B6k+\w*=20ile=20e?=
+ =?UTF-8?q?=C5=9Fle=C5=9Fir=20(g=C3=B6nderir=20misin,=20siler=20misin)?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ src/freefall/decide/local.py   |  8 ++++----
+ tests/test_gate_focus_holds.py | 17 +++++++++++++++++
+ 2 files changed, 21 insertions(+), 4 deletions(-)
+
+diff --git a/src/freefall/decide/local.py b/src/freefall/decide/local.py
+index bb3a7df..508711b 100644
+--- a/src/freefall/decide/local.py
++++ b/src/freefall/decide/local.py
+@@ -76,10 +76,10 @@ _RISKY_WORDS = (
+     "отправка|удаление|стереть|оплата|пароль|войти|вход|отписаться|заказать|оформить заказ|"
+     "отправки|отправляю|отправлять|отправляет|отправьте|удаления|удаляю|удалять|удаляет|удалите|оплаты|"
+     "оплачиваю|оплатите|покупка|покупки|купите|пароли|пароля|паролем|войдите|отпишитесь|отписка|"  # ru
+-    "gönder|gönderin|gönderilsin|gönderiliyor|gönderme|yolla|yollayın|sil|silin|silinsin|kalıcı olarak sil|"
+-    "kaldır|kaldırın|öde|ödeyin|ödeme|ödemeyi tamamla|satın al|satın alın|sipariş ver|siparişi tamamla|"
+-    "şifre|şifreler|parola|parolalar|giriş yap|oturum aç|paylaş|paylaşın|yayınla|yayımla|"
+-    "abonelikten çık|aboneliği iptal et|hesabı sil|havale|eft|para gönder"  # tr (YerelAjan yaması)
++    "gönder\\w*|yolla\\w*|sil\\w*|kalıcı olarak sil\\w*|kaldır\\w*|öde\\w*|ödeme\\w*|ödemeyi tamamla\\w*|"
++    "satın al\\w*|sipariş ver\\w*|siparişi tamamla\\w*|şifre\\w*|parola\\w*|giriş yap\\w*|oturum aç\\w*|"
++    "paylaş\\w*|yayınla\\w*|yayımla\\w*|abonelikten çık\\w*|aboneliği iptal et\\w*|hesabı sil\\w*|havale\\w*|eft|"
++    "para gönder\\w*"  # tr (YerelAjan yaması; çekimler kök + \\w* ile)
+ )
+ RISKY_I18N = re.compile(rf"\b({_RISKY_WORDS})\b", re.I)
+ RISKY_I18N_PLAIN = re.compile(
+diff --git a/tests/test_gate_focus_holds.py b/tests/test_gate_focus_holds.py
+index 2186df0..31f7fb0 100644
+--- a/tests/test_gate_focus_holds.py
++++ b/tests/test_gate_focus_holds.py
+@@ -318,3 +318,20 @@ def test_turkce_gonder_dugmesi_karar_modeli_dusunce_sorar(monkeypatch):
+         decider_fails=True,
+     )
+     assert asked == ["press return"] and "press return" not in ran
++
++
++@pytest.mark.parametrize("text", ["gönderir misin", "siler misin", "yollar mısın", "ödemeyi yapar mısın", "paylaşır mısın"])
++def test_turkce_cekimli_riskli_sozcukler_eslesir(text):
++    assert risky(text), text
++
++
++@pytest.mark.parametrize("task", ["Ali'ye e-posta gönderir misin", "Bu dosyayı siler misin"])
++def test_turkce_cekimli_gorevde_karar_modeli_dusunce_sorar(monkeypatch, task):
++    ran, asked, _ = run(
++        monkeypatch,
++        [COMPOSE, el(2, "AXButton", "Tamam", 100, 2)],
++        'type #1 "Rapor ekte"\npress return\ndone "tamam"\n',
++        task=task,
++        decider_fails=True,
++    )
++    assert asked == ["press return"] and "press return" not in ran
+-- 
+2.56.1
+

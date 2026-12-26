@@ -1,0 +1,141 @@
+From 73952ddfe79d3357d0089a8f2a32a49fb283550c Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Baran=20Din=C3=A7oguz?= <barandincoguz@gmail.com>
+Date: Wed, 23 Dec 2026 12:04:32 +0300
+Subject: [PATCH 08/11] =?UTF-8?q?reveal=20komutu:=20gizli,=20k=C3=BC=C3=A7?=
+ =?UTF-8?q?=C3=BClt=C3=BClm=C3=BC=C5=9F,=20kapal=C4=B1=20veya=20ba=C5=9Fka?=
+ =?UTF-8?q?=20masa=C3=BCst=C3=BCndeki=20pencereyi=20yakalamadan=20=C3=B6nc?=
+ =?UTF-8?q?e=20a=C3=A7ar?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ app/Sources/FreefallClient/WindowReveal.swift | 71 +++++++++++++++++++
+ app/Sources/freefall-client/main.swift        | 18 ++++-
+ 2 files changed, 88 insertions(+), 1 deletion(-)
+ create mode 100644 app/Sources/FreefallClient/WindowReveal.swift
+
+diff --git a/app/Sources/FreefallClient/WindowReveal.swift b/app/Sources/FreefallClient/WindowReveal.swift
+new file mode 100644
+index 0000000..20e4d51
+--- /dev/null
++++ b/app/Sources/FreefallClient/WindowReveal.swift
+@@ -0,0 +1,71 @@
++import AppKit
++import ApplicationServices
++
++/// AlterEgo yaması: bir uygulamanın penceresini yakalamadan önce görünür kılar.
++/// Gizli uygulama gösterilir, Dock'a küçültülmüş pencere geri açılır, penceresi olmayan
++/// uygulamaya Dock tıklamasıyla aynı "reopen" isteği gönderilir. Pencere başka bir masaüstündeyse
++/// uygulamayı öne almak o masaüstüne geçirir.
++public enum WindowReveal {
++    public struct Outcome {
++        public var ok: Bool
++        public var steps: [String]
++    }
++
++    /// Ekranda, normal katmanda ve kullanılabilir boyutta en az bir penceresi var mı?
++    /// Yakalama (CaptureSource) aynı ölçütü kullanır.
++    public static func hasVisibleWindow(pid: pid_t) -> Bool {
++        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]
++        else { return false }
++        return list.contains { w in
++            guard (w[kCGWindowOwnerPID as String] as? Int).map(pid_t.init) == pid,
++                  (w[kCGWindowLayer as String] as? Int) == 0,
++                  (w[kCGWindowAlpha as String] as? Double ?? 1) > 0,
++                  let b = w[kCGWindowBounds as String] as? NSDictionary,
++                  let r = CGRect(dictionaryRepresentation: b as CFDictionary) else { return false }
++            return r.width >= 100 && r.height >= 60
++        }
++    }
++
++    public static func reveal(_ app: NSRunningApplication, activate: Bool, timeout: Double = 8) -> Outcome {
++        let pid = app.processIdentifier
++        var steps: [String] = []
++        let deadline = Date().addingTimeInterval(timeout)
++
++        /// Çalışma döngüsünü çevirerek bekler (NSRunningApplication durumu ancak böyle güncellenir).
++        func wait(_ seconds: Double, until done: () -> Bool) -> Bool {
++            let end = min(deadline, Date().addingTimeInterval(seconds))
++            while !done() {
++                if Date() >= end { return false }
++                RunLoop.current.run(until: Date().addingTimeInterval(0.05))
++            }
++            return true
++        }
++        let visible = { hasVisibleWindow(pid: pid) }
++
++        if app.isHidden {
++            app.unhide()
++            steps.append("unhide")
++            _ = wait(1, until: visible)
++        }
++        if !visible() {
++            let minimized = AXNode.application(pid: pid).windows.filter { ($0.attr(kAXMinimizedAttribute) as? Bool) == true }
++            if let w = minimized.first, w.set(kAXMinimizedAttribute, kCFBooleanFalse) {
++                steps.append("unminimize")
++                _ = wait(1.5, until: visible)
++            }
++        }
++        if activate, !app.isActive || !visible() {
++            app.activate()
++            steps.append("activate")
++            _ = wait(1.2, until: visible)
++        }
++        if !visible(), let url = app.bundleURL {
++            let c = NSWorkspace.OpenConfiguration()
++            c.activates = activate
++            NSWorkspace.shared.openApplication(at: url, configuration: c) { _, _ in }
++            steps.append("reopen")
++            _ = wait(5, until: visible)
++        }
++        return Outcome(ok: visible(), steps: steps)
++    }
++}
+diff --git a/app/Sources/freefall-client/main.swift b/app/Sources/freefall-client/main.swift
+index c11f22a..09e2b1a 100644
+--- a/app/Sources/freefall-client/main.swift
++++ b/app/Sources/freefall-client/main.swift
+@@ -15,6 +15,7 @@ import FreefallCore
+ //   freefall-client elements --app NAME [--mode ...] [LINE...]        the element table; run `press #N` lines on it
+ //   freefall-client overlay-demo [--seconds N] [--state all|...]      show the overlay states
+ //   freefall-client draw-shots --fixture PNG [--fixture-dark PNG] --out DIR   render every drawing offscreen
++//   freefall-client reveal --app NAME [--activate]                    show a hidden, minimised or closed window (JSON)
+ //   freefall-client doctor                                            permissions and displays
+ //   freefall-client update check|install|brain|rollback --app APP [--profile DIR] [--python PY]   built-in updates, no UI
+ 
+@@ -25,7 +26,7 @@ struct Args {
+ 
+     init(_ argv: [String]) {
+         var i = 0
+-        let flagNames: Set<String> = ["overlay", "drive-consent", "json", "no-capture", "help", "no-ax", "sheet", "in-app-frame", "full-display", "live", "speak", "rect"]
++        let flagNames: Set<String> = ["overlay", "drive-consent", "json", "no-capture", "help", "no-ax", "sheet", "in-app-frame", "full-display", "live", "speak", "rect", "activate"]
+         while i < argv.count {
+             let a = argv[i]
+             if a.hasPrefix("--") {
+@@ -119,6 +120,21 @@ case "elements":
+     let mode = args.mode()
+     if mode == .drive { fail("elements refuses drive mode") }
+     Probe.elements(app: app, lines: args.positional, mode: mode)
++case "reveal":
++    guard let name = args.app else { fail("reveal needs --app") }
++    var cevap: [String: Any] = ["ok": false, "steps": [String]()]
++    if !AXPermission.trusted {
++        cevap["error"] = "accessibility"
++    } else if let app = Apps.find(name) {
++        let r = WindowReveal.reveal(app, activate: args.flags.contains("activate"))
++        cevap["ok"] = r.ok
++        cevap["steps"] = r.steps
++        if !r.ok { cevap["error"] = "no window" }
++    } else {
++        cevap["error"] = "not running"
++    }
++    let veri = (try? JSONSerialization.data(withJSONObject: cevap, options: [.sortedKeys])) ?? Data()
++    print(String(decoding: veri, as: UTF8.self))
+ case "doctor":
+     Doctor.run()
+ case "connect":
+-- 
+2.56.1
+

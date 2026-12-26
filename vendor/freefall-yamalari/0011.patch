@@ -1,0 +1,109 @@
+From d9f54bfd83ce9b9e9a95716a18decc3327caf034 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Baran=20Din=C3=A7oguz?= <barandincoguz@gmail.com>
+Date: Wed, 23 Dec 2026 14:21:07 +0300
+Subject: [PATCH 11/11] =?UTF-8?q?Tan=C4=B1nmayan=20sunucular:=20son=20iste?=
+ =?UTF-8?q?=C4=9Fi=20uyarlayan=20provider=5Fadapt=20kancas=C4=B1?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ src/freefall/config.py                      |  4 +++-
+ src/freefall/providers/__init__.py          |  4 ++--
+ src/freefall/providers/openai_compatible.py |  8 ++++++--
+ tests/test_provider_extra.py                | 18 ++++++++++++++++++
+ 4 files changed, 29 insertions(+), 5 deletions(-)
+
+diff --git a/src/freefall/config.py b/src/freefall/config.py
+index 1f341ba..37eac85 100644
+--- a/src/freefall/config.py
++++ b/src/freefall/config.py
+@@ -313,6 +313,8 @@ class Config:
+     key_values: dict[str, str] = field(default_factory=dict, repr=False, compare=False)
+     provider_extra: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
+     reasoning_headroom: int = field(default=0, repr=False, compare=False)
++    # (headers, payload) -> (headers, payload), applied last: auth header and field differences of servers no vendor module knows.
++    provider_adapt: Any = field(default=None, repr=False, compare=False)
+ 
+     def set_key_value(self, vendor: str, value: str) -> None:
+         """Use `value` for `vendor` instead of the environment. "" means "no key"."""
+@@ -429,7 +431,7 @@ def _checked_ollama(value: Any) -> dict[str, Any]:
+ 
+ 
+ INTERNAL_FIELDS = frozenset(
+-    {"named", "kept_local", "provider_note", "key_values", "provider_extra", "reasoning_headroom"}
++    {"named", "kept_local", "provider_note", "key_values", "provider_extra", "reasoning_headroom", "provider_adapt"}
+ )
+ 
+ 
+diff --git a/src/freefall/providers/__init__.py b/src/freefall/providers/__init__.py
+index 812485b..4d9b64e 100644
+--- a/src/freefall/providers/__init__.py
++++ b/src/freefall/providers/__init__.py
+@@ -68,6 +68,6 @@ def get_provider(spec: str, config: Config | None = None) -> Provider:
+         raise ConfigError(f"provider {vendor!r} is not available in this build ({exc.name})") from exc
+     extra = {"vendor": vendor} if mod_name == "openai_compatible" else {}
+     provider = instantiate(module, "Provider", model, config, **extra)
+-    if config.provider_extra or config.reasoning_headroom:
+-        provider.extra, provider.headroom = config.provider_extra, config.reasoning_headroom
++    if config.provider_extra or config.reasoning_headroom or config.provider_adapt:
++        provider.extra, provider.headroom, provider.adapt = config.provider_extra, config.reasoning_headroom, config.provider_adapt
+     return provider
+diff --git a/src/freefall/providers/openai_compatible.py b/src/freefall/providers/openai_compatible.py
+index 42bd475..fc6c577 100644
+--- a/src/freefall/providers/openai_compatible.py
++++ b/src/freefall/providers/openai_compatible.py
+@@ -46,6 +46,7 @@ class OpenAICompatibleProvider:
+     vendor = "openai-compatible"
+     extra: dict = {}  # Config.provider_extra: merged last, so it wins over a vendor's own defaults
+     headroom = 0  # Config.reasoning_headroom
++    adapt = None  # Config.provider_adapt
+ 
+     def __init__(
+         self,
+@@ -96,10 +97,13 @@ class OpenAICompatibleProvider:
+         if not self.base_url:
+             raise ProviderError(f"no base URL for {self.vendor}")
+         self.timing = StreamTiming()
++        headers, payload = self.headers(), {**self.payload(messages, images, max_tokens + self.headroom), **self.extra}
++        if self.adapt:
++            headers, payload = self.adapt(headers, payload)
+         async for ev in sse_json(
+             f"{self.base_url}/chat/completions",
+-            headers=self.headers(),
+-            payload={**self.payload(messages, images, max_tokens + self.headroom), **self.extra},
++            headers=headers,
++            payload=payload,
+             timing=self.timing,
+             base_url=self.base_url,
+             model_spec=self.name,
+diff --git a/tests/test_provider_extra.py b/tests/test_provider_extra.py
+index 8cfa61c..c19c69f 100644
+--- a/tests/test_provider_extra.py
++++ b/tests/test_provider_extra.py
+@@ -87,3 +87,21 @@ def test_deepseek_uses_the_grid_through_any_gateway(spec):
+     cfg = Config()
+     cfg.key_values = {"openrouter": KEY, "deepseek": KEY}
+     assert get_provider(spec, cfg).coordinate_space == "norm1000"
++
++
++def test_adapt_changes_the_final_request():
++    """Servers no vendor module knows: another auth header, renamed fields. Runs after the extra fields."""
++    cfg = Config()
++    cfg.key_values, cfg.provider_extra = {"openai-compatible": KEY}, {"reasoning_effort": "low"}
++    cfg.base_urls = {**cfg.base_urls, "openai-compatible": "https://example.com/v1"}
++
++    def adapt(headers, payload):
++        assert payload["reasoning_effort"] == "low"
++        payload["max_completion_tokens"] = payload.pop("max_tokens")
++        return {"x-api-key": headers["authorization"].removeprefix("Bearer ")}, payload
++
++    cfg.provider_adapt = adapt
++    r = ask("openai-compatible:m", cfg)
++    body = json.loads(r.content)
++    assert r.headers["x-api-key"] == KEY and "authorization" not in r.headers
++    assert body["max_completion_tokens"] == 600 and "max_tokens" not in body
+-- 
+2.56.1
+

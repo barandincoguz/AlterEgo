@@ -1,0 +1,58 @@
+From 9a3fec73717755acd3eceb9ec4ac2e11278fd8d5 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Baran=20Din=C3=A7oguz?= <barandincoguz@gmail.com>
+Date: Tue, 22 Dec 2026 21:13:54 +0300
+Subject: [PATCH 06/11] =?UTF-8?q?T=C3=BCrk=C3=A7e=20yedek=20liste:=20sil/?=
+ =?UTF-8?q?=C3=B6de=20k=C3=B6kleri=20yaln=C4=B1z=20bilinen=20=C3=A7ekim=20?=
+ =?UTF-8?q?ekleriyle=20(Silikon,=20=C3=96dev=20e=C5=9Fle=C5=9Fmez)?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ src/freefall/decide/local.py   | 7 +++++--
+ tests/test_gate_focus_holds.py | 5 +++++
+ 2 files changed, 10 insertions(+), 2 deletions(-)
+
+diff --git a/src/freefall/decide/local.py b/src/freefall/decide/local.py
+index 508711b..0f4b250 100644
+--- a/src/freefall/decide/local.py
++++ b/src/freefall/decide/local.py
+@@ -54,6 +54,9 @@ IMPERATIVE = re.compile(
+ # The same two lists in the languages the docs cover (es, fr, de, pt, ru with
+ # word boundaries; ar, hi, zh, ja, ko as plain substrings, since their words
+ # are not split by \b). More risk words only ever ask for more confirmations.
++# "sil" ve "öde" kökleri başka sözcüklerin başı da olabilir (silikon, ödev): yalnız bilinen çekim ekleriyle eşleşir.
++_TR_SIL = "sil(?:in\\w*|ir\\w*|er\\w*|me\\w*|di\\w*|iyor\\w*|ecek\\w*|sin\\w*|eyim|elim|ip|ince|dir\\w*)?"
++_TR_ODE = "öde(?:[rymnd]\\w*)?"
+ _RISKY_WORDS = (
+     "envía|enviar|envia|manda|mandar|borra|borrar|elimina|eliminar|compra|comprar|paga|pagar|publica|publicar|"
+     "transfiere|transferir|suprimir|pago|contraseña|iniciar sesión|darse de baja|darme de baja|"
+@@ -76,9 +79,9 @@ _RISKY_WORDS = (
+     "отправка|удаление|стереть|оплата|пароль|войти|вход|отписаться|заказать|оформить заказ|"
+     "отправки|отправляю|отправлять|отправляет|отправьте|удаления|удаляю|удалять|удаляет|удалите|оплаты|"
+     "оплачиваю|оплатите|покупка|покупки|купите|пароли|пароля|паролем|войдите|отпишитесь|отписка|"  # ru
+-    "gönder\\w*|yolla\\w*|sil\\w*|kalıcı olarak sil\\w*|kaldır\\w*|öde\\w*|ödeme\\w*|ödemeyi tamamla\\w*|"
++    f"gönder\\w*|yolla\\w*|{_TR_SIL}|kalıcı olarak {_TR_SIL}|kaldır\\w*|{_TR_ODE}|ödemeyi tamamla\\w*|"
+     "satın al\\w*|sipariş ver\\w*|siparişi tamamla\\w*|şifre\\w*|parola\\w*|giriş yap\\w*|oturum aç\\w*|"
+-    "paylaş\\w*|yayınla\\w*|yayımla\\w*|abonelikten çık\\w*|aboneliği iptal et\\w*|hesabı sil\\w*|havale\\w*|eft|"
++    f"paylaş\\w*|yayınla\\w*|yayımla\\w*|abonelikten çık\\w*|aboneliği iptal et\\w*|hesabı {_TR_SIL}|havale\\w*|eft|"
+     "para gönder\\w*"  # tr (YerelAjan yaması; çekimler kök + \\w* ile)
+ )
+ RISKY_I18N = re.compile(rf"\b({_RISKY_WORDS})\b", re.I)
+diff --git a/tests/test_gate_focus_holds.py b/tests/test_gate_focus_holds.py
+index 31f7fb0..f4dbdcf 100644
+--- a/tests/test_gate_focus_holds.py
++++ b/tests/test_gate_focus_holds.py
+@@ -335,3 +335,8 @@ def test_turkce_cekimli_gorevde_karar_modeli_dusunce_sorar(monkeypatch, task):
+         decider_fails=True,
+     )
+     assert asked == ["press return"] and "press return" not in ran
++
++
++@pytest.mark.parametrize("text", ["Silikon", "Ödev", "Silgi"])
++def test_turkce_kok_baska_sozcugun_basi_ise_eslesmez(text):
++    assert not risky(text), text
+-- 
+2.56.1
+

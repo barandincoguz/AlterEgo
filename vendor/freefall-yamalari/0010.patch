@@ -1,0 +1,239 @@
+From 5c24aa3bac30b0fae934714acddc04747d91c12d Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Baran=20Din=C3=A7oguz?= <barandincoguz@gmail.com>
+Date: Wed, 23 Dec 2026 13:29:54 +0300
+Subject: [PATCH 10/11] =?UTF-8?q?Bellekte=20tutulan=20anahtar,=20isteklere?=
+ =?UTF-8?q?=20eklenen=20alanlar,=20DeepSeek=20=C4=B1zgaras=C4=B1=20her=20a?=
+ =?UTF-8?q?=C4=9F=20ge=C3=A7idinde?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ src/freefall/commands.py                    |  3 +-
+ src/freefall/config.py                      | 20 ++++-
+ src/freefall/providers/__init__.py          |  5 +-
+ src/freefall/providers/openai_compatible.py |  4 +-
+ src/freefall/redact.py                      |  9 ++-
+ tests/test_provider_extra.py                | 89 +++++++++++++++++++++
+ 6 files changed, 125 insertions(+), 5 deletions(-)
+ create mode 100644 tests/test_provider_extra.py
+
+diff --git a/src/freefall/commands.py b/src/freefall/commands.py
+index bfff045..0b0ce35 100644
+--- a/src/freefall/commands.py
++++ b/src/freefall/commands.py
+@@ -713,4 +713,5 @@ def model_space(model: str) -> str:
+     name = model.rsplit("/", 1)[-1]
+     if re.match(r"(?:qwen3-vl|qwen3\.5|holo-?3(?:\.\d+)?)(?:$|[:-])", name):
+         return NORM1000
+-    return NORM1000 if "gemini" in model else PIXELS
++    # deepseek-flash misses vertically when asked for pixels (providers/deepseek.py).
++    return NORM1000 if "gemini" in model or name.startswith("deepseek") else PIXELS
+diff --git a/src/freefall/config.py b/src/freefall/config.py
+index 3527796..1f341ba 100644
+--- a/src/freefall/config.py
++++ b/src/freefall/config.py
+@@ -307,8 +307,24 @@ class Config:
+     # How the app's planner choice and the user's config met (`_app_provider`).
+     provider_note: str = field(default="", repr=False, compare=False)
+ 
++    # Set by an embedding program only (INTERNAL_FIELDS), for this process:
++    # keys that never enter the environment, fields merged into every request,
++    # and room added to max_tokens for hidden reasoning.
++    key_values: dict[str, str] = field(default_factory=dict, repr=False, compare=False)
++    provider_extra: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
++    reasoning_headroom: int = field(default=0, repr=False, compare=False)
++
++    def set_key_value(self, vendor: str, value: str) -> None:
++        """Use `value` for `vendor` instead of the environment. "" means "no key"."""
++        from .redact import remember_value
++
++        remember_value(value)
++        self.key_values = {**self.key_values, vendor: value}
++
+     # ---- secrets (never stored, read from env at call time) ----
+     def api_key(self, vendor: str) -> str | None:
++        if vendor in self.key_values:
++            return self.key_values[vendor] or None
+         for name in self.key_envs.get(vendor, []):
+             value = os.environ.get(name)
+             if value:
+@@ -412,7 +428,9 @@ def _checked_ollama(value: Any) -> dict[str, Any]:
+     return dict(value)
+ 
+ 
+-INTERNAL_FIELDS = frozenset({"named", "kept_local", "provider_note"})
++INTERNAL_FIELDS = frozenset(
++    {"named", "kept_local", "provider_note", "key_values", "provider_extra", "reasoning_headroom"}
++)
+ 
+ 
+ def _apply(cfg: Config, data: dict[str, Any]) -> set[str]:
+diff --git a/src/freefall/providers/__init__.py b/src/freefall/providers/__init__.py
+index ec01927..812485b 100644
+--- a/src/freefall/providers/__init__.py
++++ b/src/freefall/providers/__init__.py
+@@ -67,4 +67,7 @@ def get_provider(spec: str, config: Config | None = None) -> Provider:
+     except ModuleNotFoundError as exc:
+         raise ConfigError(f"provider {vendor!r} is not available in this build ({exc.name})") from exc
+     extra = {"vendor": vendor} if mod_name == "openai_compatible" else {}
+-    return instantiate(module, "Provider", model, config, **extra)
++    provider = instantiate(module, "Provider", model, config, **extra)
++    if config.provider_extra or config.reasoning_headroom:
++        provider.extra, provider.headroom = config.provider_extra, config.reasoning_headroom
++    return provider
+diff --git a/src/freefall/providers/openai_compatible.py b/src/freefall/providers/openai_compatible.py
+index 74f0853..42bd475 100644
+--- a/src/freefall/providers/openai_compatible.py
++++ b/src/freefall/providers/openai_compatible.py
+@@ -44,6 +44,8 @@ class OpenAICompatibleProvider:
+     supports_images = True
+     supports_audio_in = False
+     vendor = "openai-compatible"
++    extra: dict = {}  # Config.provider_extra: merged last, so it wins over a vendor's own defaults
++    headroom = 0  # Config.reasoning_headroom
+ 
+     def __init__(
+         self,
+@@ -97,7 +99,7 @@ class OpenAICompatibleProvider:
+         async for ev in sse_json(
+             f"{self.base_url}/chat/completions",
+             headers=self.headers(),
+-            payload=self.payload(messages, images, max_tokens),
++            payload={**self.payload(messages, images, max_tokens + self.headroom), **self.extra},
+             timing=self.timing,
+             base_url=self.base_url,
+             model_spec=self.name,
+diff --git a/src/freefall/redact.py b/src/freefall/redact.py
+index 5c5bed5..3488437 100644
+--- a/src/freefall/redact.py
++++ b/src/freefall/redact.py
+@@ -17,6 +17,7 @@ MARK = "[redacted]"
+ # Env var names that hold keys, beyond the defaults in config.DEFAULT_KEY_ENVS.
+ # Config.set_key_env adds names chosen with --key-env or a config file.
+ _extra_envs: set[str] = set()
++_extra_values: set[str] = set()  # keys that were never in the environment (Config.set_key_value)
+ _SECRET_SUFFIXES = ("_API_KEY", "_KEY", "_TOKEN", "_SECRET")
+ _MIN_SECRET_LEN = 8  # shorter values are not keys and would scrub ordinary words
+ 
+@@ -116,6 +117,12 @@ def remember_env(name: str) -> None:
+         _extra_envs.add(name)
+ 
+ 
++def remember_value(value: str) -> None:
++    """Treat `value` as a secret from now on (a key held only in memory)."""
++    if value:
++        _extra_values.add(value)
++
++
+ def _secret_env_names() -> set[str]:
+     from .config import DEFAULT_KEY_ENVS
+ 
+@@ -126,7 +133,7 @@ def _secret_env_names() -> set[str]:
+ 
+ def configured_secrets() -> list[str]:
+     """Values of every key env var that is set, longest first."""
+-    values = {os.environ.get(n, "") for n in _secret_env_names()}
++    values = {os.environ.get(n, "") for n in _secret_env_names()} | _extra_values
+     return sorted((v for v in values if len(v) >= _MIN_SECRET_LEN), key=len, reverse=True)
+ 
+ 
+diff --git a/tests/test_provider_extra.py b/tests/test_provider_extra.py
+new file mode 100644
+index 0000000..8cfa61c
+--- /dev/null
++++ b/tests/test_provider_extra.py
+@@ -0,0 +1,89 @@
++"""AlterEgo patch: keys held in memory only, and fields added to every provider request."""
++
++from __future__ import annotations
++
++import asyncio
++import json
++from unittest.mock import patch
++
++import httpx
++import pytest
++
++from freefall.config import Config
++from freefall.providers import get_provider
++from freefall.providers.base import Message, ProviderError
++
++KEY = "sk-or-v1-0123456789abcdef"
++EXTRA = {"provider": {"zdr": True}, "reasoning": {"effort": "low"}}
++
++
++def ask(spec: str, cfg: Config, status: int = 200, body: str | None = None, max_tokens: int = 600) -> httpx.Request:
++    seen: list[httpx.Request] = []
++
++    def handle(request: httpx.Request) -> httpx.Response:
++        seen.append(request)
++        text = 'data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n'
++        return httpx.Response(status, text=text if body is None else body, headers={"content-type": "text/event-stream"})
++
++    async def go() -> None:
++        c = httpx.AsyncClient(transport=httpx.MockTransport(handle))
++        with patch("freefall.providers._http.client", lambda base_url="": c):
++            async for _ in get_provider(spec, cfg).stream([Message("user", "hi")], max_tokens=max_tokens):
++                pass
++
++    asyncio.run(go())
++    return seen[0]
++
++
++@pytest.mark.parametrize("spec,vendor", [("openrouter:a/b", "openrouter"), ("deepseek:d", "deepseek"), ("openai-compatible:m", "openai-compatible")])
++def test_key_from_memory_and_extra_fields(spec, vendor, monkeypatch):
++    for name in ("OPENROUTER_API_KEY", "DEEPSEEK_API_KEY", "OPENAI_COMPATIBLE_API_KEY"):
++        monkeypatch.delenv(name, raising=False)
++    cfg = Config()
++    cfg.key_values, cfg.provider_extra, cfg.reasoning_headroom = {vendor: KEY}, EXTRA, 4000
++    request = ask(spec, cfg)
++    payload = json.loads(request.content)
++    assert request.headers["authorization"] == f"Bearer {KEY}"
++    assert payload["provider"] == {"zdr": True} and payload["reasoning"] == {"effort": "low"}
++    assert payload["max_tokens"] == 4600
++    assert KEY not in repr(cfg)
++
++
++def test_empty_memory_key_never_falls_back_to_env(monkeypatch):
++    """A server without a key must not be sent the key of another server."""
++    monkeypatch.setenv("OPENAI_COMPATIBLE_API_KEY", "other-server-key")
++    cfg = Config()
++    cfg.key_values = {"openai-compatible": ""}
++    assert "authorization" not in ask("openai-compatible:m", cfg).headers
++
++
++def test_memory_key_scrubbed_from_errors():
++    cfg = Config()
++    cfg.set_key_value("openrouter", "plainlookingkeyvalue99")
++    with pytest.raises(ProviderError) as e:
++        ask("openrouter:a/b", cfg, 401, json.dumps({"error": {"message": "bad plainlookingkeyvalue99"}}))
++    assert "plainlookingkeyvalue99" not in str(e.value)
++
++
++def test_config_file_cannot_set_memory_fields(tmp_path):
++    from freefall.config import load_config
++
++    p = tmp_path / "config.toml"
++    p.write_text('[key_values]\nopenrouter = "x"\n')
++    try:
++        assert load_config(path=p).key_values == {}
++    except Exception as exc:  # unknown setting is an error in this version
++        assert "key_values" in str(exc)
++
++
++def test_default_requests_unchanged():
++    payload = json.loads(ask("openai-compatible:m", Config()).content)
++    assert payload["max_tokens"] == 600 and "provider" not in payload and "reasoning" not in payload
++
++
++@pytest.mark.parametrize("spec", ["openrouter:deepseek/deepseek-v4.1-flash-1214", "openai-compatible:deepseek-flash", "deepseek:deepseek-flash"])
++def test_deepseek_uses_the_grid_through_any_gateway(spec):
++    """The same model must not switch to pixels because a gateway serves it."""
++    cfg = Config()
++    cfg.key_values = {"openrouter": KEY, "deepseek": KEY}
++    assert get_provider(spec, cfg).coordinate_space == "norm1000"
+-- 
+2.56.1
+

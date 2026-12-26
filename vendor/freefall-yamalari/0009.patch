@@ -1,0 +1,138 @@
+From 15d85f8107fffa622daecedf05baa8f82d90da9a Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Baran=20Din=C3=A7oguz?= <barandincoguz@gmail.com>
+Date: Wed, 23 Dec 2026 12:30:14 +0300
+Subject: [PATCH 09/11] =?UTF-8?q?Yerel=20motor=20h=C4=B1z=C4=B1=20ve=20kay?=
+ =?UTF-8?q?=C4=B1t=20politikas=C4=B1?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+- overlap ayarı: tek kuyruklu yerel motorda "bitti mi?" denetimi planlayıcıyla üst üste binmez
+- save_policy "replace": kullanıcı kaydetmeyi istediyse yalnız var olanın üzerine yazmak sorulur
+- ilk erişilebilirlik tablosu en fazla 1 sn beklenir (1,5 idi)
+- "Çöpe taşı / Çöpü boşalt" Türkçe risk sözcükleri
+- kullanım (önbellek, hız) alanları sağlayıcıda tutulur
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ src/freefall/brain/loop.py                  |  5 +++++
+ src/freefall/decide/local.py                |  2 +-
+ src/freefall/elements.py                    |  4 ++--
+ src/freefall/providers/openai_compatible.py |  1 +
+ src/freefall/safety/gate.py                 | 10 ++++++----
+ tests/test_server.py                        |  4 +++-
+ 6 files changed, 18 insertions(+), 8 deletions(-)
+
+diff --git a/src/freefall/brain/loop.py b/src/freefall/brain/loop.py
+index 88d1523..5b2d155 100644
+--- a/src/freefall/brain/loop.py
++++ b/src/freefall/brain/loop.py
+@@ -175,6 +175,9 @@ class BrainConfig:
+     # ends verified and that turn's commands never run. None disables it.
+     early_done_threshold: float | None = 0.8
+     replan_check: bool | None = None  # default: on in live mode only
++    # AlterEgo yaması: False iken "iş bitti mi?" denetimi planlayıcıdan ÖNCE biter. Tek istek işleyen yerel
++    # motorda üst üste istek beklemeyi uzatır; iş bittiyse planlayıcı turu hiç başlamaz.
++    overlap: bool = True
+     replan_min_area: float = 0.02  # changes smaller than this share of the frame never trigger needs_replan
+     show_events: bool = True
+     # How the planner writes X Y: "auto" (the provider's convention), "pixels"
+@@ -2389,6 +2392,8 @@ class Brain:
+                 # judges it; the planner's commands wait for the answer.
+                 self._hold = asyncio.Event()
+                 early = asyncio.create_task(self._early_done())
++                if not self.cfg.overlap:
++                    await asyncio.wait([early])
+             self._turn_mutated = False
+             self._inspected = self._showed = self._refused_turn = False
+             self._turn_strokes = self._stroke_points = 0
+diff --git a/src/freefall/decide/local.py b/src/freefall/decide/local.py
+index 965e76a..a8912d1 100644
+--- a/src/freefall/decide/local.py
++++ b/src/freefall/decide/local.py
+@@ -79,7 +79,7 @@ _RISKY_WORDS = (
+     "отправка|удаление|стереть|оплата|пароль|войти|вход|отписаться|заказать|оформить заказ|"
+     "отправки|отправляю|отправлять|отправляет|отправьте|удаления|удаляю|удалять|удаляет|удалите|оплаты|"
+     "оплачиваю|оплатите|покупка|покупки|купите|пароли|пароля|паролем|войдите|отпишитесь|отписка|"  # ru
+-    f"gönder\\w*|yolla\\w*|{_TR_SIL}|kalıcı olarak {_TR_SIL}|kaldır\\w*|{_TR_ODE}|ödemeyi tamamla\\w*|"
++    f"gönder\\w*|yolla\\w*|{_TR_SIL}|kalıcı olarak {_TR_SIL}|kaldır\\w*|çöpe (?:taşı|at)\\w*|çöpü boşalt\\w*|{_TR_ODE}|ödemeyi tamamla\\w*|"
+     "satın al\\w*|sipariş ver\\w*|siparişi tamamla\\w*|şifre\\w*|parola\\w*|giriş yap\\w*|oturum aç\\w*|"
+     f"paylaş\\w*|yayınla\\w*|yayımla\\w*|abonelikten çık\\w*|aboneliği iptal et\\w*|hesabı {_TR_SIL}|havale\\w*|eft|"
+     "para gönder\\w*"  # tr (AlterEgo yaması; çekimler kök + \\w* ile)
+diff --git a/src/freefall/elements.py b/src/freefall/elements.py
+index b09a5c9..8023b25 100644
+--- a/src/freefall/elements.py
++++ b/src/freefall/elements.py
+@@ -240,11 +240,11 @@ class ElementStore:
+ 
+         AlterEgo yaması: ilk tablo henüz hiç gelmediyse (received == 0) eskiden hiç beklenmiyordu; beyin ilk adımı
+         erişilebilirlik tablosu olmadan, pikselden tahminle planlıyor ve odağı bilemiyordu (gereksiz Enter onayı,
+-        ıska tıklama). Şimdi ilk tablo için bir kez en fazla 1,5 sn beklenir; tablo göndermeyen uygulamada sonraki
++        ıska tıklama). Şimdi ilk tablo için bir kez en fazla 1 sn beklenir; tablo göndermeyen uygulamada sonraki
+         turlar beklemez."""
+         loop = asyncio.get_running_loop()
+         first = self.received == 0 and not getattr(self, "_waited_first", False)
+-        end = loop.time() + (max(timeout, 1.5) if first else timeout)
++        end = loop.time() + (max(timeout, 1.0) if first else timeout)
+         while True:
+             t = self.latest
+             if t is not None and t.frame_seq >= seq:
+diff --git a/src/freefall/providers/openai_compatible.py b/src/freefall/providers/openai_compatible.py
+index 2c3e484..74f0853 100644
+--- a/src/freefall/providers/openai_compatible.py
++++ b/src/freefall/providers/openai_compatible.py
+@@ -115,6 +115,7 @@ class OpenAICompatibleProvider:
+                     self.timing.truncated = True
+             usage = ev.get("usage")
+             if usage:
++                self.kullanim = usage  # AlterEgo yaması: önbellek ve hız alanları izlemeye gider
+                 self.timing.input_tokens = usage.get("prompt_tokens")
+                 self.timing.output_tokens = usage.get("completion_tokens")
+         self.timing.mark_done()
+diff --git a/src/freefall/safety/gate.py b/src/freefall/safety/gate.py
+index 4c96388..4a582f8 100644
+--- a/src/freefall/safety/gate.py
++++ b/src/freefall/safety/gate.py
+@@ -1715,7 +1715,7 @@ class SafetyGate:
+ 
+     def _combo(self, keys: set[str]) -> Verdict | None:
+         combo = "+".join(sorted(keys))
+-        if getattr(self, "save_policy", None) and {"cmd", "s"} <= keys:
++        if getattr(self, "save_policy", None) not in (None, "replace") and {"cmd", "s"} <= keys:
+             return Verdict(self.save_policy, f"save: {combo}")
+         if any(c <= keys for c in self.confirm_combos):
+             return Verdict("confirm", f"deletes: {combo}")
+@@ -1957,10 +1957,12 @@ class SafetyGate:
+         # An embedded client can require confirmation or forbid saving for
+         # this task. Includes AX buttons, menus and controls under a click.
+         if getattr(self, "save_policy", None) and cmd.verb != "release":
++            # "replace": the user asked to save, so only overwriting a file asks.
++            replace = self.save_policy == "replace"
++            words = r"^(replace|overwrite|değiştir|üzerine yaz)\b" if replace else r"^(save|kaydet|farklı kaydet)(\b|As|Document)"
+             for el in self._elements(cmd, targets):
+-                if any(re.match(r"^(save|kaydet|farklı kaydet)(\b|As|Document)", name.strip(), re.I)
+-                       for name in element_names(el)):
+-                    return Verdict(self.save_policy, "save: " + element_describe(el))
++                if any(re.match(words, name.strip(), re.I) for name in element_names(el)):
++                    return Verdict("confirm" if replace else self.save_policy, "save: " + element_describe(el))
+         if v is None and self.needs_risk_check(cmd, held):
+             why = self.fast_allow(cmd, held) if allow_fast else None
+             if why is not None:
+diff --git a/tests/test_server.py b/tests/test_server.py
+index d6e9b8a..74a7a07 100644
+--- a/tests/test_server.py
++++ b/tests/test_server.py
+@@ -276,7 +276,9 @@ def test_region_freshness():
+     s.media(frame(18))
+     assert not stale(cmd, old, s.ring.newest(), old.t + 2)
+     s.media(frame(19, "red"))
+-    assert not stale(cmd, old, s.ring.newest(), old.t + 1)
++    # AlterEgo yaması: hedef noktası değiştiyse tıklama 1,5 sn içinde bile gitmez; move/scroll gidebilir.
++    assert stale(cmd, old, s.ring.newest(), old.t + 1)
++    assert not stale(parse_line("move 5 5"), old, s.ring.newest(), old.t + 1)
+     assert stale(cmd, old, s.ring.newest(), old.t + 2)
+     s.tasks.close()
+ 
+-- 
+2.56.1
+
